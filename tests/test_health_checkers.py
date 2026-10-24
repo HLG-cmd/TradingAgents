@@ -95,7 +95,14 @@ class TestChkSealParseFailure:
     """`chk_seal` 取不到「待封存 N 轮」时不得假定为 0。"""
 
     def test_unparsable_output_warns_not_passes(self, health):
-        """★ 第 6 例回归锁：输出格式变更后必须 WARN，而不是静默 PASS。"""
+        """★ 第 6 例回归锁：输出格式变更后必须 WARN，而不是静默 PASS。
+
+        ★ 2026-10-25：本用例前提是「仓库里有已交付的报告树」—— 只有那时 `--plan`
+          才会打「待封存 N 轮」这一行。空仓库（干净克隆）打的是「（没有已交付的报告树）」，
+          `chk_seal` 走的是「无待封存」这条正确分支，与本用例要锁的行为无关，故跳过。
+        """
+        if not any((ROOT / "reports").glob("*/*/")):
+            pytest.skip("空仓库无已交付报告树，本用例前提不成立")
         seal = ROOT / "wb_analysis" / "_seal_run.py"
         orig = seal.read_text(encoding="utf-8")
         # 把「待封存 N 轮」这句改掉 ⇒ 正则应失配

@@ -160,6 +160,11 @@ def chk_seal() -> tuple[str, str]:
     rc, out = run([PY, str(ROOT / "wb_analysis" / "_seal_run.py"), "--plan"])
     m = re.search(r"待封存\s*(\d+)\s*轮", out)
     if not m:
+        # ★ 2026-10-25：空仓库（干净克隆）时 `--plan` 打的是「（没有已交付的报告树）」，
+        #   根本没有「待封存 N 轮」这一行 ⇒ 原来一律报 WARN，新用户开箱就看到假警报。
+        #   显式识别这一句，其余解析失败仍然不假定为 0。
+        if "没有已交付的报告树" in out:
+            return "PASS", "无待封存产物（尚无已交付的报告树）"
         return "WARN", ("无法解析 `_seal_run.py --plan` 的输出 ⇒ **不能假定为 0**，"
                         "请人工确认；首行："
                         + (out.strip().splitlines()[0][:60] if out.strip() else "(空输出)"))

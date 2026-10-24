@@ -77,8 +77,16 @@ class TestChkQuantCredentialNotFalseGreen:
             env.write_text(orig, encoding="utf-8", newline="\n")
             assert env.read_text(encoding="utf-8") == orig, "还原失败"
 
-    def test_normal_state_passes(self):
-        """正常 `.env` 仍须 PASS（防「改严了就误报」）。"""
+    def test_normal_state_passes(self, monkeypatch):
+        """正常配置下仍须 PASS（防「改严了就误报」）。
+
+        ★ 2026-10-25：此前直接读**本机** `.env` —— 干净克隆（`.env` 由 `.env.example`
+          复制而来，`SEC_USER_AGENT` 是空值/占位符）上这条**必红**，与「别人下载就能用」
+          直接冲突。改为显式注入一份合法 UA，测试不再依赖机器状态。
+          （`edgar_fundamentals` 用 `load_dotenv()` 读 .env，而 dotenv 默认**不覆盖**
+           已存在的环境变量，所以 setenv 优先，行为确定。）
+        """
+        monkeypatch.setenv("SEC_USER_AGENT", "CI Runner ci_runner@example.com")
         health = _load_health()
         status, msg = health.chk_quant()
         assert status == "PASS", f"正常状态应 PASS，实得 {status}：{msg}"

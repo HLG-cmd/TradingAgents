@@ -45,6 +45,9 @@
 **第一次看这个项目，先读地图**：**[`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md)** ——
 一页说明每个目录/文件是干什么的、哪些是上游自带的、跑一次会动到哪些地方。
 
+**在另一台机器上从零跑起来**：**[`docs/SETUP.md`](docs/SETUP.md)** ——
+Python/依赖/`.env`/`westock` 二进制/宿主代理，五样缺一不可；含「刚 clone 会看到 2 个预期 FAIL」的说明。
+
 详细手册与规范：
 
 - [`docs/WORKFLOW.md`](docs/WORKFLOW.md) —— 端到端运行手册：采集 → 12 角色研判推理 → 渲染 → 报告树。
