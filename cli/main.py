@@ -29,6 +29,7 @@ from cli.utils import (
     ask_openai_reasoning_effort,
     ask_output_language,
     ask_qwen_region,
+    check_save_path,
     confirm_ollama_endpoint,
     detect_asset_type,
     ensure_api_key,
@@ -1283,11 +1284,17 @@ def run_analysis(checkpoint: bool | None = None):
     if save_choice in ("Y", "YES", ""):
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         default_path = Path.cwd() / "reports" / f"{selections['ticker']}_{timestamp}"
-        save_path_str = typer.prompt(
-            "Save path (press Enter for default)",
-            default=str(default_path)
-        ).strip()
-        save_path = Path(save_path_str)
+        # ★ 2026-10-25：加校验 —— 填盘符根/系统目录时报告会摊在根上（实测 D:\ 留下
+        #   4 个空目录）。校验不过就重问，而不是把错路径直接交给 write_report_tree。
+        while True:
+            save_path_str = typer.prompt(
+                "Save path (press Enter for default)",
+                default=str(default_path)
+            ).strip()
+            save_path, _err = check_save_path(save_path_str)
+            if save_path is not None:
+                break
+            console.print(f"[red]✗ {_err}[/red]")
         try:
             report_file = save_report_to_disk(final_state, selections["ticker"], save_path)
             console.print(f"\n[green]✓ Report saved to:[/green] {save_path.resolve()}")

@@ -23,6 +23,50 @@ ANALYST_ORDER = [
 CRYPTO_SUFFIXES = ("-USD", "-USDT", "-USDC", "-BTC", "-ETH")
 
 
+def _system_roots() -> set[Path]:
+    """本机「不该往里写报告」的系统根目录。"""
+    roots: set[Path] = set()
+    if os.name == "nt":
+        for var in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles"):
+            val = os.environ.get(var)
+            if val:
+                roots.add(Path(val))
+    else:
+        roots = {Path(x) for x in ("/etc", "/usr", "/bin", "/sbin", "/boot", "/dev",
+                                   "/proc", "/sys", "/System", "/Library")}
+    return roots
+
+
+def check_save_path(raw: str) -> tuple[Path | None, str]:
+    r"""校验用户输入的保存路径；可用返回 ``(path, "")``，否则 ``(None, 原因)``。
+
+    为什么需要（2026-10-24 实测）：`write_report_tree()` 会在给定路径下**直接摊出**
+    `1_analysts/ 2_research/ 3_trading/ 4_risk/`。用户把提示填成 `D:\` 时，
+    这四个目录就落在了**盘根**——CLI 当时对输入没有任何校验。
+    """
+    text = (raw or "").strip().strip('"').strip("'")
+    if not text:
+        return None, "路径不能为空"
+    p = Path(text).expanduser()
+    try:
+        resolved = p.resolve()
+    except OSError:            # 盘符不存在等
+        resolved = p.absolute()
+
+    if resolved.exists() and not resolved.is_dir():
+        return None, f"{resolved} 已存在且不是目录"
+
+    # 盘符根（D:\）与 POSIX 根（/）—— 报告会摊在根上，明确拒绝
+    if resolved == Path(resolved.anchor):
+        kind = "盘符根目录" if os.name == "nt" else "根目录"
+        return None, (f"不能用{kind} {resolved}：报告会在这里摊出 "
+                      "1_analysts/ 2_research/ … 等目录，请指定一个子目录")
+
+    if resolved in _system_roots():
+        return None, f"{resolved} 是系统目录，请换一个位置"
+
+    return resolved, ""
+
 def is_valid_ticker_input(value: str) -> bool:
     """Whether a ticker entry is acceptable (charset + length).
 
