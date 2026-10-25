@@ -91,37 +91,54 @@ class TestChkReportsCrashProtection:
 # 第 6 例：chk_seal —— 解析失败不得默认 0
 # --------------------------------------------------------------------------
 @pytest.mark.unit
-class TestChkSealParseFailure:
-    """`chk_seal` 取不到「待封存 N 轮」时不得假定为 0。"""
+class TestChkSealParse:
+    """`chk_seal` 的四种输出分支（自带假仓库，不依赖本机状态）。
 
-    def test_unparsable_output_warns_not_passes(self, health):
-        """★ 第 6 例回归锁：输出格式变更后必须 WARN，而不是静默 PASS。
+    ★ 2026-10-25 改造：此前读**真实** `_seal_run.py` 并改写源码再还原，且前提是
+      「仓库里有已交付的报告树」⇒ 干净克隆上只能 skip ⇒ 回归基线在新机器上必红。
+      现改为 tmp_path 里的迷你假仓库，四条分支全部可测、不碰真实文件、无并发风险。
+    """
 
-        ★ 2026-10-25：本用例前提是「仓库里有已交付的报告树」—— 只有那时 `--plan`
-          才会打「待封存 N 轮」这一行。空仓库（干净克隆）打的是「（没有已交付的报告树）」，
-          `chk_seal` 走的是「无待封存」这条正确分支，与本用例要锁的行为无关，故跳过。
-        """
-        if not any((ROOT / "reports").glob("*/*/")):
-            pytest.skip("空仓库无已交付报告树，本用例前提不成立")
-        seal = ROOT / "wb_analysis" / "_seal_run.py"
-        orig = seal.read_text(encoding="utf-8")
-        # 把「待封存 N 轮」这句改掉 ⇒ 正则应失配
-        tampered = orig.replace("待封存", "PENDING_TOTAL")
-        if tampered == orig:  # 措辞变了就换一种注入
-            tampered = orig.replace("轮。加", "ROUNDS_X。加")
-        try:
-            seal.write_text(tampered, encoding="utf-8", newline="\n")
-            status, msg = health.chk_seal()
-            assert status == "WARN", f"解析失败应 WARN，实得 {status}：{msg}"
-            assert "无法解析" in msg or "假定" in msg, f"提示语未说明风险：{msg}"
-        finally:
-            seal.write_text(orig, encoding="utf-8", newline="\n")
-            assert seal.read_text(encoding="utf-8") == orig, "还原失败"
+    @pytest.fixture
+    def fake_repo(self, tmp_path, monkeypatch):
+        """造一个只含 `chk_seal` 所需两样东西的假仓库，并把 `_health.ROOT` 指过去。"""
+        root = tmp_path / "repo"
+        (root / "wb_analysis").mkdir(parents=True)
+        (root / "reports" / "GOOG" / "GOOG_20261024_120000").mkdir(parents=True)
+        mod = _load_health()
+        monkeypatch.setattr(mod, "ROOT", root)   # run() 的 cwd 与脚本路径都跟着变
+        return root, mod
 
-    def test_normal_state_is_pass_or_warn(self, health):
-        """正常状态：0 轮 PASS / N 轮 WARN，都合理；不得 FAIL。"""
-        status, msg = health.chk_seal()
-        assert status in ("PASS", "WARN"), f"正常状态不该 FAIL：{status} — {msg}"
+    @staticmethod
+    def _seal_script(root: Path, body: str) -> None:
+        (root / "wb_analysis" / "_seal_run.py").write_text(body, encoding="utf-8", newline="\n")
+
+    def test_unparsable_output_warns_not_passes(self, fake_repo):
+        """★ 第 6 例回归锁：输出格式变了必须 WARN，不能静默当成 0 轮。"""
+        root, mod = fake_repo
+        self._seal_script(root, 'print("格式变了，没有那行")\n')
+        status, msg = mod.chk_seal()
+        assert status == "WARN", f"解析失败应 WARN，实得 {status}：{msg}"
+        assert "无法解析" in msg or "假定" in msg, f"提示语未说明风险：{msg}"
+
+    def test_zero_rounds_passes(self, fake_repo):
+        root, mod = fake_repo
+        self._seal_script(root, 'print("待封存 0 轮")\n')
+        status, msg = mod.chk_seal()
+        assert status == "PASS", f"0 轮应 PASS，实得 {status}：{msg}"
+
+    def test_n_rounds_warns_with_count(self, fake_repo):
+        root, mod = fake_repo
+        self._seal_script(root, 'print("待封存 3 轮。加 --apply")\n')
+        status, msg = mod.chk_seal()
+        assert status == "WARN" and "3 轮" in msg, f"应报 3 轮待封存，实得 {status}：{msg}"
+
+    def test_empty_repo_marker_passes(self, fake_repo):
+        """空仓库（干净克隆）打的是「（没有已交付的报告树）」⇒ 应 PASS 而非 WARN。"""
+        root, mod = fake_repo
+        self._seal_script(root, 'print("（没有已交付的报告树）")\n')
+        status, msg = mod.chk_seal()
+        assert status == "PASS", f"空仓库应 PASS，实得 {status}：{msg}"
 
 
 # --------------------------------------------------------------------------
