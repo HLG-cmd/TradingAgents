@@ -407,3 +407,65 @@ class TestSteadyStateGate:
             "evidence/AVGO_2026-09-25.brief.md",
         ]
         assert pick_main_evidence(names) == ["evidence/0700.HK_2026-10-16.md"]
+
+
+class TestRoundTrip:
+    """采集侧写出的头部，必须能被交付侧的门禁读懂（两侧格式不能各自演化）。
+
+    这两层是分开实现的（`_caliber_gate` 写、`_precheck` 读），最容易发生的漂移是
+    「写的人改了措辞、读的人正则没跟上」——而症状是门禁**静默降级成 WARN**，
+    不是报错。故用一次真实往返把它钉住。
+    """
+
+    def test_intraday_header_passes_gate(self, tmp_path):
+        from wb_analysis import _caliber_gate as g
+
+        dec = g.CaliberDecision(
+            requested_date="2026-10-26", effective_date="2026-10-23",
+            is_intraday=True,
+            note="A股市场 2026-10-26 **尚未收盘**（采集时点 09:53 CST）⇒ "
+                 "指标基准日自动回退至 **2026-10-23**（最后一个已收盘交易日）",
+            now_local=dt.datetime(2026, 10, 26, 9, 53))
+        rendered = (
+            "# 证据包：512400.SS（A股ETF）· 基准日 2026-10-23\n\n"
+            "- 采集日期: 2026-10-23\n"
+            "- 市场状态: A股市场 2026-10-23 15:00 CST **已正常收盘**（所有指标均基于当日收盘价）\n"
+            "\n## 1. 行情与价格结构\n\n```\n"
+            "关键统计 (2026-10-23 已收盘):\n  - 收盘价: 1.487\n```\n\n"
+            "| Date | Open | Close | High | Low | Volume |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| 2026-10-23 | 1.424 | 1.487 | 1.492 | 1.406 | 4036819 |\n"
+            "| 2026-10-22 | 1.500 | 1.456 | 1.505 | 1.450 | 3741699 |\n"
+        )
+        out = g.rewrite_header(rendered, ticker="512400.SS", kind="A股ETF", dec=dec)
+        p = tmp_path / "512400.SS_2026-10-26.md"
+        p.write_text(out, encoding="utf-8")
+
+        rows = intraday_caliber_check([p])
+        assert rows[0]["level"] == "PASS", rows[0]
+        assert "指标基准 2026-10-23" in rows[0]["detail"]
+
+    def test_post_close_header_passes_gate(self, tmp_path):
+        from wb_analysis import _caliber_gate as g
+
+        dec = g.CaliberDecision(
+            requested_date="2026-10-26", effective_date="2026-10-26",
+            is_intraday=False, note="",
+            now_local=dt.datetime(2026, 10, 26, 15, 52))
+        rendered = (
+            "# 证据包：512400.SS（A股ETF）· 基准日 2026-10-26\n\n"
+            "- 采集日期: 2026-10-26\n"
+            "- 市场状态: A股市场 2026-10-26 15:00 CST **已正常收盘**（所有指标均基于当日收盘价）\n"
+            "\n## 1. 行情与价格结构\n\n```\n"
+            "关键统计 (2026-10-26 已收盘):\n  - 收盘价: 1.45\n```\n\n"
+            "| Date | Open | Close | High | Low | Volume |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| 2026-10-26 | 1.478 | 1.45 | 1.478 | 1.433 | 2930389 |\n"
+            "| 2026-10-23 | 1.424 | 1.487 | 1.492 | 1.406 | 4036819 |\n"
+        )
+        out = g.rewrite_header(rendered, ticker="512400.SS", kind="A股ETF", dec=dec)
+        p = tmp_path / "512400.SS_2026-10-26.md"
+        p.write_text(out, encoding="utf-8")
+
+        rows = intraday_caliber_check([p])
+        assert rows[0]["level"] == "PASS", rows[0]
