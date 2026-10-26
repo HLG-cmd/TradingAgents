@@ -129,6 +129,22 @@ def build(ticker: str, date: str) -> int:
         return 1
     text = src.read_text(encoding="utf-8", errors="replace")
 
+    # ★ 2026-10-26：**继承证据包的口径回退信息**。
+    #   事故背景：盘中采集时证据包基准日回退到上一交易日，但派生层抬头仍写原始基准日
+    #   （实测 0_derived.md 抬头「基准日 2026-10-26」而内容窗口止于 2026-10-23）⇒
+    #   角色只读派生文件会误判口径。此处显式继承，并给出「本文件不含当日盘中数据」的警告。
+    import re as _re
+    _head = text[:4000]
+    _m_roll = _re.search(r"指标基准日(?:自动)?回退至\s*\*{0,2}(\d{4}-\d{2}-\d{2})", _head)
+    _is_intraday = "**盘中采集**" in _head
+    if _is_intraday and _m_roll:
+        calib = f"基准日 {date}（**盘中采集**）｜ 指标基准日 {_m_roll.group(1)}"
+        calib_warn = (f"   ⚠️ 口径：本文件全部指标基于 **{_m_roll.group(1)}** 收盘数据，"
+                      f"**不含** {date} 盘中数据；{date} 盘中读数见证据包 §1b")
+    else:
+        calib = f"基准日 {date}"
+        calib_warn = ""
+
     tables = parse_tables(text)
     blocks = [kv_from_block(b) for b in parse_code_blocks(text)]
     quote = find_kv(blocks, "收盘价")
@@ -160,8 +176,10 @@ def build(ticker: str, date: str) -> int:
     L.append("")
     L.append("```")
     L.append("=" * 78)
-    L.append(f"{ticker}  基准日 {date}   （A股 ETF 派生层 · 全部为机算值）")
+    L.append(f"{ticker}  {calib}   （A股 ETF 派生层 · 全部为机算值）")
     L.append("=" * 78)
+    if calib_warn:
+        L.append(calib_warn)
     L.append("")
     L.append("A. K 线基础与解析自检")
     L.append(f"   可得日线根数: {len(closes)}")

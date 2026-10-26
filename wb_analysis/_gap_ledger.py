@@ -358,6 +358,45 @@ BODY_NOTE = {"stale": "报价陈旧（超过新鲜度闸门）", "unavailable": 
              "empty": "返回为空", "N/A": "上游未提供"}
 
 
+def detect_structure_gaps(text: str) -> list[dict]:
+    """检测证据包内部的**结构异常**——「通道报 ok 但内容结构变了」。
+
+    ★ 2026-10-26 事故（本函数的存在理由）：`sector_fore` 通道报 ok、返回 552 字符，
+      但表格**三行无逐行标签**，且首行 revenue 与同通道历史输出差 7.5 倍
+      （342,272,565.65 → 45,678,914.19）⇒ 三行数据全部无法确认含义，实际不可用。
+      当时全靠人工读表发现，台账一条都没报。本函数把该判断固化。
+
+    判定规则：
+      · 「申万行业未来盈利预测」段内，表格数据行 ≥ 2 但标签行 ≤ 1
+        ⇒ 行与标签无法一一对应 ⇒ 登记为决定性缺口（C 类，vendor 结构不明）。
+
+    Returns:
+        [gap dict]，可直接并入台账 gaps 列表。
+    """
+    out: list[dict] = []
+    i = text.find("申万行业未来盈利预测")
+    if i < 0:
+        return out
+    seg = text[i:i + 3000]
+    # 标签：`**有色金属**（申万一级，pt01801050，预测日 20261025）`
+    n_labels = len(re.findall(r"^\*\*[^*\n]+\*\*（", seg, re.M))
+    # 数据行：以 `| 数字` 开头
+    n_rows = len(re.findall(r"^\|\s*[\d.]", seg, re.M))
+    if n_rows >= 2 and n_labels <= 1:
+        out.append({
+            "channel": "sector_fore_structure", "status": "structure_unclear",
+            "cls": "C", "decisive": True,
+            "blocks": f"盈利预测表有 {n_rows} 行数据但只有 {n_labels} 个标签 ⇒ "
+                      "行与标签无法一一对应，无法确认各行对应年份/子行业 ⇒ "
+                      "**前瞻 PE / 2年净利 CAGR / 远期 PEG 全部不可引用**",
+            "remedy": "要求上游为每行补标签；或改用板块估值横截面（§4.1）与 TTM 口径自算倍数",
+            "fallback": "§4.1 板块估值横截面（PE/PB/PCF/PS 分位）+ ETF 聚合估值（§3.1）",
+            "label": "sector_fore_structure",
+            "kw": ["sector_fore_structure", "前瞻 PE", "净利 CAGR", "远期 PEG", "盈利预测表"],
+        })
+    return out
+
+
 def parse_evidence(ticker: str, date: str) -> dict:
     p = EVID / f"{ticker}_{date}.md"
     if not p.exists():
@@ -388,6 +427,13 @@ def build(ticker: str, date: str) -> dict:
     if "error" in info:
         return info
     gaps = []
+    # ★ 2026-10-26：先跑**结构异常检测**（通道报 ok 但内容结构变了），再并入通道缺口。
+    _ev = EVID / f"{ticker}_{date}.md"
+    if _ev.exists():
+        try:
+            gaps.extend(detect_structure_gaps(_ev.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            pass
     for name, status in info["channels"]:
         rule = RULES.get(name)
         g = {"channel": name, "status": status,

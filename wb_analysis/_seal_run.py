@@ -419,7 +419,47 @@ def seal(ticker: str, date: str, tree: Path, apply: bool, force: bool = False,
         print(f"      ↺ 另从旧包补入 {len(carried)} 项（未变但必需，防丢件）："
               f"{', '.join(sorted(carried)[:3])}{'…' if len(carried) > 3 else ''}")
     print(f"      ✓ 已封存 {len(got)} 项（{zp.stat().st_size/1024:.0f} KB，sha256 {sha[:12]}…），删除散文件 {removed} 个")
+    # ★ 2026-10-26：**封存后自检**。
+    #   封存会把 drafts 转为瞬态，此后 lint / precheck 都扫不到任何文件（实测 0 个）——
+    #   一旦封进去的是坏内容，就再也查不出来，只能 --unseal 重来。
+    #   故在封存动作完成后，从审计包**读回**证据包，重跑口径自洽检查（基准日/采集时点/日线末根）。
+    _post_seal_selfcheck(zp)
     return 0
+
+
+def _post_seal_selfcheck(zp: Path) -> None:
+    """封存后自检：从审计包读回证据包，校验口径三方自洽。
+
+    复用 `_precheck.intraday_caliber_check`（不重复实现判定逻辑）。
+    自检失败**不改变退出码**——封存已完成，此处只负责把问题喊出来。
+    """
+    try:
+        from wb_analysis._precheck import intraday_caliber_check
+    except Exception:      # noqa: BLE001 —— 自检本身不能拖垮封存
+        return
+    try:
+        z = zipfile.ZipFile(zp)
+    except (zipfile.BadZipFile, OSError):
+        return
+    evs = [n for n in z.namelist()
+           if n.startswith("evidence/") and n.endswith(".md") and "derived" not in n]
+    if not evs:
+        return
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / Path(evs[0]).name
+        p.write_bytes(z.read(evs[0]))
+        rows = intraday_caliber_check([p])
+    bad = [r for r in rows if r["level"] == "FAIL"]
+    warn = [r for r in rows if r["level"] == "WARN"]
+    if bad:
+        print("      ⚠ 封存后自检**未通过**（口径不自洽，建议 --unseal 修正后重新封存）：")
+        for r in bad:
+            print(f"         {r['file']}: {r['detail']}")
+    elif warn:
+        # ★ 不能把「无法判定」报成「通过」—— 那是坏检测器伪装成好检测器。
+        print(f"      ⚠ 封存后自检**无法判定**（不等于通过）：{warn[0]['detail']}")
+    elif rows:
+        print(f"      ✓ 封存后自检通过：{rows[0]['detail']}")
 
 
 def orphans(apply: bool) -> int:

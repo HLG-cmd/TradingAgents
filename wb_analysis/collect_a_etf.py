@@ -43,6 +43,7 @@ EVID_DIR = ROOT / "wb_analysis" / "evidence"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from wb_analysis import _caliber_gate  # noqa: E402
 from wb_analysis._channel import ok_of  # noqa: E402
 from wb_analysis._fmt import fnum, pct_str, wcode_of  # noqa: E402
 from wb_analysis._integrity import write_manifest  # noqa: E402
@@ -409,6 +410,16 @@ def main(argv: list[str] | None = None) -> int:
     sector_code = args.sector or meta.get("sector")
     ticker_name = meta.get("name", UNKNOWN_NAME)
 
+    # ★ 2026-10-26：**盘中闸门**已收口到 `_caliber_gate`（原先内联在本文件，
+    #   导致 A 股个股采集器要再抄一遍）。逻辑见该模块 docstring 的事故记录。
+    dec = _caliber_gate.resolve(date, market="A")
+    intraday_snapshot = ""
+    if dec.is_intraday:
+        intraday_snapshot = run_westock(["quote", wcode])
+        print(f"  ⚠️⚠️ 盘中闸门：{dec.now_local:%H:%M} CST 尚未收盘，"
+              f"指标基准日 {dec.requested_date} → {dec.effective_date}")
+    date = dec.effective_date
+
     print(f"[A股ETF采集] {ticker} ({wcode})  模式={mode}  基准日 {date}")
     if not WESTOCK.exists():
         print(f"  ✗ westock 不存在：{WESTOCK}")
@@ -638,11 +649,19 @@ def main(argv: list[str] | None = None) -> int:
     L.append("")
 
     if mode == "industry":
-        _render_industry(L, raw, overview, fund_flow, ticker, date, meta, sector_code)
+        _render_industry(L, raw, overview, fund_flow, ticker, date, meta, sector_code,
+                         news_asof=_caliber_gate.news_asof(dec))
     else:
-        _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, track_index, mode=mode)
+        _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, track_index, mode=mode,
+                         news_asof=_caliber_gate.news_asof(dec))
 
     content_md = "\n".join(L) + "\n"
+
+    # ★ 2026-10-26 盘中闸门：渲染函数内市场状态是**硬写**的，落盘前统一改写。
+    content_md = _caliber_gate.rewrite_header(content_md, ticker=ticker, kind="A股ETF", dec=dec)
+    content_md = _caliber_gate.append_intraday_section(
+        content_md, dec=dec, snapshot=intraday_snapshot,
+        anchor="日线、§2 技术指标、§2.3 筹码")
 
     # ── JSON 摘要 ──
     def g(d, k, default=None):
@@ -716,8 +735,10 @@ def main(argv: list[str] | None = None) -> int:
         "channels_total": n_total,
     }
 
-    out_md = EVID_DIR / f"{ticker}_{date}.md"
-    out_json = EVID_DIR / f"{ticker}_{date}.json"
+    # ★ 用 requested_date 命名：盘中闸门会把 date 回退到上一交易日，
+    #   若仍用 date 命名，会**静默覆盖**该交易日已封存的证据包。
+    out_md = EVID_DIR / f"{ticker}_{dec.requested_date}.md"
+    out_json = EVID_DIR / f"{ticker}_{dec.requested_date}.json"
     out_md.write_text(content_md, encoding="utf-8", newline="\n")
     write_manifest(out_md)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
     out_json.write_text(json.dumps(summary_json, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -727,7 +748,8 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _render_industry(L, raw, overview, fund_flow, ticker, date, meta, sector_code) -> None:
+def _render_industry(L, raw, overview, fund_flow, ticker, date, meta, sector_code,
+                     news_asof: str | None = None) -> None:
     """行业 ETF 段：ETF 聚合估值 + 重仓股 + 申万行业财务/预测 + 资金流 + 新闻。"""
     sec_name = meta.get("sector_name", "申万行业")
     pe, pe_pct = fnum(overview.get("peTtm")), fnum(overview.get("peTtmPct"))
@@ -809,10 +831,12 @@ def _render_industry(L, raw, overview, fund_flow, ticker, date, meta, sector_cod
     L.append("")
     L.append("---")
     L.append("")
-    _append_flow_and_news(L, fund_flow, raw, date, start=5, news_prefix="行业")
+    _append_flow_and_news(L, fund_flow, raw, date, start=5, news_prefix="行业",
+                          news_asof=news_asof)
 
 
 def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, track_index,
+                     news_asof: str | None = None,
                      mode: str = "strategy") -> None:
     """策略 ETF 段：产品档案 + 指数估值分位 + 成分股穿透 + 净值折溢价 + 资金流 + 新闻。"""
     # 3. 产品档案
@@ -969,7 +993,7 @@ def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, t
     L.append("")
     L.append("---")
     L.append("")
-    _append_flow_and_news(L, fund_flow, raw, date, start=7)
+    _append_flow_and_news(L, fund_flow, raw, date, start=7, news_asof=news_asof)
 
     # 8. 波动率与风险定价结构（HV 与期权代理环境）
     import math
@@ -1007,8 +1031,16 @@ def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, t
     L.append("")
 
 
-def _append_flow_and_news(L, fund_flow, raw, date, start: int = 5, news_prefix: str = "") -> None:
-    """资金流 + 新闻（两种模式共用），全部数字取自 CLI 实际值。``start`` 决定本节编号。"""
+def _append_flow_and_news(L, fund_flow, raw, date, start: int = 5, news_prefix: str = "",
+                          news_asof: str | None = None) -> None:
+    """资金流 + 新闻（两种模式共用），全部数字取自 CLI 实际值。``start`` 决定本节编号。
+
+    ``news_asof``：新闻的 as-of 截断日。默认等于 ``date``（基准日）；**盘中闸门**触发时
+    基准日会回退到上一交易日，而上游 `news list` 只能回溯到 T−1（实测 10-26 盘中：
+    40 条全是 10-25/10-26，limit=200 直接报错）⇒ 若仍按回退后的基准日截断，**40 条会被
+    全部剔光**，等于把一条通道静默关掉（铁律 3）。此时改传采集当日，并在小节内显式声明
+    「含晚于指标基准日的消息，属前视信息」。
+    """
     mn, m5, m10, m20 = (fnum(fund_flow.get(k)) for k in
                         ("MainNetFlow", "MainNetFlow5D", "MainNetFlow10D", "MainNetFlow20D"))
     jumbo = fnum(fund_flow.get("JumboNetFlow"))
@@ -1060,15 +1092,22 @@ def _append_flow_and_news(L, fund_flow, raw, date, start: int = 5, news_prefix: 
     L.append("")
     L.append("---")
     L.append("")
-    news_body, n_dropped = filter_news_asof(raw.get("news", "").strip(), date)
-    head = f"## {start + 1}. {news_prefix}新闻与要闻动态 (as-of {date}，晚于基准日者已剔除)"
+    _asof = news_asof or date
+    news_body, n_dropped = filter_news_asof(raw.get("news", "").strip(), _asof)
+    head = f"## {start + 1}. {news_prefix}新闻与要闻动态 (as-of {_asof}，晚于该日者已剔除)"
     L.append(head)
     L.append("")
     L.append(news_body)
     if n_dropped:
         L.append("")
-        L.append(f"> **as-of 过滤**：剔除 {n_dropped} 条晚于基准日 {date} 的条目"
+        L.append(f"> **as-of 过滤**：剔除 {n_dropped} 条晚于 {_asof} 的条目"
                  f"（资讯流按「当下」返回，不按 `--date` 截断；保留会造成前视偏差）。")
+    if _asof != date:
+        L.append("")
+        L.append(f"> ⚠️ **口径声明（盘中采集特有）**：本节新闻截断日为 **{_asof}**（采集当日），"
+                 f"而指标基准日为 **{date}** ⇒ 本节含 **{date} 收盘之后**发布的消息，"
+                 f"属**前视信息**。仅可用于「当前叙事/事件背景」，"
+                 f"**不得**用于论证「{date} 时点已知的信息」。")
     L.append("")
 
 

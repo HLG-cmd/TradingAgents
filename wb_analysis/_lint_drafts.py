@@ -51,6 +51,57 @@ from wb_analysis._paths import SKIP_ARCHIVE_DIRS  # noqa: E402
 
 NUM_RE = re.compile(r"\d[\d,]*\.?\d*")
 
+def _build_pool(allowed: set[str]) -> set[float]:
+    """把证据源数字（字符串集合）转成绝对值浮点池，供可复算判定使用。"""
+    pool: set[float] = set()
+    for s in allowed:
+        try:
+            v = abs(float(s))
+        except (TypeError, ValueError):
+            continue
+        if v > 0:
+            pool.add(v)
+    return pool
+
+
+def _reconstructable(v: float, pool: set[float], tol: float = 5e-4) -> bool:
+    """v 能否由证据源数字经**一次四则运算**重建（含百分比形式）。
+
+    ★ 为什么需要它（2026-10-26）：此前「未溯源数字」告警率 **12/12 文件 = 100%**，
+      每份 3–10 个，实测全部是合法派生量（``21.63 = 8.79+7.16+5.68``、
+      ``90.8 = 64637631/71169658``、``13.52 = 1.5961/1.406-1`` 这类）。
+      告警 100% 等于没有告警 —— 人工复核必然形式化，真正的编造信号被淹没。
+      故对每个未溯源数字先尝试重建，能重建的不再计入「需人工判断」。
+
+    覆盖的派生模式（均为实测高频）：
+      原值   x                       （已在池中，仅格式差异）
+      和     a + b                   （加权、合计）
+      倍数   a ÷ b                   （比率、倍数）
+      百分比 a ÷ b × 100             （占比、涨跌幅）
+      占比   (1 − a ÷ b) × 100       （折让率、1−PE分位/PB分位）
+    """
+    if not pool:
+        return False
+    if any(abs(p - v) <= tol for p in pool):
+        return True
+    for a in pool:
+        # a + b = v  ⇒  b = v − a
+        if abs(v - a) in pool:
+            return True
+        if v != 0:
+            # a ÷ b = v  ⇒  b = a ÷ v
+            if abs(a / v) in pool:
+                return True
+            # a ÷ b × 100 = v  ⇒  b = a × 100 ÷ v
+            if abs(a * 100 / v) in pool:
+                return True
+        # (1 − a ÷ b) × 100 = v  ⇒  b = a ÷ (1 − v/100)
+        r = 1 - v / 100
+        if r > 1e-9 and abs(a / r) in pool:
+            return True
+    return False
+
+
 # ── 篇幅门禁 ──
 # ★ 2026-10-24：常量与分档理由统一放在 `wb_analysis/_length.py`（唯一定义源），
 #   `_role_prompt.py` 生成提示词时读同一份，避免两处各写 4,000/6,000 的漂移。
@@ -168,7 +219,9 @@ def main() -> int:
             continue
         allowed_raw |= {norm(t) for t in NUM_RE.findall(p.read_text(encoding="utf-8"))}
     allowed = expand(allowed_raw)
-    print(f"[证据源] {len(sources)} 个文件，原始数值 {len(allowed_raw)} 个，展开后 {len(allowed)} 个\n")
+    _pool = _build_pool(allowed)   # ★ 可复算判定的浮点池（见 _reconstructable）
+    print(f"[证据源] {len(sources)} 个文件，原始数值 {len(allowed_raw)} 个，展开后 {len(allowed)} 个"
+          f"（可复算池 {len(_pool)} 个）\n")
 
     problems = 0
     scanned = 0
@@ -200,6 +253,8 @@ def main() -> int:
             except ValueError:
                 continue
             if v < 13:  # 小整数多为序数/编号
+                continue
+            if _reconstructable(v, _pool):   # ★ 可由证据源数字四则运算重建 ⇒ 合法派生量
                 continue
             unknown.append(tok)
         if unknown:

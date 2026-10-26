@@ -40,6 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tradingagents.dataflows.interface import route_to_vendor  # noqa: E402
+from wb_analysis import _caliber_gate  # noqa: E402
 from wb_analysis._channel import ok_of  # noqa: E402
 from wb_analysis._fmt import compact_series, fnum, wcode_of, ystr  # noqa: E402
 from wb_analysis._integrity import write_manifest  # noqa: E402
@@ -406,6 +407,18 @@ def _md_macro_health(ctx: dict) -> list[str]:
 
 def collect_a_stock(ticker: str, date: str) -> int:
     wcode = map_wcode(ticker)
+
+    # ★ 2026-10-26：**盘中闸门**（与 collect_a_etf.py 共用 `_caliber_gate`）。
+    #   本文件此前存在与 A 股 ETF 侧完全相同的缺陷（硬写「已正常收盘」+ 无闸门），
+    #   只是尚未在盘中跑过 —— 属潜伏 bug。逻辑与事故记录见 `_caliber_gate` docstring。
+    dec = _caliber_gate.resolve(date, market="A")
+    intraday_snapshot = ""
+    if dec.is_intraday:
+        intraday_snapshot = run_westock(["quote", wcode])
+        print(f"  ⚠️⚠️ 盘中闸门：{dec.now_local:%H:%M} CST 尚未收盘，"
+              f"指标基准日 {dec.requested_date} → {dec.effective_date}")
+    date = dec.effective_date
+
     print(f"[A股个股采集] {ticker} (westock: {wcode}) 基准日: {date}")
 
     if not WESTOCK.exists():
@@ -625,8 +638,14 @@ def collect_a_stock(ticker: str, date: str) -> int:
         "fund_flow": fund_flow,
         "commodity_data": commodity_data,
     })
-    ev_md_path = EVID_DIR / f"{ticker}_{date}.md"
-    ev_md_path.write_text("\n".join(L), encoding="utf-8")
+    content_md = _caliber_gate.rewrite_header(
+        "\n".join(L), ticker=ticker, kind="A股个股", dec=dec)
+    content_md = _caliber_gate.append_intraday_section(
+        content_md, dec=dec, snapshot=intraday_snapshot, anchor="日线、技术指标、筹码")
+    # ★ 文件名必须用 requested_date：盘中回退会改 date，若仍用 date 会**静默覆盖**
+    #   该交易日已封存的证据包（md / json / gaps.json 三者必须同名，否则下游按 --date 找不到）。
+    ev_md_path = EVID_DIR / f"{ticker}_{dec.requested_date}.md"
+    ev_md_path.write_text(content_md, encoding="utf-8")
     write_manifest(ev_md_path)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
     print(f"  ✓ 证据包已写入: {ev_md_path}")
 
@@ -696,7 +715,7 @@ def collect_a_stock(ticker: str, date: str) -> int:
         "channels_ok": n_ok,
         "channels_total": n_total,
     }
-    ev_json_path = EVID_DIR / f"{ticker}_{date}.json"
+    ev_json_path = EVID_DIR / f"{ticker}_{dec.requested_date}.json"
     ev_json_path.write_text(json.dumps(ev_json_data, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"  ✓ 证据 JSON 已写入: {ev_json_path}")
 
@@ -734,7 +753,7 @@ def collect_a_stock(ticker: str, date: str) -> int:
     gaps_record["gaps"].extend(gap_entries())
     gaps_record["total_gaps"] = len(gaps_record["gaps"])
 
-    gaps_path = EVID_DIR / f"{ticker}_{date}.gaps.json"
+    gaps_path = EVID_DIR / f"{ticker}_{dec.requested_date}.gaps.json"
     gaps_path.write_text(json.dumps(gaps_record, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"  ✓ 缺口台账已写入: {gaps_path}")
 

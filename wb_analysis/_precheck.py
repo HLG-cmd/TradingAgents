@@ -113,6 +113,150 @@ _CALIBER_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
+    """检查「基准日 vs 采集时点 vs 日线末根」三方自洽。
+
+    ★ 为什么新增（2026-10-26 事故）：A 股 ETF 采集器在 09:53 CST（开盘 23 分钟）以
+      当日为基准日采集，`kline --end <当日>` 返回**未收盘 bar**（量仅前日 20%），
+      头部却硬写「15:00 CST **已正常收盘**」⇒ MA/MACD/RSI/BOLL/ATR 全部基于半根 bar，
+      而当时 10 道交付门禁**一道都没拦住**，全靠人工读头部发现。
+      本检查补上这一格：只要「声明已收盘但采集时刻在收盘前」或「日线末根 ≠ 指标基准日」，
+      直接 FAIL，不再依赖人眼。
+
+    判定规则（对每个证据包独立判定）：
+      A. 声明「**盘中采集**」⇒ 必须有「指标基准日回退至 Y」且 Y ≠ 基准日，
+         且日线末根 == Y。任一不满足 ⇒ FAIL（说明回退没真正生效，指标仍是脏的）。
+      B. 声明「已正常收盘」⇒ 「采集日期」行的时刻必须 ≥ 收盘时刻（A股 15:00），
+         且日线末根必须 == 基准日。否则 ⇒ FAIL（自相矛盾 / bar 未收盘）。
+      C. 两种声明都没有 ⇒ WARN（无法判定口径，但不阻断）。
+
+    Returns:
+        [{"file": 文件名, "level": "FAIL"|"WARN", "detail": 说明}]
+    """
+    import re as _re
+    out: list[dict] = []
+    for ev in evidence:
+        try:
+            txt = ev.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        head = txt[:4000]   # 只看头部，避免正文误命中
+
+        # 基准日：A 股 `· 基准日 2026-10-26`；美股无此字段，用 `- 采集日期: 2026-10-25`
+        m_base = _re.search(r"·\s*基准日\s*(\d{4}-\d{2}-\d{2})", head)
+        if not m_base:
+            m_base = _re.search(r"^- 采集日期:\s*(\d{4}-\d{2}-\d{2})", head, _re.M)
+        base = m_base.group(1) if m_base else None
+
+        # 日线末根：优先「关键统计 (YYYY-MM-DD 已收盘)」，退回 kline 表格首行
+        m_bar = _re.search(r"关键统计\s*\((\d{4}-\d{2}-\d{2})\s*已收盘\)", head)
+        if not m_bar:   # 美股：`last_bar_date: 2026-10-23`
+            m_bar = _re.search(r"last_bar_date:\s*(\d{4}-\d{2}-\d{2})", head)
+        if not m_bar:
+            m_bar = _re.search(r"\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*[\d.]+\s*\|", head)
+        bar = m_bar.group(1) if m_bar else None
+
+        # ★ 末根量能比（2026-10-26 二次修）：事故版本在证据包内部是**自洽**的——
+        #   未收盘 bar 被当成当日 bar，所以「末根 == 基准日」照样成立，仅凭日期判不出来。
+        #   真正能抓住它的信号是**量能**：事故当日末根量 820,000 手 vs 前一日 4,036,819 手
+        #   （仅 20%，因为只交易了 23 分钟）。故取 kline 表前两根的成交量做比值兜底。
+        vol_ratio = None
+        _rows = _re.findall(
+            r"\|\s*(\d{4}-\d{2}-\d{2})\s*\|[^\n]*?\|\s*([\d.]+)\s*\|\s*[\d.]+\s*\|",
+            txt[:20000])
+        # 上面只能拿到「日期 + 第一个数字」，改用精确列解析
+        _kl = _re.findall(
+            r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*[\d.]+\s*\|\s*[\d.]+\s*\|\s*[\d.]+\s*\|"
+            r"\s*[\d.]+\s*\|\s*([\d,]+)\s*\|",
+            txt[:20000], _re.M)
+        if len(_kl) >= 2 and _kl[0][0] == bar:
+            try:
+                v_now = float(_kl[0][1].replace(",", ""))
+                v_prev = float(_kl[1][1].replace(",", ""))
+                if v_prev > 0:
+                    vol_ratio = v_now / v_prev
+            except ValueError:
+                pass
+
+        # ★ 「尚未收盘」单独出现**不足以**判为回退场景：美股采集器会主动剔除未收盘 bar 并
+        #   在技术指标段写「⚠ 已剔除未收盘 bar（…，美东尚未收盘）」，那是**正确处理**，
+        #   不是 A 股那种「基准日回退」。实测 NFLX 证据包因此被误判为 FAIL。
+        #   只认 A 股闸门写入的 `**盘中采集**` 标记，或「指标基准日…回退」的明确声明。
+        is_intraday = ("**盘中采集**" in head) or ("指标基准日" in head and "回退" in head)
+        # 回退目标：`指标基准日自动回退至 **2026-10-23**` / `指标基准日回退至 2026-10-23`
+        m_roll = _re.search(r"指标基准日(?:自动)?回退至\s*\*{0,2}(\d{4}-\d{2}-\d{2})", head)
+        rolled = m_roll.group(1) if m_roll else None
+
+        # 采集时刻：`采集日期: 2026-10-26（盘中 09:55 CST 采集`
+        m_hm = _re.search(r"采集日期:[^\n]*?(\d{2}):(\d{2})\s*CST", head)
+
+        if base is None:
+            out.append({"file": ev.name, "level": "WARN", "detail": "无法解析基准日"})
+            continue
+
+        # ★ 美股双口径（铁律 4）：指标止于 T−1 收盘、现价用 T 实时价 ⇒ base != bar 属**设计**，
+        #   不是缺陷。判据用**证据包格式特征**（`last_bar_date:` 字段只在美股采集器输出里出现），
+        #   而不是「双口径/T−1」这类词——那些词写在**简报**里，证据包头部通常没有
+        #   （实测：SOFI/GOOG/NFLX 三个美股包全部因此被误判 FAIL）。
+        _us_format = "last_bar_date:" in head
+        if _us_format and bar is not None and bar != base:
+            _excl = "已剔除未收盘 bar" in head
+            out.append({"file": ev.name, "level": "PASS",
+                        "detail": f"美股双口径（设计如此）：基准日 {base}，指标止于 {bar}"
+                                  + ("，且已显式剔除未收盘 bar" if _excl else "")})
+            continue
+
+        if is_intraday:
+            if rolled is None:
+                out.append({"file": ev.name, "level": "FAIL",
+                            "detail": f"声明盘中采集但无「指标基准日回退至 Y」声明（基准日 {base}）"})
+            elif rolled == base:
+                out.append({"file": ev.name, "level": "FAIL",
+                            "detail": f"声明盘中采集但回退目标 == 基准日 {base}（未真正回退，指标可能含未收盘 bar）"})
+            elif bar is not None and bar != rolled:
+                out.append({"file": ev.name, "level": "FAIL",
+                            "detail": f"日线末根 {bar} ≠ 指标基准日 {rolled}（指标基准与实际数据不一致）"})
+            else:
+                out.append({"file": ev.name, "level": "PASS",
+                            "detail": f"盘中采集：基准日 {base} → 指标基准 {rolled}，日线末根 {bar} 一致"})
+        else:
+            if m_hm is not None:
+                hh, mm = int(m_hm.group(1)), int(m_hm.group(2))
+                if (hh, mm) < (15, 0):
+                    out.append({"file": ev.name, "level": "FAIL",
+                                "detail": f"声明「已正常收盘」但采集时刻 {hh:02d}:{mm:02d} CST 在 15:00 之前"
+                                          "（未收盘 bar 被当作收盘 bar）"})
+                    continue
+            if bar is not None and bar != base:
+                out.append({"file": ev.name, "level": "FAIL",
+                            "detail": f"声明已收盘但日线末根 {bar} ≠ 基准日 {base}"})
+                continue
+            # ★ 量能兜底：末根量能不到前一日 60% ⇒ 极可能是未收盘 bar 被当成收盘 bar。
+            #   阈值取 0.60：真实交易日缩量极少跌破 60%，而盘中半日量通常在 10–40%。
+            if vol_ratio is not None and vol_ratio < 0.60:
+                out.append({"file": ev.name, "level": "FAIL",
+                            "detail": f"末根 {bar} 成交量仅为前一日的 {vol_ratio*100:.0f}%"
+                                      "（< 60%）⇒ 疑似未收盘 bar 被当作收盘 bar，指标不可用"})
+                continue
+            if "已剔除未收盘 bar" in head:
+                # 美股采集器的正确行为：主动剔除未收盘 bar 并在指标段声明
+                out.append({"file": ev.name, "level": "PASS",
+                            "detail": f"已剔除未收盘 bar（美股双口径）：基准日 {base}，指标止于 {bar}"})
+                continue
+            if m_hm is None:
+                out.append({"file": ev.name, "level": "WARN",
+                            "detail": f"声明已收盘但**未记录采集时刻**，无法验证是否盘中"
+                                      f"（末根 {bar}，量能比 "
+                                      f"{'n/a' if vol_ratio is None else f'{vol_ratio*100:.0f}%'}）；"
+                                      "建议升级采集器以记录时刻"})
+            else:
+                out.append({"file": ev.name, "level": "PASS",
+                            "detail": f"已收盘：基准日 {base}，日线末根 {bar} 一致，"
+                                      f"量能比 {vol_ratio*100:.0f}%" if vol_ratio else
+                                      f"已收盘：基准日 {base}，日线末根 {bar} 一致"})
+    return out
+
+
 def caliber_conflicts(evidence: list[Path]) -> list[dict]:
     """同字段多值检测：同一字段在证据源中相差 >1% 即判「口径冲突」。
 
@@ -382,6 +526,21 @@ def main() -> int:
                     "；".join(f"{c['field']} {c['values'][0]}/{c['values'][1]}" for c in _undecl[:3]))
             else:
                 add("口径一致性", "PASS", f"{len(_conf)} 处口径差均已在简报声明")
+
+    # ---- 2b. 口径自洽：基准日 vs 采集时点 vs 日线末根（2026-10-26 新增）----
+    if evidence:
+        _ic = intraday_caliber_check(evidence)
+        _bad = [r for r in _ic if r["level"] == "FAIL"]
+        _warn = [r for r in _ic if r["level"] == "WARN"]
+        if _bad:
+            add("口径自洽(基准日/时点/末根)", "FAIL",
+                "；".join(f"{r['file']}: {r['detail']}" for r in _bad[:2]))
+        elif _warn:
+            add("口径自洽(基准日/时点/末根)", "WARN",
+                "；".join(f"{r['file']}: {r['detail']}" for r in _warn[:2]))
+        else:
+            add("口径自洽(基准日/时点/末根)", "PASS",
+                "；".join(r["detail"] for r in _ic[:2]) or "三方一致")
 
     # ---- 3. 数字溯源 + 契约违规（lint）----
     # 退出码语义：0 = 无契约违规；2 = 有契约违规（阻断）；非零其它 = 工具出错。

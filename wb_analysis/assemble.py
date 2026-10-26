@@ -299,10 +299,32 @@ def build_decision_card(data: dict) -> str:
     pos = _field(pm, "Position Sizing") or _field(trader, "Position Sizing")
     horizon = _field(pm, "Time Horizon")
     rr = "—"
+    entry_label = entry or "—"
+    stop_label = stop or "—"
+    target_label = target or "—"
     try:
         e, s, t = float(entry), float(stop), float(target)
         if e > s and t > e:
             rr = f"{(t - e) / (e - s):.2f}:1"
+        elif e > s and t < e:
+            # ★ 2026-10-26 修：减持/空头方案（Underweight / Sell）的 Price Target 是**下行**
+            #   估值回归目标（实测 SOFI：入场 15.2758 / 止损 14.61 / 目标 12.25），旧逻辑
+            #   只在 `t > e` 时算赔率，此情形直接落到「—」⇒ 读者会把「目标低于入场」
+            #   误读成「数据缺失」。改为显式标注下行方向与幅度，绝不伪造多头赔率。
+            #
+            # ★ 同日二次修（实测 512400.SS 2026-10-26）：减持方案里三个字段取自**不同交易腿**——
+            #   Entry Price 是「回补腿」入场（1.596）、Stop Loss 是「清仓线」（1.379）、
+            #   Price Target 是「估值回归下行目标」（同为 1.379）。原样平铺会出现
+            #   「止损 = 目标 = 1.379」这种看似荒谬的卡片。故一并标注每个字段的交易含义。
+            target_label = f"{target}（下行目标，估值回归）"
+            if entry:
+                entry_label = f"{entry}（回补腿入场，非当前建仓价）"
+            if stop:
+                stop_label = f"{stop}（清仓线）"
+            if abs(t - s) < 1e-9:
+                rr = f"不适用（减持方案：下行目标与清仓线同位 {target}，非盈利目标）"
+            else:
+                rr = f"不适用（目标为下行方向 {(t / e - 1) * 100:+.2f}%，非盈利目标）"
     except (TypeError, ValueError):
         pass
 
@@ -311,9 +333,9 @@ def build_decision_card(data: dict) -> str:
         ("研究经理", str(r.get("research_manager") or "—")),
         ("交易员", str(r.get("trader_action") or "—")),
         ("组合经理", str(r.get("portfolio_manager") or "—")),
-        ("入场价", entry or "—"),
-        ("止损价", stop or "—"),
-        ("目标价", target or "—"),
+        ("入场价", entry_label),
+        ("止损价", stop_label),
+        ("目标价", target_label),
         ("盈亏比", rr),
         ("仓位", pos or "—"),
         ("时间跨度", horizon or "—"),
