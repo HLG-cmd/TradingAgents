@@ -551,7 +551,15 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1257
+BASELINE_PASSED = 1270
+# ★ 2026-10-26：1257 → 1270。依据＝实测 `pytest tests/ -q` 输出「1270 passed」，
+#   增量 13 项全部来自新增的 `tests/test_caliber_gate.py`，为当日修复的**两层防线**补测试：
+#   · `_caliber_gate.resolve()`（5 项）：盘中回退判据、跳周末、15:00 边界、新闻 as-of 截断日；
+#   · `_precheck.intraday_caliber_check()`（8 项）：含**事故原貌复刻**（末根量 20% 必须 FAIL）、
+#     「声明已收盘但 09:55 采集」必须 FAIL、美股双口径不得误判、无法判定必须 WARN 而非 PASS。
+#   起因：这两层是 2026-10-26 盘中采集事故的修复，落地时**零测试覆盖** —— 与事故本身同构
+#   （防线存在，但没人发现它会失效）。已实测：临时禁用量能判据后
+#   `test_incident_reproduction_fails` 变红，恢复后全绿 ⇒ 测试不是「永远绿」的摆设。
 # ★ 2026-10-21（第二次）：935 → 937。依据＝实测 `pytest tests/ -q` 输出「937 passed」，
 #   增量 2 项来自统一网络重试参数化测试：
 #   - test_retry_with_custom_retryable_tuple (支持异常元组)

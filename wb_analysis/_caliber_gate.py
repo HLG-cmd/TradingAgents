@@ -52,6 +52,16 @@ CLOSE_HOUR = {
     "US": 16,     # 美股 16:00 ET
 }
 
+#: 市场显示名与时区缩写（用于 note 文案）。
+#: ★ 2026-10-26：note 此前硬写「A股市场 … CST」，而 CLOSE_HOUR 已支持 HK/US
+#:   ⇒ 一旦用于港股/美股，声明会变成「A股市场 16:00 CST 尚未收盘」，属于**错误的元数据**。
+#:   虽然当前只有 A 股两个采集器调用，但接口既然声明了 market 参数，就必须一致。
+MARKET_LABEL = {
+    "A": ("A股市场", "CST"),
+    "HK": ("港股市场", "HKT"),
+    "US": ("美股市场", "ET"),
+}
+
 
 @dataclass(frozen=True)
 class CaliberDecision:
@@ -103,8 +113,9 @@ def resolve(requested_date: str, *, market: str = "A", tz=None) -> CaliberDecisi
         return CaliberDecision(requested_date, requested_date, False, "", now_local)
 
     effective = _prev_weekday(now_local.date()).isoformat()
+    mkt_name, tz_abbr = MARKET_LABEL.get(market, MARKET_LABEL["A"])
     note = (
-        f"A股市场 {requested_date} **尚未收盘**（采集时点 {now_local:%H:%M} CST）⇒ "
+        f"{mkt_name} {requested_date} **尚未收盘**（采集时点 {now_local:%H:%M} {tz_abbr}）⇒ "
         f"指标基准日自动回退至 **{effective}**（最后一个已收盘交易日）；"
         f"{requested_date} 盘中实时读数见 **§1b**，**不得用于指标 / 止损 / 目标锚定**"
     )

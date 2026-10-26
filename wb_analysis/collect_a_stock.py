@@ -351,12 +351,19 @@ def _md_flow_news(ctx: dict) -> list[str]:
     out.append("")
     out.append("### 6.1 核心新闻资讯")
     out.append("```")
-    _news_body, _n_drop = filter_news_asof(raw_westock.get("news", "").strip(), date)
+    _asof = ctx.get("news_asof") or date
+    _news_body, _n_drop = filter_news_asof(raw_westock.get("news", "").strip(), _asof)
     out.append(_news_body)
     if _n_drop:
         out.append("")
-        out.append(f"> **as-of 过滤**：剔除 {_n_drop} 条晚于基准日 {date} 的条目"
+        out.append(f"> **as-of 过滤**：剔除 {_n_drop} 条晚于 {_asof} 的条目"
                  f"（资讯流按「当下」返回，不按 `--date` 截断；保留会造成前视偏差）。")
+    if _asof != date:
+        out.append("")
+        out.append(f"> ⚠️ **口径声明（盘中采集特有）**：本节新闻截断日为 **{_asof}**（采集当日），"
+                 f"而指标基准日为 **{date}** ⇒ 本节含 **{date} 收盘之后**发布的消息，"
+                 f"属**前视信息**。仅可用于「当前叙事/事件背景」，"
+                 f"**不得**用于论证「{date} 时点已知的信息」。")
     out.append("```")
     out.append("")
     out.append("### 6.2 公司重大公告（交易所法定披露）")
@@ -615,6 +622,10 @@ def collect_a_stock(ticker: str, date: str) -> int:
         "low_52w": low_52w,
         "ticker": ticker,
         "date": date,
+        # ★ 2026-10-26：盘中回退后，新闻按回退日截断会把 40 条全剔光（上游只回溯到 T−1），
+        #   等于静默关掉一条通道。改用请求日截断，并由渲染段显式声明「属前视信息」。
+        #   ⚠️ 该修复此前只打在 collect_a_etf.py，本文件漏了 —— 同一缺陷的两个位置必须同时改。
+        "news_asof": _caliber_gate.news_asof(dec),
         "wcode": wcode,
         "stock_name": stock_name,
         "n_ok": n_ok,
