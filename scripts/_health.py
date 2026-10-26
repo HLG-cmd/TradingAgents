@@ -551,7 +551,9 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1281
+BASELINE_PASSED = 1287
+# ★ 2026-10-26 三次上调：1281 → 1287。依据＝实测「1287 passed」。
+#   增量 6 项来自 `tests/test_yahoo_chart_direct.py`（Yahoo 直连 fallback 的主机轮询与缺字段容错）。
 # ★ 2026-10-26 二次上调：1270 → 1281。依据＝实测 `pytest tests/ -q` 输出「1281 passed」。
 #   增量 11 项覆盖当日第二轮修复：口径传播（meta.indicator_as_of → 决策卡/RUN.json，5 项）
 #   与门禁稳态化（采集时点始终写入、补采历史日不误杀、衍生件不参与校验，6 项）。
