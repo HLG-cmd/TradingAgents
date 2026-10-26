@@ -100,6 +100,29 @@ def _notes_from_gaps(ticker: str, as_of: str) -> str:
             f"凡结论依赖决定性缺口者必须写成条件式。{tail}")
 
 
+def _caliber_from_evidence(ticker: str, as_of: str) -> dict:
+    """从证据包读出「指标基准日是否被回退」。
+
+    ★ 2026-10-26：`as_of` 取自草稿目录名（= 采集请求日），盘中采集时采集器会把
+      指标基准日回退到上一个已收盘交易日，两者**不再相等**。此前 meta 只存 `as_of`，
+      于是 RUN.json 的 `data_date` 与决策卡首行都显示请求日，而数字全是回退日的收盘值
+      —— 读者只看决策卡必然误判口径。此处把回退事实一并落进 meta，供下游展示。
+
+    Returns:
+        {"indicator_as_of": <有效基准日>, "intraday": <bool>}
+        找不到证据包 / 无回退声明时，indicator_as_of 等于 as_of、intraday 为 False。
+    """
+    ev = ROOT / "wb_analysis" / "evidence" / f"{ticker}_{as_of}.md"
+    if not ev.exists():
+        return {"indicator_as_of": as_of, "intraday": False}
+    head = ev.read_text(encoding="utf-8", errors="replace")[:4000]
+    m = re.search(r"指标基准日(?:自动)?回退至\s*\*{0,2}(\d{4}-\d{2}-\d{2})", head)
+    intraday = "**盘中采集**" in head
+    if intraday and m and m.group(1) != as_of:
+        return {"indicator_as_of": m.group(1), "intraday": True}
+    return {"indicator_as_of": as_of, "intraday": intraday}
+
+
 def build(dirname: str) -> int:
     d = DRAFTS / dirname
     if not d.is_dir():
@@ -127,14 +150,22 @@ def build(dirname: str) -> int:
         print(f"  ⇒ {dirname}: {bad} 项失败，**不写盘**")
         return 1
 
+    cal = _caliber_from_evidence(ticker, as_of)
     meta = {
         "ticker": ticker,
         "as_of": as_of,
+        # ★ 2026-10-26：`as_of` 是**请求日**；盘中采集时指标实际基于 `indicator_as_of`。
+        #   两者不同 ⇒ 下游（决策卡 / RUN.json）必须同时展示，否则口径被抹平。
+        "indicator_as_of": cal["indicator_as_of"],
+        "intraday": cal["intraday"],
         "ratings": ratings,
         "notes": _notes_from_gaps(ticker, as_of),
     }
     out = d / "meta.json"
     out.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if cal["intraday"] and cal["indicator_as_of"] != as_of:
+        print(f"  ⚠ 口径：请求日 {as_of}，指标基准日 {cal['indicator_as_of']}"
+              f"（盘中采集回退）—— 已写入 meta.indicator_as_of")
     print(f"  ⇒ 写入 {out.relative_to(ROOT)}（{out.stat().st_size} 字节）")
     return 0
 

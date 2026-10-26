@@ -551,7 +551,10 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1270
+BASELINE_PASSED = 1281
+# ★ 2026-10-26 二次上调：1270 → 1281。依据＝实测 `pytest tests/ -q` 输出「1281 passed」。
+#   增量 11 项覆盖当日第二轮修复：口径传播（meta.indicator_as_of → 决策卡/RUN.json，5 项）
+#   与门禁稳态化（采集时点始终写入、补采历史日不误杀、衍生件不参与校验，6 项）。
 # ★ 2026-10-26：1257 → 1270。依据＝实测 `pytest tests/ -q` 输出「1270 passed」，
 #   增量 13 项全部来自新增的 `tests/test_caliber_gate.py`，为当日修复的**两层防线**补测试：
 #   · `_caliber_gate.resolve()`（5 项）：盘中回退判据、跳周末、15:00 边界、新闻 as-of 截断日；

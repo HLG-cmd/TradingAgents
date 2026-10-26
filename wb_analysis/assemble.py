@@ -136,6 +136,10 @@ def load_from_dir(draft_dir: Path, strict: bool = True) -> dict:
     return {
         "ticker": ticker,
         "as_of": meta.get("as_of", ""),
+        # ★ 2026-10-26：盘中采集会把指标基准日回退到上一交易日，`as_of` 仍是请求日。
+        #   缺这两个字段时保持旧行为（indicator_as_of 回落到 as_of），不影响历史草稿。
+        "indicator_as_of": meta.get("indicator_as_of") or meta.get("as_of", ""),
+        "intraday": bool(meta.get("intraday")),
         "ratings": meta.get("ratings", {}),
         "analysts": {
             "market": read("1_analysts/market.md"),
@@ -276,6 +280,23 @@ def _price(text: str, label: str) -> str | None:
     return m.group(1).replace(",", "") if m else None
 
 
+def _base_date_label(data: dict) -> str:
+    """决策卡「数据基准日」的显示文本。
+
+    ★ 2026-10-26：盘中采集时 `as_of`（请求日）与 `indicator_as_of`（指标实际基准日）
+      不同。只显示前者会让读者把回退日的收盘值当成请求日的数字——实测 512400.SS
+      的决策卡写着「数据基准日 2026-10-26」，而全部 MA/MACD/BOLL 都是 10-23 收盘值。
+      两者不同时必须同时出现，且点明「盘中采集」。
+    """
+    as_of = str(data.get("as_of") or "").strip()
+    ind = str(data.get("indicator_as_of") or "").strip()
+    if not as_of:
+        return "—"
+    if ind and ind != as_of:
+        return f"{as_of}（盘中采集；指标基准 {ind}）"
+    return as_of
+
+
 def build_decision_card(data: dict) -> str:
     """一屏决策卡：评级链 + 入场/止损/目标/盈亏比/仓位/周期。
 
@@ -329,7 +350,7 @@ def build_decision_card(data: dict) -> str:
         pass
 
     rows = [
-        ("数据基准日", str(data.get("as_of") or "—")),
+        ("数据基准日", _base_date_label(data)),
         ("研究经理", str(r.get("research_manager") or "—")),
         ("交易员", str(r.get("trader_action") or "—")),
         ("组合经理", str(r.get("portfolio_manager") or "—")),
@@ -632,6 +653,12 @@ def main() -> int:
             "ticker": ticker,
             "stamp": stamp,
             "data_date": data.get("as_of", ""),
+            # ★ 2026-10-26：指标实际基准日（盘中回退时 ≠ data_date）。`data_date` 保持
+            #   原语义（请求日）以免破坏 `_precheck` 的报告树反读对账。
+            "indicator_date": data.get("indicator_as_of") or data.get("as_of", ""),
+            "caliber": ("intraday_rolled_back"
+                        if (data.get("indicator_as_of") or "") not in ("", data.get("as_of"))
+                        else "close"),
             "rendered_at": _clock.now().isoformat(timespec="seconds"),
             "source_drafts": str(Path(_src).resolve()) if _src else "",
             "evidence": ev_files,
@@ -647,6 +674,9 @@ def main() -> int:
         _tag = ""
         if _code.get("commit"):
             _tag = f"，代码 {_code['commit']}" + ("（**dirty**：有未提交改动）" if _code.get("dirty") else "")
+        if run["caliber"] != "close":
+            print(f"  [清单] ⚠ 口径：请求日 {run['data_date']}，"
+                  f"指标基准日 {run['indicator_date']}（盘中采集回退）")
         print(f"  [清单] RUN.json 已写入（数据基准日 {run['data_date'] or '未知'}，"
               f"来源 {run['source_drafts'] or '—'}{_tag}）")
     except Exception as exc:  # noqa: BLE001

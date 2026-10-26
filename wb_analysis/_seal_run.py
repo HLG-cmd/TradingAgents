@@ -434,21 +434,25 @@ def _post_seal_selfcheck(zp: Path) -> None:
     自检失败**不改变退出码**——封存已完成，此处只负责把问题喊出来。
     """
     try:
-        from wb_analysis._precheck import intraday_caliber_check
+        from wb_analysis._precheck import intraday_caliber_check, pick_main_evidence
     except Exception:      # noqa: BLE001 —— 自检本身不能拖垮封存
         return
     try:
         z = zipfile.ZipFile(zp)
     except (zipfile.BadZipFile, OSError):
         return
-    evs = [n for n in z.namelist()
-           if n.startswith("evidence/") and n.endswith(".md") and "derived" not in n]
+    # ★ 2026-10-26：原先只取第一个 `.md` —— 对 0700.HK 会拿到 `.hk.md` 补充包，
+    #   对 AVGO 会拿到 `.brief.md`，等于校验错了对象。改为全部主证据包。
+    evs = pick_main_evidence([n for n in z.namelist() if n.startswith("evidence/")])
     if not evs:
         return
     with tempfile.TemporaryDirectory() as td:
-        p = Path(td) / Path(evs[0]).name
-        p.write_bytes(z.read(evs[0]))
-        rows = intraday_caliber_check([p])
+        paths = []
+        for n in evs:
+            p = Path(td) / Path(n).name
+            p.write_bytes(z.read(n))
+            paths.append(p)
+        rows = intraday_caliber_check(paths)
     bad = [r for r in rows if r["level"] == "FAIL"]
     warn = [r for r in rows if r["level"] == "WARN"]
     if bad:

@@ -113,6 +113,29 @@ _CALIBER_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: 证据目录里的**衍生件**标记：简报 / 补充包 / 港股补充 / 派生 / 台账。
+#: 它们不是证据包本身，没有 kline 表，若被当作证据解析会把正文日期误读成「日线末根」
+#: （实测 AVGO_2026-09-25.brief.md 因此被误判 FAIL）。
+EVIDENCE_SKIP_MARKS = (".brief.", ".supplement.", ".hk.", ".derived.", ".gaps.")
+
+
+def pick_main_evidence(names: list[str]) -> list[str]:
+    """从文件（名）列表里挑出**主证据包**，保持原有顺序。
+
+    `_seal_run` 的自检此前直接取 `evidence/*.md` 的第一个 —— 对 0700.HK 会拿到
+    `.hk.md` 补充包，等于校验错了对象。统一走这里。
+    """
+    out = []
+    for n in names:
+        base = Path(n).name
+        if not base.endswith(".md"):
+            continue
+        if any(m in base for m in EVIDENCE_SKIP_MARKS):
+            continue
+        out.append(n)
+    return out
+
+
 def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
     """检查「基准日 vs 采集时点 vs 日线末根」三方自洽。
 
@@ -136,6 +159,9 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
     import re as _re
     out: list[dict] = []
     for ev in evidence:
+        # 跳过简报 / 补充包 / 派生件（它们没有 kline 表，解析出来的是正文日期）
+        if any(m in ev.name for m in EVIDENCE_SKIP_MARKS):
+            continue
         try:
             txt = ev.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -187,8 +213,19 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
         m_roll = _re.search(r"指标基准日(?:自动)?回退至\s*\*{0,2}(\d{4}-\d{2}-\d{2})", head)
         rolled = m_roll.group(1) if m_roll else None
 
-        # 采集时刻：`采集日期: 2026-10-26（盘中 09:55 CST 采集`
+        # 采集时刻，两种来源：
+        #   ① `- 采集时点: 2026-10-26 09:55 CST`（2026-10-26 起采集器**始终**写，含日期）
+        #   ② 旧包只有 `采集日期: 2026-10-26（盘中 09:55 CST 采集`（无日期，视同基准日当天）
+        m_ts = _re.search(r"采集时点:\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s*CST", head)
         m_hm = _re.search(r"采集日期:[^\n]*?(\d{2}):(\d{2})\s*CST", head)
+        if m_ts:
+            ts_date = m_ts.group(1)
+            ts_hm = (int(m_ts.group(2)), int(m_ts.group(3)))
+        elif m_hm:
+            ts_date = None          # 旧包无法区分「当天采集」与「补采历史日」，按当天处理
+            ts_hm = (int(m_hm.group(1)), int(m_hm.group(2)))
+        else:
+            ts_date, ts_hm = None, None
 
         if base is None:
             out.append({"file": ev.name, "level": "WARN", "detail": "无法解析基准日"})
@@ -220,13 +257,14 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
                 out.append({"file": ev.name, "level": "PASS",
                             "detail": f"盘中采集：基准日 {base} → 指标基准 {rolled}，日线末根 {bar} 一致"})
         else:
-            if m_hm is not None:
-                hh, mm = int(m_hm.group(1)), int(m_hm.group(2))
-                if (hh, mm) < (15, 0):
-                    out.append({"file": ev.name, "level": "FAIL",
-                                "detail": f"声明「已正常收盘」但采集时刻 {hh:02d}:{mm:02d} CST 在 15:00 之前"
-                                          "（未收盘 bar 被当作收盘 bar）"})
-                    continue
+            # ★ 15:00 规则只在「采集时点日期 == 基准日」时成立。补采历史日（今天 14:00 采
+            #   三天前的 `--date`）是合法操作，其基准日早已收盘，不得因此判 FAIL。
+            backfilled = ts_date is not None and ts_date != base
+            if ts_hm is not None and not backfilled and ts_hm < (15, 0):
+                out.append({"file": ev.name, "level": "FAIL",
+                            "detail": f"声明「已正常收盘」但采集时刻 {ts_hm[0]:02d}:{ts_hm[1]:02d} CST "
+                                      "在 15:00 之前（未收盘 bar 被当作收盘 bar）"})
+                continue
             if bar is not None and bar != base:
                 out.append({"file": ev.name, "level": "FAIL",
                             "detail": f"声明已收盘但日线末根 {bar} ≠ 基准日 {base}"})
@@ -243,7 +281,12 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
                 out.append({"file": ev.name, "level": "PASS",
                             "detail": f"已剔除未收盘 bar（美股双口径）：基准日 {base}，指标止于 {bar}"})
                 continue
-            if m_hm is None:
+            if backfilled:
+                out.append({"file": ev.name, "level": "PASS",
+                            "detail": f"补采历史日：基准日 {base}，采集于 {ts_date} "
+                                      f"{ts_hm[0]:02d}:{ts_hm[1]:02d} CST，日线末根 {bar} 一致"})
+                continue
+            if ts_hm is None:
                 out.append({"file": ev.name, "level": "WARN",
                             "detail": f"声明已收盘但**未记录采集时刻**，无法验证是否盘中"
                                       f"（末根 {bar}，量能比 "

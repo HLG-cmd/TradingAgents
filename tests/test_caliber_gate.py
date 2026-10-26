@@ -254,3 +254,156 @@ class TestIntradayCaliberCheck:
         p.write_text("# 无关内容\n\n随便写点什么\n", encoding="utf-8")
         rows = intraday_caliber_check([p])
         assert rows[0]["level"] == "WARN"
+
+
+class TestCaliberPropagation:
+    """回退口径必须**传到报告层**，不能停在证据包。
+
+    ★ 为什么补这一组（2026-10-26 实测）：采集侧已把指标基准日回退到 10-23，
+      但 `_gen_meta` 的 `as_of` 取自草稿目录名（请求日 10-26）⇒ 512400.SS 的报告
+      决策卡首行写着「数据基准日 2026-10-26」，而全部 MA/MACD/BOLL 都是 10-23 收盘值。
+      读者只看决策卡必然误判口径 —— 与派生层那处已修的断层同源，只是高了一层。
+    """
+
+    def test_meta_inherits_rolled_back_date(self, tmp_path, monkeypatch):
+        """证据包声明回退 ⇒ meta 的 indicator_as_of 必须等于回退目标。"""
+        from wb_analysis import _gen_meta
+
+        monkeypatch.setattr(_gen_meta, "ROOT", tmp_path)
+        evdir = tmp_path / "wb_analysis" / "evidence"
+        evdir.mkdir(parents=True)
+        (evdir / "TEST_2026-10-26.md").write_text(
+            "# 证据包：TEST · 基准日 2026-10-26（**盘中采集**）\n\n"
+            "- 市场状态: A股市场 2026-10-26 **尚未收盘**（采集时点 09:55 CST）⇒ "
+            "指标基准日自动回退至 **2026-10-23**（最后一个已收盘交易日）\n",
+            encoding="utf-8")
+
+        got = _gen_meta._caliber_from_evidence("TEST", "2026-10-26")
+        assert got == {"indicator_as_of": "2026-10-23", "intraday": True}
+
+    def test_meta_without_rollback_keeps_as_of(self, tmp_path, monkeypatch):
+        """收盘后采集（无回退声明）⇒ indicator_as_of 与 as_of 相同。"""
+        from wb_analysis import _gen_meta
+
+        monkeypatch.setattr(_gen_meta, "ROOT", tmp_path)
+        evdir = tmp_path / "wb_analysis" / "evidence"
+        evdir.mkdir(parents=True)
+        (evdir / "TEST_2026-10-23.md").write_text(
+            "# 证据包：TEST · 基准日 2026-10-23\n\n"
+            "- 市场状态: A股市场 2026-10-23 15:00 CST **已正常收盘**\n",
+            encoding="utf-8")
+
+        got = _gen_meta._caliber_from_evidence("TEST", "2026-10-23")
+        assert got == {"indicator_as_of": "2026-10-23", "intraday": False}
+
+    def test_meta_without_evidence_falls_back(self, tmp_path, monkeypatch):
+        """没有证据包 ⇒ 不得报错，按 as_of 处理（历史草稿可能已封存）。"""
+        from wb_analysis import _gen_meta
+
+        monkeypatch.setattr(_gen_meta, "ROOT", tmp_path)
+        got = _gen_meta._caliber_from_evidence("NOPE", "2026-10-26")
+        assert got == {"indicator_as_of": "2026-10-26", "intraday": False}
+
+    def test_decision_card_shows_both_dates(self):
+        """请求日与指标基准日不同 ⇒ 决策卡必须同时显示，且点明盘中采集。"""
+        from wb_analysis.assemble import _base_date_label
+
+        label = _base_date_label({"as_of": "2026-10-26", "indicator_as_of": "2026-10-23"})
+        assert "2026-10-26" in label
+        assert "2026-10-23" in label
+        assert "盘中采集" in label
+
+    def test_decision_card_single_date_when_equal(self):
+        from wb_analysis.assemble import _base_date_label
+
+        assert _base_date_label(
+            {"as_of": "2026-10-23", "indicator_as_of": "2026-10-23"}) == "2026-10-23"
+        # 老草稿没有 indicator_as_of 字段时保持旧显示
+        assert _base_date_label({"as_of": "2026-10-23"}) == "2026-10-23"
+        assert _base_date_label({}) == "—"
+
+
+class TestSteadyStateGate:
+    """门禁在**稳态**下必须能给出 PASS，而不是永远 WARN。
+
+    ★ 为什么补这一组（2026-10-26 用 100 个已封存审计包全量实测）：
+      首版门禁只在**盘中**才有「采集时刻」可查，收盘后正常采集的包没有任何时刻字段
+      ⇒ 69/100 个包只能 WARN。一条稳态下永远 WARN 的门禁等于没有门禁。
+      另外发现 2 个 FAIL 是误判：`*.brief.md`（统一简报）被当成证据包解析，
+      把正文日期读成了「日线末根」。
+    """
+
+    def test_collection_stamp_always_written(self):
+        """非盘中路径也必须写入 `- 采集时点:`，否则门禁无从验证。"""
+        from wb_analysis import _caliber_gate as g
+
+        dec = g.CaliberDecision(
+            requested_date="2026-10-26", effective_date="2026-10-26",
+            is_intraday=False, note="", now_local=dt.datetime(2026, 10, 26, 15, 52))
+        out = g.rewrite_header("# 证据包：X（A股ETF）· 基准日 2026-10-26\n\n"
+                              "- 采集日期: 2026-10-26\n- 标的代码: X\n",
+                              ticker="X", kind="A股ETF", dec=dec)
+        assert "- 采集时点: 2026-10-26 15:52 CST" in out
+        # 插在「采集日期」下一行，而不是文件末尾
+        lines = out.split("\n")
+        i = next(k for k, ln in enumerate(lines) if ln.startswith("- 采集日期:"))
+        assert lines[i + 1].startswith("- 采集时点:")
+
+    def test_collection_stamp_is_idempotent(self):
+        from wb_analysis import _caliber_gate as g
+
+        dec = g.CaliberDecision(
+            requested_date="2026-10-26", effective_date="2026-10-26",
+            is_intraday=False, note="", now_local=dt.datetime(2026, 10, 26, 15, 52))
+        once = g.rewrite_header("- 采集日期: 2026-10-26\n", ticker="X", kind="A股ETF", dec=dec)
+        twice = g.rewrite_header(once, ticker="X", kind="A股ETF", dec=dec)
+        assert once == twice
+        assert twice.count("- 采集时点:") == 1
+
+    def test_post_close_with_stamp_passes(self, tmp_path):
+        """收盘后采集（有时刻、末根==基准日）⇒ PASS，不得退化为 WARN。"""
+        p = _write_evidence(
+            tmp_path,
+            title="# 证据包：512400.SS（A股ETF）· 基准日 2026-10-26",
+            lines=["- 采集日期: 2026-10-26", "- 采集时点: 2026-10-26 15:52 CST",
+                   "- 市场状态: A股市场 2026-10-26 15:00 CST **已正常收盘**"],
+            kline=[("2026-10-26", 2930389), ("2026-10-23", 4036819)])
+        rows = intraday_caliber_check([p])
+        assert rows[0]["level"] == "PASS"
+        assert "已收盘" in rows[0]["detail"]
+
+    def test_backfill_historical_date_is_not_failure(self, tmp_path):
+        """补采历史日：今天 14:00 采三天前的 `--date` 合法，15:00 规则不适用。"""
+        p = _write_evidence(
+            tmp_path,
+            title="# 证据包：512400.SS（A股ETF）· 基准日 2026-10-23",
+            lines=["- 采集日期: 2026-10-23", "- 采集时点: 2026-10-26 14:00 CST",
+                   "- 市场状态: A股市场 2026-10-23 15:00 CST **已正常收盘**"],
+            kline=[("2026-10-23", 4036819), ("2026-10-22", 3741699)])
+        rows = intraday_caliber_check([p])
+        assert rows[0]["level"] == "PASS", rows[0]
+        assert "补采" in rows[0]["detail"]
+
+    def test_brief_is_not_parsed_as_evidence(self, tmp_path):
+        """`*.brief.md` 是统一简报，没有 kline 表，不得被当成证据包判定。"""
+        p = _write_evidence(
+            tmp_path,
+            title="# 统一简报 · AVGO（Broadcom Inc.）· 基准日 2026-09-25",
+            lines=["- 采集日期: 2026-09-25"],
+            kline=None, name="AVGO_2026-09-25.brief.md")
+        p.write_text(p.read_text(encoding="utf-8")
+                     + "\n| 2026-09-23 | 1 | 2 | 3 | 4 | 5 |\n", encoding="utf-8")
+        assert intraday_caliber_check([p]) == []
+
+    def test_pick_main_evidence_excludes_derivatives(self):
+        from wb_analysis._precheck import pick_main_evidence
+
+        names = [
+            "evidence/0700.HK_2026-10-16.hk.md",
+            "evidence/0700.HK_2026-10-16.supplement.md",
+            "evidence/0700.HK_2026-10-16.md",
+            "evidence/0700.HK_2026-10-16.derived.md",
+            "evidence/0700.HK_2026-10-16.gaps.json",
+            "evidence/AVGO_2026-09-25.brief.md",
+        ]
+        assert pick_main_evidence(names) == ["evidence/0700.HK_2026-10-16.md"]

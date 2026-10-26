@@ -128,8 +128,13 @@ def rewrite_header(content: str, *, ticker: str, kind: str, dec: CaliberDecision
     采集器的渲染函数无法预知是否盘中（它们在 build 阶段就写死了
     「15:00 CST 已正常收盘」），故在落盘前统一改写。只替换前 3 处，避免误伤正文。
     """
+    # ★ 2026-10-26：**无论是否盘中都记录采集时点**。原先只在盘中写时刻，收盘后采集的
+    #   证据包没有任何时刻字段 ⇒ `_precheck` 第 11 项永远只能 WARN（实测 100 个历史包
+    #   里 69 个如此）。一条稳态下永远 WARN 的门禁等于没有门禁。
+    stamp = f"- 采集时点: {dec.now_local:%Y-%m-%d %H:%M} CST"
+
     if not dec.is_intraday:
-        return content
+        return _insert_stamp(content, stamp)
 
     content = content.replace(
         f"# 证据包：{ticker}（{kind}）· 基准日 {dec.effective_date}",
@@ -151,6 +156,22 @@ def rewrite_header(content: str, *, ticker: str, kind: str, dec: CaliberDecision
     ):
         if pat in content:
             content = content.replace(pat, f"- 市场状态: {dec.note}", 1)
+    return _insert_stamp(content, stamp)
+
+
+def _insert_stamp(content: str, stamp: str) -> str:
+    """把 `- 采集时点: ...` 插到 `- 采集日期:` 行的下一行（幂等）。
+
+    按整行插入而非字符串替换：盘中路径会把 `- 采集日期: X` 改写成
+    `- 采集日期: X（盘中 ...）`，用前缀替换会把戳插进括号中间。
+    """
+    lines = content.split("\n")
+    if any(ln.startswith("- 采集时点:") for ln in lines):
+        return content
+    for i, ln in enumerate(lines):
+        if ln.startswith("- 采集日期:"):
+            lines.insert(i + 1, stamp)
+            return "\n".join(lines)
     return content
 
 
