@@ -36,7 +36,14 @@ def get_YFin_data_online(
     # end_date row (and the current day when end_date is today). Request one day
     # past end_date so the requested range is actually inclusive (#986/#987).
     end_inclusive = (end_dt + relativedelta(days=1)).strftime("%Y-%m-%d")
-    data = yf_retry(lambda: ticker.history(start=start_date, end=end_inclusive))
+    try:
+        data = yf_retry(lambda: ticker.history(start=start_date, end=end_inclusive))
+    except Exception:
+        data = pd.DataFrame()
+
+    if data.empty:
+        from .net import fetch_yahoo_chart_direct
+        data = fetch_yahoo_chart_direct(canonical, start_date, end_date, auto_adjust=False)
 
     # ★ 2026-10-22：yfinance 日线聚合曾对最新已完成交易日全天返回 NaN OHLC
     #   （AAPL/MSFT/SPY/^GSPC/^NDX/QQQ 两条下载路径实测全中，仅剩 Volume 列）。

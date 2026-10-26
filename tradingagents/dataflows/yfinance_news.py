@@ -71,12 +71,22 @@ def _fetch_article_body(url: str) -> str:
     if not url or not url.startswith("http"):
         return ""
     try:
+        import requests
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        }
+        r = requests.get(url, headers=headers, timeout=_BODY_FETCH_TIMEOUT)
+        if r.status_code == 200:
+            return _extract_body_from_html(r.text)
+    except Exception:
+        pass
+    try:
         req = urllib.request.Request(url, headers={"User-Agent": _NEWS_UA})
         with urllib.request.urlopen(req, timeout=_BODY_FETCH_TIMEOUT) as resp:
             html = resp.read().decode("utf-8", errors="replace")
+        return _extract_body_from_html(html)
     except Exception:  # noqa: BLE001 — 正文是加分项，抓不到不能中断采集
         return ""
-    return _extract_body_from_html(html)
 
 
 def backfill_missing_summaries(articles: list[dict], limit: int = _BODY_FETCH_LIMIT) -> int:
@@ -265,23 +275,23 @@ def get_news_yfinance(
         if not news:
             return f"No news found for {ticker}{resolved}"
 
-        # 正文回填：Ticker().news 通常自带 summary，但上游降级时（2026-10-08 实测
-        # 全 symbol 返回 0 条，改走 get_news 后才拿到条目）正文可能缺失 —— 缺则回填。
-        backfill_missing_summaries(news[:article_limit])
-
         # Parse date range for filtering
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
         end_dt = datetime.strptime(end_date, "%Y-%m-%d")
 
+        # 筛选落入窗口内的文章（防前视）
+        in_window_articles = [
+            a for a in news if in_window(_extract_article_data(a)["pub_date"], start_dt, end_dt)
+        ]
+
+        # 正文回填：优先对落入窗口内的目标文章回填 summary
+        backfill_missing_summaries(in_window_articles[:article_limit])
+
         news_str = ""
         filtered_count = 0
 
-        for article in news:
+        for article in in_window_articles[:article_limit]:
             data = _extract_article_data(article)
-
-            # Keep only articles within the requested window (look-ahead safe).
-            if not in_window(data["pub_date"], start_dt, end_dt):
-                continue
 
             news_str += f"### {data['title']} (source: {data['publisher']})\n"
             if data["summary"]:

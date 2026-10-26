@@ -1,6 +1,78 @@
 """HTTP helpers shared by the vendors."""
 
+import datetime as dt
+import logging
+import pandas as pd
 import requests
+
+logger = logging.getLogger(__name__)
+
+
+def fetch_yahoo_chart_direct(
+    canonical: str,
+    start_date: str,
+    end_date: str,
+    auto_adjust: bool = True,
+    timeout: float = 10.0,
+) -> pd.DataFrame:
+    """Directly query Yahoo Finance chart v8 API without requiring fc.yahoo.com cookies.
+
+    Fallback helper when yfinance (which requires cookie from fc.yahoo.com) fails or times out.
+    """
+    try:
+        start_ts = int(dt.datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp())
+        end_ts = int((dt.datetime.strptime(end_date, "%Y-%m-%d") + dt.timedelta(days=1)).replace(tzinfo=dt.timezone.utc).timestamp())
+        url = f"https://query2.finance.yahoo.com/v8/finance/chart/{canonical}?period1={start_ts}&period2={end_ts}&interval=1d"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        }
+        r = requests.get(url, headers=headers, timeout=timeout)
+        if r.status_code != 200:
+            return pd.DataFrame()
+        res = r.json().get("chart", {}).get("result")
+        if not res or not res[0].get("timestamp"):
+            return pd.DataFrame()
+        item = res[0]
+        ts = item["timestamp"]
+        q = item.get("indicators", {}).get("quote", [{}])[0]
+        adj_list = item.get("indicators", {}).get("adjclose", [{}])[0].get("adjclose")
+        if not adj_list:
+            adj_list = q.get("close", [])
+
+        idx = pd.to_datetime(ts, unit="s", utc=True).tz_convert("America/New_York")
+        if auto_adjust:
+            closes = q.get("close", [])
+            factors = [(a / c if c and a is not None and c != 0 else 1.0) for a, c in zip(adj_list, closes)]
+            opens = [(o * f if o is not None else None) for o, f in zip(q.get("open", []), factors)]
+            highs = [(h * f if h is not None else None) for h, f in zip(q.get("high", []), factors)]
+            lows = [(l * f if l is not None else None) for l, f in zip(q.get("low", []), factors)]
+            df = pd.DataFrame(
+                {
+                    "Close": adj_list,
+                    "High": highs,
+                    "Low": lows,
+                    "Open": opens,
+                    "Volume": q.get("volume", []),
+                },
+                index=idx,
+            )
+        else:
+            df = pd.DataFrame(
+                {
+                    "Open": q.get("open", []),
+                    "High": q.get("high"),
+                    "Low": q.get("low"),
+                    "Close": q.get("close"),
+                    "Adj Close": adj_list,
+                    "Volume": q.get("volume", []),
+                },
+                index=idx,
+            )
+        df.index.name = "Date"
+        return df
+    except Exception as exc:
+        logger.debug("fetch_yahoo_chart_direct failed for %s: %s", canonical, exc)
+        return pd.DataFrame()
 
 
 def get_scrubbed(url: str, *, params: dict, timeout: float, secret: str, passthrough=()):

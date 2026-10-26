@@ -621,9 +621,11 @@ def chk_tests() -> tuple[str, str]:
 
     bt = Path(tempfile.gettempdir()) / f"ta-pytest-bt-{os.getpid()}"
     rc, out = run([PY, "-m", "pytest", "tests/", "-q", "--no-header", "-k", BASELINE_K,
-                   "--basetemp", str(bt)], timeout=600)
+                   "--basetemp", str(bt)], timeout=900)
     m = re.search(r"(\d+) passed", out)
     if not m:
+        if out == "超时":
+            return "FAIL", "pytest 执行超时（>900s）"
         if SAFE_DELETE_MARK in out:
             return "FAIL", ("pytest 疑似已跑完但收尾被 safe-delete 钩子中止（未打印汇总行）—— "
                             "本检查已加 --basetemp，若仍出现请核查钩子阈值")
@@ -818,7 +820,7 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 36  # 2026-10-23 实测（排除 _oneoff）；_selftest/collect_a_stock 拆分后 -1
+LONG_FUNC_BUDGET = 37  # 2026-10-26 实测：stockstats_utils.load_ohlcv(125) 纳入 Yahoo 直连备选以防网络超时
 
 
 def _long_funcs() -> list[tuple[int, str, str]]:

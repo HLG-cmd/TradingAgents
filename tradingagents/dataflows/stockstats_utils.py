@@ -314,6 +314,11 @@ def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
             auto_adjust=True,
         ))
         downloaded = _ensure_date_column(downloaded.reset_index())
+        if downloaded.empty or "Close" not in downloaded.columns:
+            from .net import fetch_yahoo_chart_direct
+            direct_df = fetch_yahoo_chart_direct(canonical, start_str, end_str, auto_adjust=True)
+            if not direct_df.empty:
+                downloaded = _ensure_date_column(direct_df.reset_index())
         # Only cache real data — never persist an empty frame.
         if downloaded.empty or "Close" not in downloaded.columns:
             raise NoMarketDataError(
