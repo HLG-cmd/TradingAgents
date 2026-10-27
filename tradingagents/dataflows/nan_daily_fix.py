@@ -182,6 +182,74 @@ def _nan_dates(df: pd.DataFrame) -> list[str]:
     return out
 
 
+def _date_mask(df: pd.DataFrame, d: str):
+    """返回「日期 == d」的布尔掩码；无法定位时返回 None。"""
+    if isinstance(df.index, pd.DatetimeIndex):
+        return (df.index.strftime("%Y-%m-%d") == d)
+    if "Date" in df.columns:
+        return (pd.to_datetime(df["Date"], errors="coerce").dt.strftime("%Y-%m-%d") == d)
+    return None
+
+
+def _repair_boundary_day(
+    df: pd.DataFrame, canonical: str, d: str
+) -> tuple[str, float | None, str, bool]:
+    """补齐**边界日**（as_of 当天）的收盘价，必要时用 1 分钟聚合补 O/H/L。
+
+    边界日是最容易出错的一天：它既可能是「当天还没收盘」（不能补），也可能是
+    「已收盘但 Yahoo 收盘聚合尚未落库」（该补）。区分二者**只靠 chart meta 的
+    `regularMarketTime`** —— 它是交易所口径的收盘时点，不是我们的猜测。
+
+    Args:
+        df: 待修补的日线帧（**就地修改**，与调用方共享对象）
+        canonical: Yahoo 代码
+        d: 边界日 ``YYYY-MM-DD``
+
+    Returns:
+        ``(status, price, why, used_agg)``：
+          · ``("skip", None, why, False)``   正常情形（盘中 / 非当日），不刷 note
+          · ``("fail", None, why, False)``   已收盘但补不动，须登记 note
+          · ``("ok", price, why, used_agg)`` 已补齐
+    """
+    mask = _date_mask(df, d)
+    if mask is None or not mask.any():
+        return "skip", None, "该日不在帧内", False
+
+    row_high = None
+    if "High" in df.columns:
+        _h = pd.to_numeric(df.loc[mask, "High"], errors="coerce")
+        if len(_h) and not pd.isna(_h.iloc[0]):
+            row_high = float(_h.iloc[0])
+
+    # meta 是**唯一闸门**：只有它确认「该日已收盘」才补。1 分钟聚合盘中也能取到数据，
+    # 但那是**半根 bar** —— 拿它填日线正是 2026-10-26 A 股事故的形态。
+    price, why = settled_close(canonical, d, high=row_high)
+    if price is None:
+        if "尚未收盘" in why or "不在目标日" in why:
+            return "skip", None, why, False
+        return "fail", None, why, False
+
+    # 已确认收盘 ⇒ 补 Close；若 O/H/L 也整行缺失，用同日 1 分钟聚合补齐。
+    # 只补 Close 会让 `_fill_price_gaps` 把前一日的 High/Low 前向填充进来 ——
+    # 外观完整、高低价却是假的，ATR / 布林带会全错。
+    agg = None
+    if "High" in df.columns and pd.isna(row_high):
+        agg = agg_1m_daily(canonical, d)
+        if agg:
+            for col in ("Open", "High", "Low"):
+                if col in df.columns and agg.get(col) is not None:
+                    df.loc[mask, col] = agg[col]
+            if "Volume" in df.columns:
+                _v = pd.to_numeric(df.loc[mask, "Volume"], errors="coerce")
+                if not len(_v) or pd.isna(_v.iloc[0]):
+                    df.loc[mask, "Volume"] = agg.get("Volume")
+
+    df.loc[mask, "Close"] = price
+    if "Adj Close" in df.columns:
+        df.loc[mask & df["Adj Close"].isna(), "Adj Close"] = price
+    return "ok", price, why, bool(agg)
+
+
 def patch_nan_ohlcv(
     df: pd.DataFrame, canonical: str, as_of: str | None = None
 ) -> tuple[pd.DataFrame, list[str]]:
@@ -218,56 +286,15 @@ def patch_nan_ohlcv(
         if d > today_et:
             continue  # 超出基准日：不在补救范围
         if d == today_et:
-            # ★ 2026-10-26：边界日**不再一律跳过**。原先 `d >= today_et` 直接 continue，
-            #   于是收盘后（20:25 美东）Close 仍是 NaN 的那根 bar 被整行删掉，
-            #   `last_bar_date` 静默回退一个交易日。改为：只有**已收盘**（meta 时间戳
-            #   >= 16:00 且落在当日）才用官方收盘价补，盘中一律不碰。
-            mask_b = None
-            if isinstance(df.index, pd.DatetimeIndex):
-                mask_b = (df.index.strftime("%Y-%m-%d") == d)
-            elif "Date" in df.columns:
-                mask_b = (pd.to_datetime(df["Date"], errors="coerce").dt.strftime("%Y-%m-%d") == d)
-            if mask_b is None or not mask_b.any():
-                continue
-            row_high = None
-            if "High" in df.columns:
-                _h = pd.to_numeric(df.loc[mask_b, "High"], errors="coerce")
-                if len(_h) and not pd.isna(_h.iloc[0]):
-                    row_high = float(_h.iloc[0])
-
-            # ★ meta 是**唯一闸门**：只有它确认「该日已收盘」才补。1 分钟聚合虽然
-            #   在盘中也能取到数据，但那是**半根 bar** —— 拿它填日线正是 2026-10-26
-            #   A 股事故的形态（未收盘 bar 被当作收盘 bar）。故顺序是：先问 meta
-            #   能不能证明已收盘，拿不到就整条不补（退回旧行为：该 bar 由上层丢弃）。
-            price, why = settled_close(canonical, d, high=row_high)
-            if price is None:
-                # 盘中 / 非当日属于**正常情形**，不刷 note（否则每轮盘中都有一条噪声）
-                if "尚未收盘" in why or "不在目标日" in why:
-                    continue
+            # ★ 2026-10-26：边界日**不再一律跳过**（原 `d >= today_et` 会把收盘后仍为
+            #   NaN 的当日 bar 整行丢掉 ⇒ `last_bar_date` 静默回退一个交易日）。
+            #   判定与修补逻辑见 `_repair_boundary_day`（为控制本函数长度而抽出）。
+            status, price, why, used_agg = _repair_boundary_day(df, canonical, d)
+            if status == "ok" and price is not None:
+                boundary.append((d, price, why, used_agg))
+            elif status == "fail":
                 notes.append(f"{canonical} {d} 收盘价缺失且无法补救（{why}）⇒ "
                              f"该 bar 会被上层丢弃，最新收盘回退一个交易日")
-                continue
-
-            # 已确认收盘 ⇒ 补 Close；若 O/H/L 也整行缺失，用同日 1 分钟聚合补齐
-            # （实测 NFLX 缓存里 10-26 只有 Volume，OHLC 全 NaN）。只补 Close 会让
-            # `_fill_price_gaps` 把前一日的 High/Low 前向填充进来 —— 外观完整、
-            # 高低价却是假的，ATR / 布林带会全错。
-            agg = None
-            if "High" in df.columns and pd.isna(row_high):
-                agg = agg_1m_daily(canonical, d)
-                if agg:
-                    for col in ("Open", "High", "Low"):
-                        if col in df.columns and agg.get(col) is not None:
-                            df.loc[mask_b, col] = agg[col]
-                    if "Volume" in df.columns:
-                        _v = pd.to_numeric(df.loc[mask_b, "Volume"], errors="coerce")
-                        if not len(_v) or pd.isna(_v.iloc[0]):
-                            df.loc[mask_b, "Volume"] = agg.get("Volume")
-
-            df.loc[mask_b, "Close"] = price
-            if "Adj Close" in df.columns:
-                df.loc[mask_b & df["Adj Close"].isna(), "Adj Close"] = price
-            boundary.append((d, price, why, bool(agg)))
             continue
         row = agg_1m_daily(canonical, d)
         if not row:
