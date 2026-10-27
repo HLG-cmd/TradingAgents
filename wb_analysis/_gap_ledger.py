@@ -374,6 +374,29 @@ def detect_structure_gaps(text: str) -> list[dict]:
         [gap dict]，可直接并入台账 gaps 列表。
     """
     out: list[dict] = []
+
+    # ── §8 内部人交易为空 ⇒ **数据缺失**，不是「没有内部人交易」 ──
+    #  ★ 2026-10-26 实测（NFLX）：采集时 §8 返回
+    #    `No insider transactions reported for symbol 'NFLX'`，而同一时刻
+    #    `yf.Ticker("NFLX").insider_transactions` 直查有 150 条 —— Yahoo 在限流窗口
+    #    对 insider 接口返回「无数据的正常响应」，通道健康度照样记 ok。
+    #    这类空节若不入台账，下游会把它读成「管理层无卖出」这一**事实判断**。
+    m8 = text.find("## 8. 内部人交易")
+    if m8 >= 0:
+        seg8 = text[m8:m8 + 1200]
+        if "No insider transactions reported" in seg8 or "INSIDER_DATA_MISSING" in seg8:
+            out.append({
+                "channel": "insider_transactions", "status": "empty_payload",
+                "cls": "C", "decisive": True,
+                "blocks": "§8 内部人交易**整节为空**（vendor 返回空表，非「无交易」）⇒ "
+                          "**不得**据此判断「管理层无卖出 / 无买入」，"
+                          "也不得计算任何内部人买卖比率",
+                "remedy": "重采（已内置退避重试）；仍为空则在简报中写「该项数据缺失」",
+                "fallback": "无替代源（美国 SEC Form 4 未接入）",
+                "label": "insider_transactions",
+                "kw": ["内部人", "insider", "该项数据缺失", "无内部人交易"],
+            })
+
     i = text.find("申万行业未来盈利预测")
     if i < 0:
         return out

@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime
 from typing import Annotated
 
@@ -480,10 +481,28 @@ def get_insider_transactions(
         ticker_obj = yf.Ticker(canonical)
         data = yf_retry(lambda: ticker_obj.insider_transactions)
 
-        # Empty is normal here (many valid symbols have no insider filings),
-        # so report it plainly rather than treating the symbol as invalid.
+        # ★ 2026-10-26：空表**不等于**「没有内部人交易」。实测 NFLX 同一时刻直查
+        #   有 150 条，而采集过程中（同批出现 Reddit 429 / curl 16 的限流窗口）
+        #   拿到的是空表 —— Yahoo 被限流时对 insider 接口返回的是「无数据的正常
+        #   响应」，不抛 YFRateLimitError，故 `yf_retry` 根本不会重试。
+        #   空表先退避重试；仍为空则明确标注为**数据缺失**，禁止下游读成
+        #   「管理层无交易」这一事实判断（与 `_insider_agg` 的告警同源）。
         if data is None or data.empty:
-            return f"No insider transactions reported for symbol '{canonical}'"
+            for attempt, delay in enumerate((3.0, 8.0), 1):
+                time.sleep(delay)
+                try:
+                    data = yf.Ticker(canonical).insider_transactions
+                except Exception:  # noqa: BLE001 — 重试期间任何异常都按「仍为空」处理
+                    data = None
+                if data is not None and not data.empty:
+                    logger.warning(
+                        "insider_transactions 首次为空，第 %d 次重试成功（%s，%d 条）",
+                        attempt, canonical, len(data))
+                    break
+        if data is None or data.empty:
+            return (f"INSIDER_DATA_MISSING for symbol '{canonical}' "
+                    f"(vendor returned an empty payload after retries — "
+                    f"treat as MISSING DATA, NOT as 'no insider activity')")
 
         # Convert to CSV string for consistency with other functions
         csv_string = data.to_csv()

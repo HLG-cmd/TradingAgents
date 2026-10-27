@@ -31,6 +31,17 @@ def main() -> int:
     print(f"[insider] CSV 列名 = {reader.fieldnames}")
     print(f"[insider] 首行 = {next(iter(rows[1:2]), '')[:160]}")
 
+    # ★ 2026-10-26：市值必须**从证据包解析**，不得硬编码。
+    #   旧代码写死 4_291_117_187_072（NFLX 拆股前的值），比当前实际市值大 16 倍，
+    #   会让「卖出金额 / 市值」系统性低估一个数量级。
+    mc = None
+    m_mc = re.search(r"Market Cap:\s*([\d,]+(?:\.\d+)?)", text)
+    if m_mc:
+        try:
+            mc = float(m_mc.group(1).replace(",", ""))
+        except ValueError:
+            mc = None
+
     buckets: dict[str, dict[str, float]] = {}
     window = []
     for r in reader:
@@ -57,16 +68,26 @@ def main() -> int:
         if d:
             window.append(d)
 
-    print(f"[insider] {ticker} §8 共 {sum(b['n'] for b in buckets.values())} 条记录")
+    total = sum(b["n"] for b in buckets.values())
+    print(f"[insider] {ticker} §8 共 {total} 条记录")
+    if total == 0:
+        # ★ 零记录不是「没有内部人交易」，而是**该通道这一节为空**（实测 NFLX：
+        #   yfinance 直查有 150 条，采集器拿到空）。必须写进缺口台账，不得当作事实引用。
+        print("[insider] ⚠️ §8 为空 ⇒ 这是**数据缺失**，不是「无内部人交易」。"
+              "简报与角色稿必须写「该项数据缺失」，禁止推断为「管理层无卖出」。")
+        return 0
     print(f"[insider] 日期窗口 {min(window)} ~ {max(window)}")
     for k in ("Buy", "Sale", "Gift", "Award", "Blank", "Unknown"):
         if k in buckets:
             b = buckets[k]
             print(f"  {k:8s} n={b['n']:4d}  shares={b['shares']:>12,}  value=${b['value']:>16,.0f}")
 
-    mc = 4_291_117_187_072
     if "Sale" in buckets:
-        print(f"  → 卖出金额 / 市值 = {buckets['Sale']['value'] / mc * 100:.4f}%")
+        if mc:
+            print(f"  → 卖出金额 / 市值 = {buckets['Sale']['value'] / mc * 100:.4f}%"
+                  f"（市值 {mc:,.0f}，取自证据包 §3）")
+        else:
+            print("  → 卖出金额 / 市值 = **市值缺失**（证据包未给 Market Cap，不估算）")
     print(f"  → 公开市场买入笔数 = {buckets.get('Buy', {}).get('n', 0)}")
 
     # 逐人卖出排行
