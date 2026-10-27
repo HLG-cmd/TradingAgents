@@ -118,6 +118,14 @@ _CALIBER_FIELDS: dict[str, tuple[str, ...]] = {
 #: （实测 AVGO_2026-09-25.brief.md 因此被误判 FAIL）。
 EVIDENCE_SKIP_MARKS = (".brief.", ".supplement.", ".hk.", ".derived.", ".gaps.")
 
+#: 各市场收盘时刻（时:分）。时区词取自证据包自身声明，不猜市场。
+CLOSE_BY_ZONE = {
+    "CST": (15, 0),     # A 股
+    "HKT": (16, 0),     # 港股
+    "ET": (16, 0),      # 美股
+    "美东": (16, 0),     # 美股（中文写法）
+}
+
 
 def pick_main_evidence(names: list[str]) -> list[str]:
     """从文件（名）列表里挑出**主证据包**，保持原有顺序。
@@ -216,16 +224,28 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
         # 采集时刻，两种来源：
         #   ① `- 采集时点: 2026-10-26 09:55 CST`（2026-10-26 起采集器**始终**写，含日期）
         #   ② 旧包只有 `采集日期: 2026-10-26（盘中 09:55 CST 采集`（无日期，视同基准日当天）
-        m_ts = _re.search(r"采集时点:\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s*CST", head)
-        m_hm = _re.search(r"采集日期:[^\n]*?(\d{2}):(\d{2})\s*CST", head)
+        # ★ 2026-10-27：美股证据包把时点写在 **§13**（`采集时点：2026-10-26 20:47 美东`，
+        #   全角冒号 + 「美东」而非 CST），且位置在 4000 字符之后 ⇒ 只看 head 会漏，
+        #   实测 NFLX 因此被判「未记录采集时刻」WARN。改为：先查 head，再退回全文，
+        #   时区词兼容 CST/HKT/ET/美东。
+        #   ⚠️ 实测写法带粗体标记：`采集时点**：2026-10-26 20:47 美东（盘后）`，
+        #   且位于第 60,950 字符（§13）⇒ 正则须容忍 `**`，且必须搜全文而非 head。
+        _TS_RE = (r"采集时点\*{0,2}[:：]\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s*"
+                  r"(CST|HKT|ET|美东)")
+        m_ts = _re.search(_TS_RE, head) or _re.search(_TS_RE, txt)
+        m_hm = _re.search(r"采集日期:[^\n]*?(\d{2}):(\d{2})\s*(?:CST|HKT|ET|美东)", head)
         if m_ts:
             ts_date = m_ts.group(1)
             ts_hm = (int(m_ts.group(2)), int(m_ts.group(3)))
+            ts_zone = m_ts.group(4)
         elif m_hm:
             ts_date = None          # 旧包无法区分「当天采集」与「补采历史日」，按当天处理
             ts_hm = (int(m_hm.group(1)), int(m_hm.group(2)))
+            # 旧包只有「采集日期 + 时刻」、没有时区词 ⇒ 按格式特征推断市场：
+            # 有 `last_bar_date:` 的是美股（16:00 ET），否则按 A 股（15:00 CST）。
+            ts_zone = "ET" if "last_bar_date:" in head else "CST"
         else:
-            ts_date, ts_hm = None, None
+            ts_date, ts_hm, ts_zone = None, None, None
 
         if base is None:
             out.append({"file": ev.name, "level": "WARN", "detail": "无法解析基准日"})
@@ -257,17 +277,35 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
                 out.append({"file": ev.name, "level": "PASS",
                             "detail": f"盘中采集：基准日 {base} → 指标基准 {rolled}，日线末根 {bar} 一致"})
         else:
-            # ★ 15:00 规则只在「采集时点日期 == 基准日」时成立。补采历史日（今天 14:00 采
-            #   三天前的 `--date`）是合法操作，其基准日早已收盘，不得因此判 FAIL。
+            # ★ 收盘时刻**按市场区分**：A 股 15:00 CST、港股 16:00 HKT、美股 16:00 ET。
+            #   上一版一律按 15:00 判，把美股盘中包（实测 GOOG 12:18 美东）全判成违规。
+            close_hm = CLOSE_BY_ZONE.get(ts_zone or "", (15, 0))
             backfilled = ts_date is not None and ts_date != base
-            if ts_hm is not None and not backfilled and ts_hm < (15, 0):
+            in_session = (ts_hm is not None and not backfilled and ts_hm < close_hm)
+
+            # ① 「末根 == 基准日」⇒ 当日 bar 已并入指标，此时采集时刻必须晚于收盘
+            if bar is not None and bar == base and in_session:
                 out.append({"file": ev.name, "level": "FAIL",
-                            "detail": f"声明「已正常收盘」但采集时刻 {ts_hm[0]:02d}:{ts_hm[1]:02d} CST "
-                                      "在 15:00 之前（未收盘 bar 被当作收盘 bar）"})
+                            "detail": f"日线末根 {bar} 已并入指标，但采集时刻 "
+                                      f"{ts_hm[0]:02d}:{ts_hm[1]:02d} {ts_zone or 'CST'} "
+                                      f"早于收盘 {close_hm[0]:02d}:{close_hm[1]:02d}"
+                                      "（未收盘 bar 被当作收盘 bar）"})
                 continue
+
+            # ② 「末根 ≠ 基准日」必须用采集时刻区分两种外观相同的情形：
+            #    盘中采集 ⇒ 采集器**按设计剔除**未收盘 bar（美股路径），合法；
+            #    收盘后采集 ⇒ 数据本该已可用，末根仍滞后 = **静默回退**，属缺陷
+            #    （NFLX 2026-10-26 修好前正是这种形态：末根 10-23、基准日 10-26）。
             if bar is not None and bar != base:
-                out.append({"file": ev.name, "level": "FAIL",
-                            "detail": f"声明已收盘但日线末根 {bar} ≠ 基准日 {base}"})
+                if in_session:
+                    out.append({"file": ev.name, "level": "PASS",
+                                "detail": f"盘中采集（{ts_hm[0]:02d}:{ts_hm[1]:02d} "
+                                          f"{ts_zone or 'CST'}）：未收盘 bar 已按设计剔除，"
+                                          f"指标止于 {bar}（基准日 {base}）"})
+                else:
+                    out.append({"file": ev.name, "level": "FAIL",
+                                "detail": f"采集于收盘后却仍以 {bar} 为末根"
+                                          f"（基准日 {base}）⇒ 最新交易日数据缺失，属静默回退"})
                 continue
             # ★ 量能兜底：末根量能不到前一日 60% ⇒ 极可能是未收盘 bar 被当成收盘 bar。
             #   阈值取 0.60：真实交易日缩量极少跌破 60%，而盘中半日量通常在 10–40%。
@@ -284,7 +322,7 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
             if backfilled:
                 out.append({"file": ev.name, "level": "PASS",
                             "detail": f"补采历史日：基准日 {base}，采集于 {ts_date} "
-                                      f"{ts_hm[0]:02d}:{ts_hm[1]:02d} CST，日线末根 {bar} 一致"})
+                                      f"{ts_hm[0]:02d}:{ts_hm[1]:02d} {ts_zone or 'CST'}，日线末根 {bar} 一致"})
                 continue
             if ts_hm is None:
                 out.append({"file": ev.name, "level": "WARN",

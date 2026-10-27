@@ -311,9 +311,24 @@ def build_decision_card(data: dict) -> str:
     # ★ 2026-10-20 实测：终审把交易员的单点入场改成两档拆分后，卡片仍显示交易员的 1.4852 与
     #   由其算出的 4.96:1，而实际方案是加权 1.4931、赔率 3.79:1 ⇒ 首屏把赔率高估了 31%。
     #   卡片是读者第一眼看到的东西，口径必须跟终审走。
-    entry = _price(pm, "Entry Price") or _price(trader, "Entry Price")
-    stop = _price(pm, "Stop Loss") or _price(trader, "Stop Loss")
+    # ★ 2026-10-27：**记录每个字段的来源**。实测 NFLX 卡片把交易员已删除的入场价 64.37
+    #   与组合经理的目标价 67.93 混算出 0.95:1 —— 那个赔率不属于任何一份方案
+    #   （交易员自算 2.75、组合经理自算 1.23）。跨稿混算必须标出来，不得给假赔率。
+    entry = _price(pm, "Entry Price")
+    entry_src = "pm" if entry else ""
+    if not entry:
+        entry = _price(trader, "Entry Price")
+        entry_src = "trader" if entry else ""
+    stop = _price(pm, "Stop Loss")
+    stop_src = "pm" if stop else ""
+    if not stop:
+        stop = _price(trader, "Stop Loss")
+        stop_src = "trader" if stop else ""
     target = _price(pm, "Price Target")
+    target_src = "pm" if target else ""
+    if not target:
+        target = _price(trader, "Price Target")
+        target_src = "trader" if target else ""
     # 仓位：**终审优先**。交易员方案与组合经理裁定可以不一致（PM 有权收紧仓位），
     # 卡片若取交易员值，就会出现「卡片 3% / 结论 2%」的自相矛盾（实测 512400.SS）。
     # 取不到 PM 的口径时退回交易员；两者都没有才写「—」。**绝不推算。**
@@ -323,10 +338,27 @@ def build_decision_card(data: dict) -> str:
     entry_label = entry or "—"
     stop_label = stop or "—"
     target_label = target or "—"
+    _srcs = {x for x in (entry_src, stop_src, target_src) if x}
+    _mixed = len(_srcs) > 1
+    if _mixed:
+        # 跨稿混用：标注来源，赔率一律不给数字（见上方注释的实测案例）
+        if entry:
+            entry_label = f"{entry}（交易员口径）"
+        if stop:
+            stop_label = f"{stop}（交易员口径）"
     try:
         e, s, t = float(entry), float(stop), float(target)
-        if e > s and t > e:
+        if _mixed:
+            rr = ("—（口径混合：入场/止损取自交易员、目标取自组合经理，"
+                  "三数不属同一方案，赔率不可直接相除）")
+        elif e > s and t > e:
             rr = f"{(t - e) / (e - s):.2f}:1"
+        elif s > e and t < e:
+            # ★ 2026-10-27：**空头方案**（止损高于入场、目标低于入场）。此前这类方案
+            #   两个分支都不满足（`e > s` 为假）⇒ 赔率直接落到「—」，读者会以为数据缺失。
+            #   实测 NFLX 测试用例：入场 64 / 止损 68 / 目标 55 = 2.25:1，旧逻辑给「—」。
+            rr = (f"{(e - t) / (s - e):.2f}:1"
+                  "（空头方向：目标低于入场、止损高于入场）")
         elif e > s and t < e:
             # ★ 2026-10-26 修：减持/空头方案（Underweight / Sell）的 Price Target 是**下行**
             #   估值回归目标（实测 SOFI：入场 15.2758 / 止损 14.61 / 目标 12.25），旧逻辑

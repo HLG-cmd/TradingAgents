@@ -551,7 +551,10 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1289
+BASELINE_PASSED = 1303
+# ★ 2026-10-27 五次上调：1289 → 1303。依据＝实测「1303 passed」。
+#   增量 14 项：`test_settled_close.py`（9 项，边界日收盘补齐与 meta 闸门）
+#   + `test_decision_card.py`（5 项，赔率口径同源/混用/空头/缺字段）。
 # ★ 2026-10-26 四次上调：1287 → 1289。依据＝实测「1289 passed」。
 #   增量 2 项为 `TestRoundTrip`：采集侧写出的头部 ↔ 交付侧门禁的**往返**校验。
 # ★ 2026-10-26 三次上调：1281 → 1287。依据＝实测「1287 passed」。
