@@ -127,6 +127,10 @@ class TestPatchNanOhlcv:
             return {"Open": 200.0, "High": 210.0, "Low": 195.0, "Close": 205.0, "Volume": 5000}
 
         monkeypatch.setattr(ndf, "agg_1m_daily", _fake_agg)
+        # ★ 2026-10-26：边界日（== as_of）现在会先问 `settled_close`（chart meta）。
+        #   本用例锁定的是「**未确认收盘**时边界日仍不补」这条旧契约，故把 meta 桩成不可用，
+        #   既保持离线，也确保断言的就是「拿不到收盘证明 ⇒ 不臆造」。
+        monkeypatch.setattr(ndf, "settled_close", lambda *a, **k: (None, "目标日尚未收盘（桩）"))
 
         idx = pd.DatetimeIndex(["2026-05-04", "2026-05-05", "2026-05-06", "2026-05-07", "2026-05-08"])
         df = pd.DataFrame(

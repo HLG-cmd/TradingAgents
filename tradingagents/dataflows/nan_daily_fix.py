@@ -31,13 +31,80 @@ import datetime as dt
 
 import pandas as pd
 
-__all__ = ["agg_1m_daily", "patch_nan_ohlcv", "patch_download_nan", "REGULAR_SESSION"]
+__all__ = ["agg_1m_daily", "patch_nan_ohlcv", "patch_download_nan", "REGULAR_SESSION",
+           "settled_close"]
 
 #: 美东常规交易时段（美股股票 / 指数 / 收益率指数的日线口径）
 REGULAR_SESSION = ("09:30", "16:00")
 
+_NY_TZ = dt.timezone(dt.timedelta(hours=-4))   # 美东夏令时；仅用于日期/时刻判定
+
 #: 单次补救最多回溯几天（防止上游大面积 NaN 时请求风暴）
 MAX_PATCH_DAYS = 3
+
+#: chart v8 主机，按序尝试（与 `net.fetch_yahoo_chart_direct` 同源策略）
+_CHART_HOSTS = ("query1.finance.yahoo.com", "query2.finance.yahoo.com")
+_CHART_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+             "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+
+
+def settled_close(
+    canonical: str, date_str: str, *, high: float | None = None, timeout: float = 10.0
+) -> tuple[float | None, str]:
+    """取某日**已收盘**的官方收盘价（chart v8 ``meta.regularMarketPrice``）。
+
+    Args:
+        canonical: Yahoo 代码
+        date_str: 目标交易日 ``YYYY-MM-DD``（必须与 ``regularMarketTime`` 同日）
+        high: 该 bar 的 High（用于反推复权因子；None 表示无参照，要求因子必须≈1）
+
+    Returns:
+        ``(price, note)``。``price is None`` 表示不可用，``note`` 说明原因（供台账/日志）。
+    """
+    if _is_futures(canonical):
+        return None, "期货不走 16:00 收盘口径，跳过 meta 补救"
+    import requests
+
+    for host in _CHART_HOSTS:
+        url = f"https://{host}/v8/finance/chart/{canonical}?range=5d&interval=1d"
+        try:
+            r = requests.get(url, headers={"User-Agent": _CHART_UA}, timeout=timeout)
+            if r.status_code != 200:
+                continue
+            res = r.json().get("chart", {}).get("result")
+            if not res:
+                continue
+            meta = res[0].get("meta") or {}
+        except Exception:  # noqa: BLE001 — 网络异常一律「补不动」，不编造
+            continue
+
+        t_raw, price = meta.get("regularMarketTime"), meta.get("regularMarketPrice")
+        if t_raw is None or price is None:
+            return None, "meta 缺 regularMarketTime / regularMarketPrice"
+        ts = dt.datetime.fromtimestamp(int(t_raw), dt.timezone.utc).astimezone(
+            _NY_TZ)
+        if ts.strftime("%Y-%m-%d") != date_str:
+            return None, f"meta 时间戳 {ts:%Y-%m-%d %H:%M} 不在目标日 {date_str}"
+        if (ts.hour, ts.minute) < (16, 0):
+            # 盘中：meta 价是「此刻价」，不是收盘价 —— 绝不拿它填日线
+            return None, f"目标日尚未收盘（meta 时间 {ts:%H:%M}）"
+
+        factor = 1.0
+        m_high = meta.get("regularMarketDayHigh")
+        if high is not None and m_high:
+            try:
+                factor = float(high) / float(m_high)
+            except (TypeError, ValueError, ZeroDivisionError):
+                factor = 1.0
+            if not (0.95 <= factor <= 1.05):
+                return None, (f"复权因子异常（bar.High {high} ÷ meta {m_high} = "
+                              f"{factor:.3f}，超 ±5%）⇒ 放弃补救")
+        return float(price) * factor, (
+            f"meta 官方收盘价 {float(price) * factor:.4f}"
+            f"（regularMarketTime {ts:%Y-%m-%d %H:%M} ET"
+            + (f"，复权因子 {factor:.4f}" if abs(factor - 1) > 1e-9 else "")
+            + "）")
+    return None, "chart 主机均不可达"
 
 
 def _is_futures(canonical: str) -> bool:
@@ -146,9 +213,62 @@ def patch_nan_ohlcv(
     fut = _is_futures(canonical)
     calib = ("当日全部 1 分钟 bar（期货近乎 23 小时交易）" if fut
              else "常规时段 09:30–16:00 美东 1 分钟 bar 聚合")
+    boundary: list[tuple[str, float, str, bool]] = []
     for d in _nan_dates(df):
-        if d >= today_et:
-            continue  # 当天未收盘：不是补救范围
+        if d > today_et:
+            continue  # 超出基准日：不在补救范围
+        if d == today_et:
+            # ★ 2026-10-26：边界日**不再一律跳过**。原先 `d >= today_et` 直接 continue，
+            #   于是收盘后（20:25 美东）Close 仍是 NaN 的那根 bar 被整行删掉，
+            #   `last_bar_date` 静默回退一个交易日。改为：只有**已收盘**（meta 时间戳
+            #   >= 16:00 且落在当日）才用官方收盘价补，盘中一律不碰。
+            mask_b = None
+            if isinstance(df.index, pd.DatetimeIndex):
+                mask_b = (df.index.strftime("%Y-%m-%d") == d)
+            elif "Date" in df.columns:
+                mask_b = (pd.to_datetime(df["Date"], errors="coerce").dt.strftime("%Y-%m-%d") == d)
+            if mask_b is None or not mask_b.any():
+                continue
+            row_high = None
+            if "High" in df.columns:
+                _h = pd.to_numeric(df.loc[mask_b, "High"], errors="coerce")
+                if len(_h) and not pd.isna(_h.iloc[0]):
+                    row_high = float(_h.iloc[0])
+
+            # ★ meta 是**唯一闸门**：只有它确认「该日已收盘」才补。1 分钟聚合虽然
+            #   在盘中也能取到数据，但那是**半根 bar** —— 拿它填日线正是 2026-10-26
+            #   A 股事故的形态（未收盘 bar 被当作收盘 bar）。故顺序是：先问 meta
+            #   能不能证明已收盘，拿不到就整条不补（退回旧行为：该 bar 由上层丢弃）。
+            price, why = settled_close(canonical, d, high=row_high)
+            if price is None:
+                # 盘中 / 非当日属于**正常情形**，不刷 note（否则每轮盘中都有一条噪声）
+                if "尚未收盘" in why or "不在目标日" in why:
+                    continue
+                notes.append(f"{canonical} {d} 收盘价缺失且无法补救（{why}）⇒ "
+                             f"该 bar 会被上层丢弃，最新收盘回退一个交易日")
+                continue
+
+            # 已确认收盘 ⇒ 补 Close；若 O/H/L 也整行缺失，用同日 1 分钟聚合补齐
+            # （实测 NFLX 缓存里 10-26 只有 Volume，OHLC 全 NaN）。只补 Close 会让
+            # `_fill_price_gaps` 把前一日的 High/Low 前向填充进来 —— 外观完整、
+            # 高低价却是假的，ATR / 布林带会全错。
+            agg = None
+            if "High" in df.columns and pd.isna(row_high):
+                agg = agg_1m_daily(canonical, d)
+                if agg:
+                    for col in ("Open", "High", "Low"):
+                        if col in df.columns and agg.get(col) is not None:
+                            df.loc[mask_b, col] = agg[col]
+                    if "Volume" in df.columns:
+                        _v = pd.to_numeric(df.loc[mask_b, "Volume"], errors="coerce")
+                        if not len(_v) or pd.isna(_v.iloc[0]):
+                            df.loc[mask_b, "Volume"] = agg.get("Volume")
+
+            df.loc[mask_b, "Close"] = price
+            if "Adj Close" in df.columns:
+                df.loc[mask_b & df["Adj Close"].isna(), "Adj Close"] = price
+            boundary.append((d, price, why, bool(agg)))
+            continue
         row = agg_1m_daily(canonical, d)
         if not row:
             continue
@@ -202,6 +322,12 @@ def patch_nan_ohlcv(
                 missing_patched.append(c_str)
                 existing_dates.add(c_str)
 
+    if boundary:
+        for _d, _px, _why, _agg in boundary:
+            _shape = "OHLC 整行为 NaN，O/H/L 由同日 1 分钟 bar 聚合" if _agg else "O/H/L/量齐全，仅缺收盘价"
+            notes.append(
+                f"{canonical} {_d} 收盘价缺失（Yahoo 日线收盘聚合尚未落库；{_shape}）"
+                f"已用 {_why} 补齐 —— 交易所/分钟聚合口径，非本项目编造")
     if patched:
         notes.append(
             f"{canonical} 日线 OHLC 全 NaN 的日期 {', '.join(patched)} 已用同日 1 分钟 bar "

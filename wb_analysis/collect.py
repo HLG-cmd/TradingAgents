@@ -729,6 +729,18 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
     daily_last, daily_close = None, None
     try:
         h = t.history(period="15d", interval="1d")
+        # ★ 2026-10-26：**先用官方收盘价补齐当日 NaN 行，再 dropna**。
+        #   与 `stockstats_utils.load_ohlcv` 走同一补法（chart meta 的 regularMarketPrice，
+        #   仅在确认已收盘时采用）。不补的话本节会把当天整根丢掉 ⇒ §13 写「日线末日 10-23」，
+        #   而 §1（已修）写 10-26，同一份证据包自相矛盾，且会把当日收盘价
+        #   误描述成「指标尚未反映的实时价」。
+        try:
+            from tradingagents.dataflows.nan_daily_fix import patch_nan_ohlcv
+            h, _nan_notes = patch_nan_ohlcv(h, ticker, as_of=as_of)
+            for _n in _nan_notes:
+                log_gap("collect.daily_history_nan_patch", _n)
+        except Exception as exc:  # noqa: BLE001 — 补不动就退回旧行为（dropna 丢弃）
+            log_gap("collect.daily_history_nan_patch", exc)
         h = h.dropna(subset=["Close"])
         # ★ 时点优先（与 _price_summary 同一判据，铁律 2）：末根 bar 若属于「尚未走完
         # 美东 16:00」的交易日，它在定义上不是完整交易日的观测 ⇒ 无论量比多少都剔除。
@@ -852,9 +864,17 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
         lines.append(f"- 量能判据（§1 铁律）：最新那根日线 bar 量 ÷ 20 日均量 = "
                      f"**{vol_ratio}%** ⇒ {verdict}")
     lines.append("")
-    lines.append("⚠️ **本节不重算技术指标**。§2 的 RSI / MACD / ATR / 布林 / 均线"
-                 "一律以**日线最后一根有效 bar**为准；若实时时段更新，"
-                 "则这些指标**尚未反映最新一个交易日**——引用时必须声明该滞后。")
+    if newer:
+        lines.append("⚠️ **本节不重算技术指标**。§2 的 RSI / MACD / ATR / 布林 / 均线"
+                     "一律以**日线最后一根有效 bar**为准；实时时段比日线末日新，"
+                     "故这些指标**尚未反映最新一个交易日**——引用时必须声明该滞后。")
+    else:
+        # ★ 2026-10-26：日线已含当日收盘时，**不能**再写「指标尚未反映」——
+        #   那是旧行为的描述。此时全篇只有一套口径，角色不得再造「双口径」。
+        lines.append("✅ **本节与 §1/§2 口径一致**：日线最后一根有效 bar 已包含"
+                     f" {daily_last} 的收盘价，§2 的技术指标**已反映该交易日**，"
+                     "不存在「实时价 vs 指标末日」的双口径。"
+                     "`regularMarketPrice` 只用于交叉复核，不得另立一套价格。")
     return "\n".join(lines), stats
 
 
