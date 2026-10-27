@@ -94,7 +94,15 @@ ROLE_DUTY: dict[str, str] = {
                "**文首**：`**Rating**: <五档英文词：Buy/Overweight/Hold/Underweight/Sell，仅此 1 次，写中文门禁提取会失败>`。",
     "portfolio_manager": "综合风险辩论做终局决定：证据明确才给方向，平衡/冲突/不足时选持有。"
                          "**文首结论块**：`**Rating`: <五档英文词：Buy/Overweight/Hold/Underweight/Sell，仅此 1 次，写中文门禁提取会失败>` / `**Executive Summary**: ...` / `**Investment Thesis**: ...` / "
-                         "`**Price Target`: <以数字开头，如 1.5272（…）>` / `**Time Horizon**: ...`。",
+                         "`**Price Target`: <以数字开头，如 1.5272（…）>` / `**Time Horizon**: ...` / "
+                         # ★ 2026-10-27：补上这三个字段。此前 PM 契约只要 Price Target 与 Time Horizon，
+                         #   于是决策卡的「入场价 / 止损价」只能退回**交易员**的数，而 PM 常会改掉它们
+                         #   （实测 512400.SS：PM 把止损由 1.403 换成 1.406、并删掉 1.468 加仓档，
+                         #   卡片首屏却仍显示 1.403，读者照卡片下单会挂错价位）。
+                         #   `build_decision_card` 本来就是「终审优先、交易员兜底」，契约补齐后即生效。
+                         "`**Entry Price`: <绝对价格，以数字开头；若维持现有仓位不动则写现价>` / "
+                         "`**Stop Loss`: <绝对价格，以数字开头>` / "
+                         "`**Position Sizing`: <以数字开头，写清档数或百分比>`。",
 }
 
 RATING_RULE: dict[str, str] = {
