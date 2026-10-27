@@ -100,6 +100,11 @@ def market_session_phase(now: datetime.datetime | None = None) -> str:
     `now` 为 `None` 时取当前美东时间；**传入 aware datetime 可注入任意时点做测试**
     （期权时点分支此前无法被测试，正是因为它把 `_clock.now()` 写死在函数体里）。
     """
+    import os
+    forced = os.environ.get("FORCE_SESSION_PHASE")
+    if forced in ("pre_market", "in_session", "after_hours", "closed_day"):
+        return forced
+
     import datetime as _dt
     import zoneinfo
 

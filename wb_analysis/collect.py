@@ -1536,7 +1536,12 @@ def main() -> int:
     ap.add_argument("--no-social", action="store_true", help="跳过 StockTwits/Reddit 通道（更快）")
     ap.add_argument("--no-options", action="store_true",
                     help="跳过期权链/波动率代理通道（期权链需较长时间）")
+    ap.add_argument("--session", choices=["pre_market", "in_session", "after_hours"], default=None,
+                    help="显式指定交易时段（如盘前 pre_market）")
     args = ap.parse_args()
+
+    if args.session:
+        os.environ["FORCE_SESSION_PHASE"] = args.session
 
     if args.date is None:
         args.date = today_eastern()
