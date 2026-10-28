@@ -46,7 +46,7 @@ _API = "https://api.stocktwits.com/api/2/streams/symbol/{ticker}.json"
 # 会识别占位串而不复现「假绿」。
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
 
 
@@ -104,7 +104,14 @@ def fetch_stocktwits_messages(
     caller never has to special-case None or exceptions.
     """
     url = _API.format(ticker=_stocktwits_symbol(ticker))
-    req = Request(url, headers={"User-Agent": _UA, "Accept": "application/json"})
+    req = Request(
+        url,
+        headers={
+            "User-Agent": _UA,
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
     try:
         with urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read())
