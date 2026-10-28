@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-10-26 12:46
+- 生成时间：2026-10-28 15:49
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -30,6 +30,7 @@
 | `scripts/_verify_pack_tree.py` | 验证「交付树」与「审计包 _source.zip」**逐项内容一致**（通用版）。 | 任意标的 / 任意轮次 |
 | `wb_analysis/_audit_empty_sections.py` | 审计证据包的「**小节正文为空**」—— 抓「通道全绿但内容是空」这类静默失败。 | ./.venv/Scripts/python.exe wb_analysis/_audit_empty_sections.py <evidence.md> [--strict] |
 | `wb_analysis/_caliber_gate.py` | 口径闸门：统一处理「盘中采集 ⇒ 基准日回退」的公共模块。 | — |
+| `wb_analysis/_calibrate_options.py` | 期权延迟快照校准与口径说明生成器。 | ./.venv/Scripts/python.exe wb_analysis/_calibrate_options.py SOFI 2026-10-28 |
 | `wb_analysis/_channel.py` | 采集通道健康度判据的**唯一定义源**（Single source of truth for channel ok_of）。 | from wb_analysis._channel import ok_of   （库；被各采集器 import，不单独运行） |
 | `wb_analysis/_check_residuals.py` | 订正残留检查：防止「改了上游、忘了回头清下游」。 | ./.venv/Scripts/python.exe wb_analysis/_check_residuals.py <草稿目录> |
 | `wb_analysis/_check_role_files.py` | 角色文件体检：篇幅 / 裸五档英文词 / 越界 PROPOSAL / 合规声明 / 必需小节。 | ./.venv/Scripts/python.exe wb_analysis/_check_role_files.py |
@@ -68,6 +69,7 @@
 | `wb_analysis/_verify_edgar_raw.py` | 直接从 SEC data.sec.gov 拉**完整** companyfacts（不走项目内的 slim 缓存），复核 FY2025  | ./.venv/Scripts/python.exe wb_analysis/_verify_edgar_raw.py |
 | `wb_analysis/_verify_growth_edgar.py` | 用 SEC EDGAR 的**多年营收 CAGR** 复核量化榜单的「成长」维度。 | ./.venv/Scripts/python.exe wb_analysis/_verify_growth_edgar.py |
 | `wb_analysis/_verify_snapshot_consistency.py` | 快照**内部自洽性**检测 —— 专门抓「通道报 ok，但数值与同一份快照的基点矛盾」。 | ./.venv/Scripts/python.exe wb_analysis/_verify_snapshot_consistency.py NVDA 2026-10-09 |
+| `wb_analysis/_verify_ttm.py` | SEC 已申报季报自算 TTM 交叉验证器。 | ./.venv/Scripts/python.exe wb_analysis/_verify_ttm.py SOFI 2026-10-28 |
 | `wb_analysis/_westock.py` | `westock` CLI 的统一接入层 —— 可执行文件定位 + 调用 + 表格解析。 | from wb_analysis._westock import WESTOCK, run_westock, parse_md_table   （库；不单独运行） |
 | `wb_analysis/_wrap_derived.py` | 把 _derive_ndx.py 的 stdout 包成 md 代码块，覆写 0_derived.md。 | ./.venv/Scripts/python.exe wb_analysis/_wrap_derived.py <src_path> <dst_path> |
 | `wb_analysis/_writeback_analysis.py` | 把草稿目录的 12 个角色文件回写 `wb_analysis/analysis/<T>_<date>.json`。 | ./.venv/Scripts/python.exe wb_analysis/_writeback_analysis.py |
