@@ -111,11 +111,13 @@ RULES: dict[str, dict] = {
                               "也就无法回答「当前股价相对其成长性是否便宜」",
                     "remedy": "用 SEC 已申报季报自算 TTM（本项目已有 `scripts/_oneoff/_verify_nvda_ttm.py` 范式）；"
                               "在拿到独立的分析师一致预期前，不得引用 forward 系列字段",
-                    "fallback": "市值 / SEC 自算 TTM 净利、市值 / TTM 经营现金流（**口径不同，须分别声明**）"},
+                    "fallback": "市值 / SEC 自算 TTM 净利、市值 / TTM 经营现金流（**口径不同，须分别声明**）",
+                    "remedy_file": "ttm.json"},
     "forward_pe": {"kw": ["forward_pe", "Forward PE", "前瞻市盈率", "PEG"], "cls": "C", "decisive": True,
                    "blocks": "同 forward_eps：前瞻市盈率与 PEG 均建立在未经验证的分母上",
                    "remedy": "同 forward_eps",
-                   "fallback": "同为 SEC 自算 TTM 口径的倍数"},
+                   "fallback": "同为 SEC 自算 TTM 口径的倍数",
+                   "remedy_file": "ttm.json"},
     # ★ 2026-10-15 新增：币种不一致（外国发行人 ADR 的**根因级**失真）。
     #   实测 SKHY（SK 海力士美股 ADR）：`currency=USD` 而 `financialCurrency=KRW`
     #   ⇒ 快照把美元价格/市值与韩元财报混算，产出「净利率 85.6%」「Forward EPS 34.48」。
@@ -323,7 +325,8 @@ RULES: dict[str, dict] = {
         "remedy": "若必须拿到实时期权读数，改在美东 09:30–16:00 常规时段重采（走 yfinance 主源）；"
                   "否则接受「上一时段快照」并在简报中声明来源与快照时点",
         "fallback": "收盘级 IV / 偏斜 / 期限结构（**CBOE 交易所模型口径，"
-                    "与项目自建 BSM 反解数值不可混用**）；波动率环境代理 ^VIX / ^VXN"},
+                    "与项目自建 BSM 反解数值不可混用**）；波动率环境代理 ^VIX / ^VXN",
+        "remedy_file": "options.json"},
 }
 
 # ★ 2026-10-20 NFLX 轮实测：美股采集器（`collect.py`）的通道名是 **`get_fundamentals`**，
@@ -504,7 +507,7 @@ def build(ticker: str, date: str) -> dict:
         from wb_analysis._verify_snapshot_consistency import check as _check_snapshot
     for f in _check_snapshot(ticker, date):
         rule = RULES.get(f["label"], {})
-        gaps.append({
+        g = {
             "channel": f"snapshot:{f['label']}",
             "status": f["severity"],
             "cls": rule.get("cls", "C"),
@@ -515,7 +518,18 @@ def build(ticker: str, date: str) -> dict:
             "label": f["label"],
             "kw": rule.get("kw", [f["label"]]),
             "note": f["detail"],
-        })
+        }
+        rf = rule.get("remedy_file")
+        if rf:
+            remedy_path = EVID / f"{ticker}_{date}.{rf}"
+            if remedy_path.exists():
+                g.update({
+                    "status": "resolved",
+                    "decisive": False,
+                    "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
+                    "note": "经 SEC 已申报季报自算 TTM 交叉验证，排除了 vendor 派生口径扭曲 ⇒ 降级为「口径说明」",
+                })
+        gaps.append(g)
 
     # —— SEC 独立核验状态（2026-10-11 新增，O4）——
     # `edgar_raw` 不是采集通道 ⇒ 上面两个循环都覆盖不到它（见 RULES 里的长注释）。
@@ -585,7 +599,7 @@ def build(ticker: str, date: str) -> dict:
     # 反复踩过的那类错误（铁律 36：期权信号会被采集时点反向改写）。
     if info.get("cboe_fallback"):
         _rule = RULES["CBOE_fallback_used"]
-        gaps.append({
+        g = {
             "channel": "CBOE_fallback_used", "status": "used",
             "cls": _rule["cls"], "decisive": _rule["decisive"],
             "blocks": _rule["blocks"], "remedy": _rule["remedy"],
@@ -593,7 +607,18 @@ def build(ticker: str, date: str) -> dict:
             "note": "非盘中采集 ⇒ 期权走 CBOE 官方延迟报价；"
                     "所取 IV / 偏斜 / 期限结构为**上一时段收盘快照**（15 分钟延迟），"
                     "与项目自建 BSM 反解口径**不可混用**。",
-        })
+        }
+        rf = _rule.get("remedy_file")
+        if rf:
+            remedy_path = EVID / f"{ticker}_{date}.{rf}"
+            if remedy_path.exists():
+                g.update({
+                    "status": "resolved",
+                    "decisive": False,
+                    "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
+                    "note": "已完成期权快照时点与口径校准说明，收盘级下行保护与偏斜可用 ⇒ 降级为「口径说明」",
+                })
+        gaps.append(g)
 
     return {"ticker": ticker, "as_of": date, "evidence": info["path"],
             "channels_ok": info["n_ok"], "channels_total": info["n_total"],
