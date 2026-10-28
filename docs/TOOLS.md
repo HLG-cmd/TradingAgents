@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-10-28 15:49
+- 生成时间：2026-10-28 18:47
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -65,9 +65,11 @@
 | `wb_analysis/_selfcalc_valuation.py` | 自算 point-in-time 估值 —— 独立于 vendor 实时快照的第二条估值通道。 | from wb_analysis import _selfcalc_valuation as sv; sv.selfcalc("AVGO", "2026-09-25") |
 | `wb_analysis/_strip_stray_ratings.py` | 渲染前的契约清扫：把 manager.md 正文里的裸五档英文词改成中文表述。 | ./.venv/Scripts/python.exe wb_analysis/_strip_stray_ratings.py |
 | `wb_analysis/_thresholds.py` | 跨工具共用的**判据常量**（数值阈值、市场时钟）—— 定义一次，多处引用。 | from wb_analysis._thresholds import MAX_QUOTE_AGE_DAYS   （库；被采集器/审计器/探针 import，不单独运行） |
+| `wb_analysis/_verify_currency.py` | 外国发行人（ADR / FPI）币种不一致与估值自算交叉核验。 | python wb_analysis/_verify_currency.py SKHY 2026-10-28 |
 | `wb_analysis/_verify_earnings_quality.py` | 收益质量验证器 —— 挡掉「报表净利被一次性项目抬高」这一类失真。 | ./.venv/Scripts/python.exe wb_analysis/_verify_earnings_quality.py |
 | `wb_analysis/_verify_edgar_raw.py` | 直接从 SEC data.sec.gov 拉**完整** companyfacts（不走项目内的 slim 缓存），复核 FY2025  | ./.venv/Scripts/python.exe wb_analysis/_verify_edgar_raw.py |
 | `wb_analysis/_verify_growth_edgar.py` | 用 SEC EDGAR 的**多年营收 CAGR** 复核量化榜单的「成长」维度。 | ./.venv/Scripts/python.exe wb_analysis/_verify_growth_edgar.py |
+| `wb_analysis/_verify_insider.py` | 外国私人发行人（FPI / ADR）内部人交易空节法理核验。 | python wb_analysis/_verify_insider.py SKHY 2026-10-28 |
 | `wb_analysis/_verify_snapshot_consistency.py` | 快照**内部自洽性**检测 —— 专门抓「通道报 ok，但数值与同一份快照的基点矛盾」。 | ./.venv/Scripts/python.exe wb_analysis/_verify_snapshot_consistency.py NVDA 2026-10-09 |
 | `wb_analysis/_verify_ttm.py` | SEC 已申报季报自算 TTM 交叉验证器。 | ./.venv/Scripts/python.exe wb_analysis/_verify_ttm.py SOFI 2026-10-28 |
 | `wb_analysis/_westock.py` | `westock` CLI 的统一接入层 —— 可执行文件定位 + 调用 + 表格解析。 | from wb_analysis._westock import WESTOCK, run_westock, parse_md_table   （库；不单独运行） |

@@ -112,14 +112,23 @@ def fetch_stocktwits_messages(
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
-    except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+    data = None
+    last_exc = None
+    for attempt in range(3):
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read())
+            break
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            last_exc = exc
+            if attempt < 2:
+                import time
+                time.sleep(1.0 * (attempt + 1))
+    if data is None:
         # OSError covers URLError/TimeoutError/connection resets; HTTPException
         # covers chunked-transfer errors (IncompleteRead/BadStatusLine, #1024).
-        logger.warning("StockTwits fetch failed for %s: %s", ticker, exc)
-        return f"<stocktwits unavailable: {type(exc).__name__}>"
+        logger.warning("StockTwits fetch failed for %s after retries: %s", ticker, last_exc)
+        return f"<stocktwits unavailable: {type(last_exc).__name__}>"
 
     messages = data.get("messages", []) if isinstance(data, dict) else []
     messages = _within_window(messages, start_date, end_date)

@@ -130,7 +130,8 @@ RULES: dict[str, dict] = {
                                     "「贵 / 便宜」类论断在换算到同一币种之前不成立",
                           "remedy": "改用 §4 财务报表口径（同币种、内部自洽）自行复算；或先做汇率换算再计算倍数",
                           "fallback": "**纯比率**（毛利率 / 净利率 / 营业利润率 / ROE / ROA / 流动比率）—— "
-                                      "分子分母同币种，比值与币种无关，可继续使用"},
+                                      "分子分母同币种，比值与币种无关，可继续使用",
+                          "remedy_file": "currency.json"},
     "etf:option_iv": {"kw": ["option_iv", "期权维度", "IV 等级", "期权链", "SPY 期权"], "cls": "S", "decisive": True,
                       "blocks": "无法回答「期权市场如何为下行风险定价」——IV 与偏斜缺失使下行保护成本不可评估",
                       "remedy": "改在美东 09:30–16:00 重采；或接受该维度缺失并把结论降为条件式",
@@ -361,7 +362,7 @@ BODY_NOTE = {"stale": "报价陈旧（超过新鲜度闸门）", "unavailable": 
              "empty": "返回为空", "N/A": "上游未提供"}
 
 
-def detect_structure_gaps(text: str) -> list[dict]:
+def detect_structure_gaps(text: str, ticker: str = "", date: str = "") -> list[dict]:
     """检测证据包内部的**结构异常**——「通道报 ok 但内容结构变了」。
 
     ★ 2026-10-26 事故（本函数的存在理由）：`sector_fore` 通道报 ok、返回 552 字符，
@@ -388,7 +389,7 @@ def detect_structure_gaps(text: str) -> list[dict]:
     if m8 >= 0:
         seg8 = text[m8:m8 + 1200]
         if "No insider transactions reported" in seg8 or "INSIDER_DATA_MISSING" in seg8:
-            out.append({
+            g = {
                 "channel": "insider_transactions", "status": "empty_payload",
                 "cls": "C", "decisive": True,
                 "blocks": "§8 内部人交易**整节为空**（vendor 返回空表，非「无交易」）⇒ "
@@ -398,7 +399,16 @@ def detect_structure_gaps(text: str) -> list[dict]:
                 "fallback": "无替代源（美国 SEC Form 4 未接入）",
                 "label": "insider_transactions",
                 "kw": ["内部人", "insider", "该项数据缺失", "无内部人交易"],
-            })
+            }
+            rf = EVID / f"{ticker}_{date}.insider.json"
+            if rf.exists():
+                g.update({
+                    "status": "resolved",
+                    "decisive": False,
+                    "resolved_by": rf.relative_to(ROOT).as_posix(),
+                    "note": "经外国私人发行人（FPI）身份核验与本土信披规则确认，该项空节属法理豁免而非数据爬取断裂 ⇒ 降级为「口径说明」",
+                })
+            out.append(g)
 
     i = text.find("申万行业未来盈利预测")
     if i < 0:
@@ -457,7 +467,7 @@ def build(ticker: str, date: str) -> dict:
     _ev = EVID / f"{ticker}_{date}.md"
     if _ev.exists():
         try:
-            gaps.extend(detect_structure_gaps(_ev.read_text(encoding="utf-8", errors="replace")))
+            gaps.extend(detect_structure_gaps(_ev.read_text(encoding="utf-8", errors="replace"), ticker=ticker, date=date))
         except OSError:
             pass
     for name, status in info["channels"]:
