@@ -419,13 +419,45 @@ def detect_structure_gaps(text: str, ticker: str = "", date: str = "") -> list[d
     # 数据行：以 `| 数字` 开头
     n_rows = len(re.findall(r"^\|\s*[\d.]", seg, re.M))
     if n_rows >= 2 and n_labels <= 1:
+        # ★ 2026-10-29：光报「缺标签」不够 —— 读者会以为猜出年份顺序就能用。
+        #   实测三行**行间**隐含市值差 6.85 倍、营收差 11.63 倍，而一个板块只有
+        #   一个市值 ⇒ 至多一行有效，任何年份假设都救不回来。必须把这条证据写进
+        #   blocks，否则下游仍会挑一行「看起来合理」的 pe 去算前瞻估值。
+        _diag = ""
+        try:
+            _hdr = None
+            _rows: list[list[str]] = []
+            for _ln in seg.splitlines():
+                _s = _ln.strip()
+                if _s.startswith("| revenue |"):
+                    _hdr = [x.strip() for x in _s.strip("|").split("|")]
+                elif _hdr and _s.startswith("|") and re.match(r"^\|\s*[\d.]", _s):
+                    _rows.append([x.strip() for x in _s.strip("|").split("|")])
+            if _hdr and len(_rows) >= 2:
+                _ix = {k: i for i, k in enumerate(_hdr)}
+                _caps, _revs = [], []
+                for _r in _rows:
+                    _pe = float(_r[_ix["pe"]]); _np = float(_r[_ix["netProfit"]])
+                    _caps.append(_pe * _np)
+                    _revs.append(float(_r[_ix["revenue"]]))
+                if min(_caps) > 0 and min(_revs) > 0:
+                    _dc = max(_caps) / min(_caps)
+                    _dr = max(_revs) / min(_revs)
+                    if _dc >= 2.0 or _dr >= 2.0:
+                        _diag = (f"；**且行间本身不自洽**：各行 PE×净利 得到的隐含市值"
+                                 f"相差 **{_dc:.2f} 倍**（{max(_caps):,.0f} vs {min(_caps):,.0f}）、"
+                                 f"营收相差 **{_dr:.2f} 倍** —— 一个板块只有一个市值，"
+                                 f"**至多一行有效，任何年份顺序假设都救不回来**")
+        except (KeyError, ValueError, IndexError, ZeroDivisionError):
+            _diag = ""
         out.append({
             "channel": "sector_fore_structure", "status": "structure_unclear",
             "cls": "C", "decisive": True,
             "blocks": f"盈利预测表有 {n_rows} 行数据但只有 {n_labels} 个标签 ⇒ "
                       "行与标签无法一一对应，无法确认各行对应年份/子行业 ⇒ "
-                      "**前瞻 PE / 2年净利 CAGR / 远期 PEG 全部不可引用**",
-            "remedy": "要求上游为每行补标签；或改用板块估值横截面（§4.1）与 TTM 口径自算倍数",
+                      "**前瞻 PE / 2年净利 CAGR / 远期 PEG 全部不可引用**" + _diag,
+            "remedy": "要求上游为每行补标签" + ("**并核对行间口径**" if _diag else "")
+                      + "；或改用板块估值横截面（§4.1）与 TTM 口径自算倍数",
             "fallback": "§4.1 板块估值横截面（PE/PB/PCF/PS 分位）+ ETF 聚合估值（§3.1）",
             "label": "sector_fore_structure",
             "kw": ["sector_fore_structure", "前瞻 PE", "净利 CAGR", "远期 PEG", "盈利预测表"],
