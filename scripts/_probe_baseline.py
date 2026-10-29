@@ -1,10 +1,16 @@
 # lifecycle: maintenance
-# 用途：确认任意标的当前美东时间 + 最近若干根日线，决定本轮分析基线（最新完整 bar）
-# 用法：python scripts/_probe_baseline.py WDC
+# created: 2026-10-26
+# usage: ./.venv/Scripts/python.exe scripts/_probe_baseline.py [TICKER]
+"""确认任意标的当前美东时间与最近若干根日线，决定本轮分析基线（最新已收盘 bar）。"""
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 import yfinance as yf
 

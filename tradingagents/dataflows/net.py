@@ -2,6 +2,7 @@
 
 import datetime as dt
 import logging
+
 import pandas as pd
 import requests
 
@@ -78,8 +79,8 @@ def fetch_yahoo_chart_direct(
                     "Close": adj_list,
                     "High": [(h * f if h is not None else None)
                              for h, f in zip(_col("high"), factors)],
-                    "Low": [(l * f if l is not None else None)
-                            for l, f in zip(_col("low"), factors)],
+                    "Low": [(lo * f if lo is not None else None)
+                            for lo, f in zip(_col("low"), factors)],
                     "Open": [(o * f if o is not None else None)
                              for o, f in zip(_col("open"), factors)],
                     "Volume": _col("volume"),

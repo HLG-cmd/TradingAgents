@@ -105,7 +105,7 @@ class TestAssembleAndDeriveStockPure:
         assert assemble._safe_component("   ") == "UNKNOWN"
 
     def test_load_from_dir_strict_requires_meta_json(self, tmp_path):
-        with pytest.raises(assemble.MetaMissingError, match="缺少 meta.json"):
+        with pytest.raises(assemble.MetaMissingError, match=r"缺少 meta\.json"):
             assemble.load_from_dir(tmp_path, strict=True)
 
     def test_load_from_dir_reads_valid_draft_dir(self, tmp_path):

@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-21
+# usage: from wb_analysis.index_math import _bs_price, _implied_vol
 """Black-Scholes-Merton 金融工程纯数学计算模块。
 
 提供欧式期权理论定价、Delta 计算、隐含波动率（IV）二分法反解。

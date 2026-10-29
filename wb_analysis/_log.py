@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-21
+# usage: from wb_analysis._log import get_logger, log_gap
 """流水线日志与"降级留痕"。
 
 为什么需要它

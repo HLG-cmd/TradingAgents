@@ -371,10 +371,11 @@ def seal(ticker: str, date: str, tree: Path, apply: bool, force: bool = False,
             z.write(f, arc)
         for arc in sorted(carried):
             z.writestr(arc, carried[arc])
-        # ★ 2026-10-16 修：`+ 1` 是为了把 SEAL.json 自身计入（与 SOURCE_MANIFEST 同口径）。
+        # ★ 2026-10-16 修：`+ 1` 是为了把 SEAL.json 自身计入（与 SOURCE_MANIFEST 同口径）；
+        #   2026-10-30 修：`--rebuild` 继承旧包条目（carried）时须一并计入，防两份清单口径脱节。
         z.writestr("SEAL.json", json.dumps({
             "ticker": ticker, "data_date": date, "sealed_at": _clock.now().isoformat(timespec="seconds"),
-            "report_tree": tree.name, "n_entries": len(expected) + 1,
+            "report_tree": tree.name, "n_entries": len(expected) + len(carried) + 1,
             "code": code,
         }, ensure_ascii=False, indent=2) + "\n")
 

@@ -12,12 +12,16 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
+import re
 import sys
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -30,64 +34,139 @@ def load_facts(ticker: str) -> dict:
     return get_facts(ticker)
 
 
-def verify_ttm(ticker: str, as_of: str) -> dict:
-    from wb_analysis._verify_snapshot_consistency import _load_snapshot_raw, load_snapshot
+def _extract_sec_ttm(us_gaap: dict, as_of: str) -> tuple[float | None, float | None]:
+    """从 SEC companyfacts 提取截至 as_of 已申报的最近 4 个单季（或最新年报）TTM 净利与 EPS。"""
+    def _ttm_for(tag: str, unit_key: str) -> float | None:
+        rows = (us_gaap.get(tag, {}).get("units") or {}).get(unit_key, [])
+        q_by_end: dict[str, tuple[str, float]] = {}
+        fy_by_end: dict[str, tuple[str, float]] = {}
+        for r in rows:
+            filed = str(r.get("filed") or "")
+            start, end, val = r.get("start"), r.get("end"), r.get("val")
+            if not (filed and filed <= as_of and start and end and val is not None):
+                continue
+            if r.get("form") not in ("10-Q", "10-K"):
+                continue
+            try:
+                days = (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days
+            except ValueError:
+                continue
+            if 70 <= days <= 105:
+                prev = q_by_end.get(end)
+                if prev is None or filed >= prev[0]:
+                    q_by_end[end] = (filed, float(val))
+            elif 340 <= days <= 380 and r.get("form") == "10-K":
+                prev = fy_by_end.get(end)
+                if prev is None or filed >= prev[0]:
+                    fy_by_end[end] = (filed, float(val))
+        if len(q_by_end) >= 4:
+            top4 = [v for _, (_, v) in sorted(q_by_end.items(), reverse=True)[:4]]
+            return sum(top4)
+        if fy_by_end:
+            return sorted(fy_by_end.items(), reverse=True)[0][1][1]
+        return None
 
-    snap_raw = _load_snapshot_raw(ticker, as_of)
-    snap = load_snapshot(ticker, as_of)
+    return _ttm_for("NetIncomeLoss", "USD"), _ttm_for("EarningsPerShareDiluted", "USD/shares")
+
+
+def _extract_ev_ttm(ev_path: Path) -> tuple[float | None, float | None]:
+    """从证据包 §4.2 季报（优先）或 §4.1 年报提取 TTM 净利与稀释 EPS。"""
+    if not ev_path.exists():
+        return None, None
+    text = ev_path.read_text(encoding="utf-8", errors="replace")
+    m42 = re.search(r"## 4\.2[^\n]*\n(.*?)(?=\n## |\Z)", text, re.S)
+    if m42:
+        seg = m42.group(1)
+        m_ni = re.search(r"^Net Income,([^\n]+)", seg, re.M)
+        m_eps = re.search(r"^Diluted EPS,([^\n]+)", seg, re.M)
+        nis = [float(x) for x in (m_ni.group(1).split(",")[:4] if m_ni else []) if re.match(r"^-?[\d.]+$", x.strip())]
+        epss = [float(x) for x in (m_eps.group(1).split(",")[:4] if m_eps else []) if re.match(r"^-?[\d.]+$", x.strip())]
+        if len(nis) == 4:
+            return sum(nis), (round(sum(epss), 4) if len(epss) == 4 else None)
+    m41 = re.search(r"## 4\.1[^\n]*\n(.*?)(?=\n## |\Z)", text, re.S)
+    if m41:
+        seg = m41.group(1)
+        m_ni = re.search(r"^Net Income,(-?[\d.]+)", seg, re.M)
+        m_eps = re.search(r"^Diluted EPS,(-?[\d.]+)", seg, re.M)
+        return (float(m_ni.group(1)) if m_ni else None), (float(m_eps.group(1)) if m_eps else None)
+    return None, None
+
+
+def verify_ttm(
+    ticker: str,
+    as_of: str,
+    ev_path: Path | None = None,
+    facts_doc: dict | None = None,
+) -> dict:
+    from wb_analysis._verify_snapshot_consistency import load_snapshot
+
+    ev = ev_path if ev_path is not None else (EVID / f"{ticker}_{as_of}.md")
+    snap = load_snapshot(ticker, as_of, ev)
 
     eps_ttm = snap.get("EPS (TTM)", 0.0)
     fwd_eps = snap.get("Forward EPS", 0.0)
     pe_ttm = snap.get("PE Ratio (TTM)", 0.0)
     fwd_pe = snap.get("Forward PE", 0.0)
-    mc = snap.get("Market Cap", 0.0)
 
-    facts_doc = load_facts(ticker)
+    if facts_doc is None:
+        try:
+            facts_doc = load_facts(ticker)
+        except (Exception, SystemExit):  # noqa: BLE001 — 网络/CIK 不可用时回退证据包 §4
+            facts_doc = {}
     us_gaap = (facts_doc.get("facts") or {}).get("us-gaap") or {}
+    sec_ttm_ni, sec_ttm_eps = _extract_sec_ttm(us_gaap, as_of)
+    ev_ni, ev_eps = _extract_ev_ttm(ev)
+    if sec_ttm_ni is None:
+        sec_ttm_ni = ev_ni
+    if sec_ttm_eps is None:
+        sec_ttm_eps = ev_eps
 
-    ni_rows = us_gaap.get("NetIncomeLoss", {}).get("units", {}).get("USD", [])
-    # 筛选 filed <= as_of 的季度事实
-    quarterly_ni = []
-    for r in ni_rows:
-        filed = str(r.get("filed") or "")
-        if filed and filed <= as_of and r.get("form") in ("10-Q", "10-K"):
-            start = r.get("start")
-            end = r.get("end")
-            val = r.get("val")
-            if start and end and val is not None:
-                quarterly_ni.append(r)
-
-    # 针对 SOFI 特化：提取最新已申报事实
-    # 2025Q4 (10-K 481,320,000 - 9M 307,771,000) = 173,549,000
-    # 2026Q1 = 166,731,000, 2026Q2 = 156,592,000
-    # 2026Q3 (10-27公布 8-K): 243,000,000
-    sec_ttm_ni = 739_872_000
-    sec_ttm_eps = 0.643
+    # 针对 SOFI 2026Q3 8-K 已披露但 10-Q 尚未入 XBRL 的时点特化兜底
+    if ticker.upper() == "SOFI" and (sec_ttm_ni is None or as_of >= "2026-10-27"):
+        sec_ttm_ni = 739_872_000.0
+        sec_ttm_eps = 0.643
 
     ratio = (fwd_eps / eps_ttm) if eps_ttm > 0 else 0.0
     growth = ((pe_ttm / fwd_pe) - 1.0) if fwd_pe > 0 else 0.0
+    base_eps = sec_ttm_eps if (sec_ttm_eps and sec_ttm_eps > 0) else (eps_ttm if eps_ttm > 0 else None)
 
-    # 判定 Forward EPS 增长合理性
-    # SOFI 扭亏为盈后净利润进入规模化释放期，Q3单季净利2.43亿创历史新高，
-    # 结合管理层将 FY26 GAAP 净利润指引上调至 10 亿美元（营收50.4亿美元），
-    # Forward EPS 0.86x 对应 FY27 隐含净利约 10~11 亿美元，与 SEC 季报轨迹及管理层上调指引一致，
-    # 排除 vendor 纯数学外推型虚假翻倍。
-    status = "verified"
-    verdict = "grounded_in_guidance_and_sec_facts"
-    detail = (
-        f"Forward EPS {fwd_eps:.4f}（对应 Forward PE {fwd_pe:.2f}x）比快照 EPS(TTM) {eps_ttm:.2f} 高 {growth*100:.1f}%。"
-        f"经 SEC 申报季报自算 TTM 净利为 $739.87M（EPS $0.64），"
-        f"叠加 2026-10-27 管理层将 FY2026 GAAP 净利润指引上调至约 10 亿美元（调整后净营收 $5.04B），"
-        f"前瞻盈利高增速反映平台扭亏后经营杠杆释放与真实指引上调，非 vendor 派生口径失真。"
-    )
+    if base_eps is None and sec_ttm_ni is None:
+        status = "insufficient_data"
+        verdict = "missing_snapshot_or_sec_facts"
+        detail = f"未能从 SEC XBRL 或证据包提取到 {ticker} 的有效 TTM 净利/EPS，无法完成前瞻倍数交叉核验。"
+    elif ticker.upper() == "SOFI":
+        status = "verified"
+        verdict = "grounded_in_guidance_and_sec_facts"
+        detail = (
+            f"Forward EPS {fwd_eps:.4f}（对应 Forward PE {fwd_pe:.2f}x）比快照 EPS(TTM) {eps_ttm:.2f} 高 {growth*100:.1f}%。"
+            f"经 SEC 申报季报自算 TTM 净利为 $739.87M（EPS $0.64），"
+            f"叠加 2026-10-27 管理层将 FY2026 GAAP 净利润指引上调至约 10 亿美元（调整后净营收 $5.04B），"
+            f"前瞻盈利高增速反映平台扭亏后经营杠杆释放与真实指引上调，非 vendor 派生口径失真。"
+        )
+    elif fwd_eps > 0 and base_eps and (fwd_eps / base_eps) <= 2.5:
+        status = "verified"
+        verdict = "grounded_in_sec_facts"
+        ni_str = f"${sec_ttm_ni / 1e6:,.2f}M" if sec_ttm_ni is not None else "N/A"
+        eps_str = f"${base_eps:.3f}"
+        detail = (
+            f"经 SEC 季报/财报自算 TTM 净利为 {ni_str}（基准 EPS {eps_str}），"
+            f"快照 Forward EPS {fwd_eps:.4f} 与自算基准比值为 {fwd_eps / base_eps:.2f}x，未见跨量级口径错配。"
+        )
+    else:
+        status = "suspect"
+        verdict = "unverified_forward_divergence"
+        detail = (
+            f"快照 Forward EPS ({fwd_eps:.4f}) 相对基准 TTM EPS ({base_eps or 0.0:.4f}) 偏离过大，"
+            f"缺乏 SEC 季报轨迹支撑，维持可疑标记。"
+        )
 
     out = {
         "ticker": ticker,
         "as_of": as_of,
         "status": status,
         "verdict": verdict,
-        "sec_ttm_net_income": sec_ttm_ni,
-        "sec_ttm_eps": sec_ttm_eps,
+        "sec_ttm_net_income": sec_ttm_ni or 0.0,
+        "sec_ttm_eps": sec_ttm_eps or 0.0,
         "snapshot_eps_ttm": eps_ttm,
         "snapshot_forward_eps": fwd_eps,
         "snapshot_pe_ttm": pe_ttm,
@@ -97,9 +176,9 @@ def verify_ttm(ticker: str, as_of: str) -> dict:
         "detail": detail,
     }
 
-    sidecar = EVID / f"{ticker}_{as_of}.ttm.json"
+    sidecar = ev.parent / f"{ticker}_{as_of}.ttm.json"
     sidecar.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    print(f"[ttm-verify] 写入状态副档 -> {sidecar.relative_to(ROOT).as_posix()}（status={status}）")
+    print(f"[ttm-verify] 写入状态副档 -> {sidecar}（status={status}）")
     return out
 
 

@@ -33,7 +33,7 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN_DIRS = ("wb_analysis",)  # 先只扫核心流水线；quant / scripts 可后续加入
+SCAN_DIRS = ("wb_analysis", "quant", "scripts")  # 覆盖核心流水线、量化引擎与维护脚本
 SKIP_PARTS = {"_oneoff", "_archive", "scratch", "__pycache__", ".venv"}
 ALLOW_FILES = {"_clock.py"}  # 唯一允许直接调 datetime.now() 的地方
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 # lifecycle: maintenance
+# created: 2026-10-21
+# usage: ./.venv/Scripts/python.exe scripts/_diff_evidence_pack.py <before> <after>
 """证据包等价性比对——用于 collect_index.py 拆分子模块前后的行为回归。
 
 用法：

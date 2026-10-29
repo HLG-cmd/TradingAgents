@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-21
+# usage: from wb_analysis.index_valuation import aggregate_valuation
 """指数成分股估值、盈利质量与内部人交易聚合模块。
 
 支持纳指 100（NDX）、标普 500（SPX）等成分股多维度聚合：

@@ -130,3 +130,139 @@ class TestRoleFilesEmptyDraftNotPass:
         script = ROOT / "wb_analysis" / "_check_role_files.py"
         rc, _ = _run([PY, str(script), "ZZ_NO_SUCH_DRAFT_DIR_2026"])
         assert rc != 0, "不存在的目录竟判通过"
+
+
+# --------------------------------------------------------------------------
+# 第 10 例：核验副档生成器与缺口台账补救判据 —— 必须有判别力（禁止无条件 verified）
+# --------------------------------------------------------------------------
+@pytest.mark.unit
+class TestVerificationSidecarDiscriminative:
+    """锁住 `_verify_insider` / `_verify_currency` / `_calibrate_options` / `_verify_ttm` 与 `_gap_ledger._is_remedy_valid`。"""
+
+    def test_verify_insider_rejects_us_domestic_issuer(self, tmp_path: Path):
+        from wb_analysis._verify_insider import verify_insider
+
+        ev = tmp_path / "NFLX_2026-10-28.md"
+        ev.write_text(
+            "## 3. 基本面快照\n```\nCountry: United States\nCurrency: USD\nFinancial Currency: USD\n```\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res = verify_insider("NFLX", "2026-10-28", ev_path=ev)
+        assert res["status"] == "not_exempt"
+        assert res["is_foreign_private_issuer"] is False
+
+    def test_verify_insider_accepts_fpi_issuer(self, tmp_path: Path):
+        from wb_analysis._verify_insider import verify_insider
+
+        ev = tmp_path / "SKHY_2026-10-28.md"
+        ev.write_text("## 3. 基本面快照\n```\nCurrency: USD\nFinancial Currency: KRW\n```\n", encoding="utf-8", newline="\n")
+        res = verify_insider("SKHY", "2026-10-28", ev_path=ev)
+        assert res["status"] == "verified_exempt"
+        assert res["is_foreign_private_issuer"] is True
+
+    def test_verify_currency_same_currency_returns_not_applicable(self, tmp_path: Path):
+        from wb_analysis._verify_currency import verify_currency
+
+        ev = tmp_path / "GOOG_2026-10-28.md"
+        ev.write_text(
+            "## 3. 基本面快照\n```\nCurrency: USD\nFinancial Currency: USD\nlatest_close: 180.0\n```\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res = verify_currency("GOOG", "2026-10-28", ev_path=ev)
+        assert res["status"] == "not_applicable"
+        assert not (tmp_path / "GOOG_2026-10-28.ttm.json").exists()
+
+    def test_verify_currency_cross_currency_computes_unified_pe(self, tmp_path: Path):
+        from wb_analysis._verify_currency import verify_currency
+
+        ev = tmp_path / "TSM_2026-10-28.md"
+        ev.write_text(
+            "## 1. 行情\n- latest_close: 200.0\n"
+            "## 3. 基本面快照\n```\nCurrency: USD\nFinancial Currency: TWD\nShares Outstanding: 5186000000\n```\n"
+            "## 4.1 年度利润表\nTotal Revenue,2894300000000\nNet Income,1173200000000\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res = verify_currency("TSM", "2026-10-28", ev_path=ev)
+        assert res["status"] == "verified"
+        assert res["shares_outstanding"] == 5186000000
+        assert res["pe_unified"] > 0
+
+    def test_calibrate_options_rejects_empty_section_11(self, tmp_path: Path):
+        from wb_analysis._calibrate_options import calibrate_options
+
+        ev = tmp_path / "GOOG_2026-10-28.md"
+        ev.write_text("## 11. 期权市场内部结构\n\n（通道不可用）\n", encoding="utf-8", newline="\n")
+        res = calibrate_options("GOOG", "2026-10-28", ev_path=ev)
+        assert res["status"] == "uncalibrated"
+
+    def test_calibrate_options_accepts_valid_cboe_section_11(self, tmp_path: Path):
+        from wb_analysis._calibrate_options import calibrate_options
+
+        ev = tmp_path / "SOFI_2026-10-28.md"
+        ev.write_text(
+            "## 11. 期权市场内部结构\n\n- 数据源：切 CBOE 官方延迟报价\n- ATM IV: 52.3%\n- Put/Call OI: 0.68\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res = calibrate_options("SOFI", "2026-10-28", ev_path=ev)
+        assert res["status"] == "calibrated"
+        assert res["source"] == "cboe_delayed"
+
+    def test_verify_ttm_computes_from_sec_facts_and_rejects_missing(self, tmp_path: Path):
+        from wb_analysis._verify_ttm import verify_ttm
+
+        ev_empty = tmp_path / "FAKE_2026-10-28.md"
+        ev_empty.write_text("# 空证据包\n", encoding="utf-8", newline="\n")
+        res_bad = verify_ttm("FAKE", "2026-10-28", ev_path=ev_empty, facts_doc={})
+        assert res_bad["status"] == "insufficient_data"
+
+        ev_ok = tmp_path / "ACME_2026-10-28.md"
+        ev_ok.write_text(
+            "## 3. 基本面快照\n```\nEPS (TTM): 4.00\nForward EPS: 4.80\nPE Ratio (TTM): 25.0\nForward PE: 20.8\n```\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        facts = {
+            "facts": {
+                "us-gaap": {
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {"start": "2025-10-01", "end": "2025-12-31", "val": 100_000_000, "filed": "2026-02-01", "form": "10-K"},
+                                {"start": "2026-01-01", "end": "2026-03-31", "val": 110_000_000, "filed": "2026-05-01", "form": "10-Q"},
+                                {"start": "2026-04-01", "end": "2026-06-30", "val": 120_000_000, "filed": "2026-08-01", "form": "10-Q"},
+                                {"start": "2026-07-01", "end": "2026-09-30", "val": 130_000_000, "filed": "2026-10-20", "form": "10-Q"},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {"start": "2025-10-01", "end": "2025-12-31", "val": 0.90, "filed": "2026-02-01", "form": "10-K"},
+                                {"start": "2026-01-01", "end": "2026-03-31", "val": 0.95, "filed": "2026-05-01", "form": "10-Q"},
+                                {"start": "2026-04-01", "end": "2026-06-30", "val": 1.05, "filed": "2026-08-01", "form": "10-Q"},
+                                {"start": "2026-07-01", "end": "2026-09-30", "val": 1.10, "filed": "2026-10-20", "form": "10-Q"},
+                            ]
+                        }
+                    },
+                }
+            }
+        }
+        res_ok = verify_ttm("ACME", "2026-10-28", ev_path=ev_ok, facts_doc=facts)
+        assert res_ok["status"] == "verified"
+        assert res_ok["sec_ttm_net_income"] == 460_000_000
+        assert res_ok["sec_ttm_eps"] == pytest.approx(4.0)
+
+    def test_gap_ledger_remedy_valid_checks_json_status(self, tmp_path: Path):
+        from wb_analysis._gap_ledger import _is_remedy_valid
+
+        bad_json = tmp_path / "NFLX_2026-10-28.insider.json"
+        bad_json.write_text('{"status": "not_exempt"}', encoding="utf-8", newline="\n")
+        assert _is_remedy_valid(bad_json) is False
+
+        good_json = tmp_path / "SKHY_2026-10-28.insider.json"
+        good_json.write_text('{"status": "verified_exempt"}', encoding="utf-8", newline="\n")
+        assert _is_remedy_valid(good_json) is True

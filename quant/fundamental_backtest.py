@@ -43,6 +43,7 @@ from quant.edgar_fundamentals import cumulative_split_factor, fetch_facts, get_p
 from quant.screener_engine import FACTOR_WEIGHTS, MARGINAL_T, SIGNIFICANT_T
 from quant.stats_utils import quintile_spread, spearman, summarize
 from quant.stock_pools import get_latest_nasdaq_100, get_nasdaq100_sectors
+from wb_analysis import _clock
 
 MAX_WORKERS = 5
 
@@ -190,7 +191,7 @@ def main() -> int:
     if args.include_delisted:
         pool = list(dict.fromkeys(pool + DELISTED_NAMES))
         delisted_note = f" + 已退市 {len(DELISTED_NAMES)} 只"
-    as_of = pd.Timestamp.today().strftime("%Y-%m-%d")
+    as_of = _clock.iso_today()
     print(f"  股票池 {len(pool)} 只{delisted_note} · 前瞻 {args.forward} 交易日 "
           f"· 调仓间隔 {args.rebalance} 个月")
 

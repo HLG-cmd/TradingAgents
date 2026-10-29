@@ -727,7 +727,7 @@ def collect_a_stock(ticker: str, date: str) -> int:
         "channels_total": n_total,
     }
     ev_json_path = EVID_DIR / f"{ticker}_{dec.requested_date}.json"
-    ev_json_path.write_text(json.dumps(ev_json_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    ev_json_path.write_text(json.dumps(ev_json_data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     print(f"  ✓ 证据 JSON 已写入: {ev_json_path}")
 
     # 7. 生成数据缺口台账 gaps.json
@@ -765,7 +765,7 @@ def collect_a_stock(ticker: str, date: str) -> int:
     gaps_record["total_gaps"] = len(gaps_record["gaps"])
 
     gaps_path = EVID_DIR / f"{ticker}_{dec.requested_date}.gaps.json"
-    gaps_path.write_text(json.dumps(gaps_record, ensure_ascii=False, indent=2), encoding="utf-8")
+    gaps_path.write_text(json.dumps(gaps_record, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     print(f"  ✓ 缺口台账已写入: {gaps_path}")
 
     return 0

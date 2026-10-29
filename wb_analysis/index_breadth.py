@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-21
+# usage: from wb_analysis.index_breadth import compute_market_breadth
 """指数成分股市场宽度（Market Breadth）计算模块。
 
 负责分块拉取成分股 1 年日线，计算：

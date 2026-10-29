@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 # lifecycle: maintenance
+# created: 2026-10-21
+# usage: ./.venv/Scripts/python.exe scripts/_verify_all.py [--quick]
 """治理落地验收（只读，不修改任何文件）。
 
 用法：
@@ -82,29 +84,30 @@ def check_pytest(quick: bool) -> None:
 # ---------------------------------------------------------------- 3 时区扫描
 def scan_offenders() -> list[str]:
     hits = []
-    for p in sorted((ROOT / "wb_analysis").rglob("*.py")):
-        if any(part in SKIP_PARTS for part in p.parts) or p.name == "_clock.py":
-            continue
-        try:
-            tree = ast.parse(read(p))
-        except (SyntaxError, ValueError, UnicodeDecodeError):
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
+    for d in ("wb_analysis", "quant", "scripts"):
+        for p in sorted((ROOT / d).rglob("*.py")):
+            if any(part in SKIP_PARTS for part in p.parts) or p.name == "_clock.py":
                 continue
-            fn = node.func
-            if not isinstance(fn, ast.Attribute) or fn.attr not in {"now", "today"}:
+            try:
+                tree = ast.parse(read(p))
+            except (SyntaxError, ValueError, UnicodeDecodeError):
                 continue
-            if node.args or node.keywords or "_clock" in ast.unparse(fn):
-                continue
-            hits.append(f"{p.relative_to(ROOT)}:{node.lineno}")
-            break
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                fn = node.func
+                if not isinstance(fn, ast.Attribute) or fn.attr not in {"now", "today"}:
+                    continue
+                if node.args or node.keywords or "_clock" in ast.unparse(fn):
+                    continue
+                hits.append(f"{p.relative_to(ROOT)}:{node.lineno}")
+                break
     return sorted(set(hits))
 
 
 def check_clock() -> None:
     off = scan_offenders()
-    rec("OK" if not off else "FAIL", f"wb_analysis 裸本地时间残留：{len(off)} 处",
+    rec("OK" if not off else "FAIL", f"wb_analysis/quant/scripts 裸本地时间残留：{len(off)} 处",
         "; ".join(off[:8]) if off else "")
     g = read(ROOT / "tests" / "test_no_naive_clock.py")
     if "KNOWN_FILES: set[str] = set()" in g:
@@ -171,17 +174,17 @@ def check_git() -> None:
 
 # ---------------------------------------------------------------- 6 ruff
 def check_ruff() -> None:
-    rc, out = run([sys.executable, "-m", "ruff", "check", "wb_analysis", "scripts",
+    rc, out = run([sys.executable, "-m", "ruff", "check", ".",
                    "--statistics"], timeout=300)
     if rc == -1:
         rec("SKIP", "ruff 未安装")
         return
     lines = [x for x in out.splitlines() if x.strip()]
     if rc == 0:
-        rec("OK", "ruff check wb_analysis scripts：0 问题")
+        rec("OK", "ruff check .：0 问题（与 CI lint 同口径）")
     else:
         head = " | ".join(lines[:6])
-        rec("WARN", f"ruff 在自研代码上报告 {len(lines)} 类问题（预期，见建议）", head)
+        rec("FAIL", f"ruff check . 报告 {len(lines)} 类问题", head)
 
 
 # ---------------------------------------------------------------- 7 health

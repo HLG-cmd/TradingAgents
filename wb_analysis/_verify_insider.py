@@ -17,8 +17,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -42,38 +48,106 @@ FPI_REGISTRY = {
         "us_sec_status": "Foreign Private Issuer (Exempt under SEC Rule 3a12-3)",
         "note": "内部人向台湾 MOPS 申报，美股无 Form 4 记录",
     },
+    "ASML": {
+        "company": "ASML Holding N.V.",
+        "jurisdiction": "Netherlands (Euronext: ASML)",
+        "regulatory_system": "AFM ( Dutch Authority for the Financial Markets)",
+        "us_sec_status": "Foreign Private Issuer (Exempt under SEC Rule 3a12-3)",
+        "note": "内部人交易向荷兰 AFM 申报，豁免美国 SEC Section 16 Form 4",
+    },
+    "BABA": {
+        "company": "Alibaba Group Holding Limited",
+        "jurisdiction": "Cayman Islands / Hong Kong (HKEX: 9988)",
+        "regulatory_system": "HKEX SDI (Disclosure of Interests)",
+        "us_sec_status": "Foreign Private Issuer (Exempt under SEC Rule 3a12-3)",
+        "note": "内部人权益变动向港交所披露易申报，豁免 SEC Form 4",
+    },
 }
 
+_NON_US_SUFFIXES = (".HK", ".SS", ".SZ", ".KS", ".KQ", ".T", ".TW", ".L", ".DE", ".PA")
+_US_COUNTRIES = {"UNITED STATES", "USA", "US", "U.S.", "U.S.A."}
 
-def verify_insider(ticker: str, date: str) -> dict:
-    fpi_info = FPI_REGISTRY.get(ticker.upper(), {
-        "company": f"{ticker} Issuer",
-        "jurisdiction": "Non-US Jurisdictional Entity",
-        "regulatory_system": "Local Securities Authority",
-        "us_sec_status": "Foreign Private Issuer",
-        "note": "非美国本土注册公司，免于 SEC Section 16 申报",
-    })
 
-    res = {
-        "ticker": ticker.upper(),
-        "as_of": date,
-        "status": "verified_exempt",
-        "is_foreign_private_issuer": True,
-        "governing_jurisdiction": fpi_info["jurisdiction"],
-        "local_regulatory_platform": fpi_info["regulatory_system"],
-        "sec_exemption_rule": fpi_info["us_sec_status"],
-        "finding": (
-            f"{ticker} 注册于 {fpi_info['jurisdiction']}，根据美国《1934年证券交易法》第 16 条及 Rule 3a12-3 豁免规则，"
-            "外国私人发行人无需向美国 SEC 提交 Form 4 内部人变动申报。"
-            f"内部人增减持均受 {fpi_info['regulatory_system']} 实时监管。"
-            "因此证据包 §8 返回空表属于两地跨国证券法的结构性常态，并非数据采集丢失或管道异常。"
-        ),
-        "guideline": "严禁将 §8 空表引申为「管理层无减持」或「零内部人变动」，亦不可算做内部人交易比率；应严格定性为管辖权豁免数据项。",
-    }
+def _detect_fpi_info(ticker: str, ev_path: Path) -> dict | None:
+    """判定标的是否确实属于豁免 SEC Form 4 的外国私人发行人（FPI）或非美市场标的。"""
+    sym = ticker.upper()
+    if sym in FPI_REGISTRY:
+        return FPI_REGISTRY[sym]
+    if sym.endswith(_NON_US_SUFFIXES):
+        return {
+            "company": f"{sym} Issuer",
+            "jurisdiction": f"Non-US Market ({sym.rsplit('.', 1)[-1]})",
+            "regulatory_system": "Local Exchange Disclosure System",
+            "us_sec_status": "Non-US Listed Security (Outside SEC Section 16)",
+            "note": "非美股上市标的，不适用美国 SEC Form 4 内部人申报",
+        }
+    if not ev_path.exists():
+        return None
+    text = ev_path.read_text(encoding="utf-8", errors="replace")
+    m_country = re.search(r"Country:\s*([^\n]+)", text)
+    country = m_country.group(1).strip() if m_country else ""
+    m_fin_cur = re.search(r"Financial Currency:\s*([A-Z]+)", text)
+    fin_cur = m_fin_cur.group(1).strip().upper() if m_fin_cur else ""
 
-    out_json = EVID / f"{ticker}_{date}.insider.json"
-    out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[insider-verify] 写入法理核验副档 -> {out_json.relative_to(ROOT)}")
+    if country and country.upper() not in _US_COUNTRIES:
+        return {
+            "company": f"{sym} Issuer",
+            "jurisdiction": country,
+            "regulatory_system": f"{country} Local Securities Authority",
+            "us_sec_status": "Foreign Private Issuer (Exempt under SEC Rule 3a12-3)",
+            "note": f"注册/总部位于 {country}，豁免 SEC Section 16 Form 4 申报",
+        }
+    if not country and fin_cur and fin_cur != "USD":
+        return {
+            "company": f"{sym} Issuer",
+            "jurisdiction": f"Non-US Jurisdiction (Financial Currency: {fin_cur})",
+            "regulatory_system": "Local Securities Authority",
+            "us_sec_status": "Foreign Private Issuer (Exempt under SEC Rule 3a12-3)",
+            "note": f"财报本位币为 {fin_cur}，属外国发行人豁免范围",
+        }
+    return None
+
+
+def verify_insider(ticker: str, date: str, ev_path: Path | None = None) -> dict:
+    ev = ev_path if ev_path is not None else (EVID / f"{ticker}_{date}.md")
+    fpi_info = _detect_fpi_info(ticker, ev)
+
+    if fpi_info is None:
+        res = {
+            "ticker": ticker.upper(),
+            "as_of": date,
+            "status": "not_exempt",
+            "is_foreign_private_issuer": False,
+            "governing_jurisdiction": "United States (SEC Section 16)",
+            "local_regulatory_platform": "SEC EDGAR (Form 3/4/5)",
+            "sec_exemption_rule": "Not Exempt (US Domestic Issuer or Unverified)",
+            "finding": (
+                f"{ticker.upper()} 未检出外国私人发行人（FPI）身份或非美注册地证据；"
+                "美国本土发行人依法受 SEC Section 16 (Form 4) 管辖，§8 内部人交易为空属于上游数据缺失，不得按法理豁免消解。"
+            ),
+            "guideline": "必须保留 insider_transactions 决定性缺口并在简报中声明「该项数据缺失」。",
+        }
+    else:
+        res = {
+            "ticker": ticker.upper(),
+            "as_of": date,
+            "status": "verified_exempt",
+            "is_foreign_private_issuer": True,
+            "governing_jurisdiction": fpi_info["jurisdiction"],
+            "local_regulatory_platform": fpi_info["regulatory_system"],
+            "sec_exemption_rule": fpi_info["us_sec_status"],
+            "finding": (
+                f"{ticker} 注册于 {fpi_info['jurisdiction']}，根据美国《1934年证券交易法》第 16 条及 Rule 3a12-3 豁免规则，"
+                "外国私人发行人无需向美国 SEC 提交 Form 4 内部人变动申报。"
+                f"内部人增减持均受 {fpi_info['regulatory_system']} 实时监管。"
+                "因此证据包 §8 返回空表属于两地跨国证券法的结构性常态，并非数据采集丢失或管道异常。"
+            ),
+            "guideline": "严禁将 §8 空表引申为「管理层无减持」或「零内部人变动」，亦不可算做内部人交易比率；应严格定性为管辖权豁免数据项。",
+        }
+
+    out_json = ev.parent / f"{ticker}_{date}.insider.json"
+    out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(f"[insider-verify] 写入法理核验副档 -> {out_json}（status={res['status']}）")
     return res
 
 

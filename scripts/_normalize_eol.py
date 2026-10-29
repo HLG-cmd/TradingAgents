@@ -1,6 +1,6 @@
 # lifecycle: maintenance
 # created: 2026-10-24
-# usage: python scripts/_oneoff/_normalize_eol.py   （把误写成 CRLF 的文本文件恢复为 LF）
+# usage: ./.venv/Scripts/python.exe scripts/_normalize_eol.py
 """把工作区里被误写成 CRLF 的**文本文件**恢复为 LF（.bat/.ps1 例外，规范要求 crlf）。
 
 背景：本轮用 `Path.write_text(s)` 改文件，Windows 默认 newline 转换把 `\n` 写成 `\r\n`，

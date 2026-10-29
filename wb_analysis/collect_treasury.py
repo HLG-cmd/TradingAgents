@@ -248,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps({"date": date, "ok": len(ok), "total": len(rows), "series": rows, "shape": shape,
                     "latest_dates": dates}, ensure_ascii=False, indent=2),
         encoding="utf-8",
+        newline="\n",
     )
     print(f"\n[输出] {out_md}")
     print(f"[输出] {out_js}")

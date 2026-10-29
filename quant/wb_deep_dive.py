@@ -22,7 +22,6 @@
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import sys
 from pathlib import Path
 
@@ -42,6 +41,7 @@ from quant.stock_pools import (
     get_latest_nasdaq_100,
     get_latest_sp500,
 )
+from wb_analysis import _clock  # noqa: E402
 from wb_analysis.collect import collect_one  # noqa: E402
 
 # ★ 2026-10-15：`sp500` 接入动态全量池 `get_latest_sp500()`（约 503 只），
@@ -104,7 +104,7 @@ def _stage_one(pool_key: str | None, tickers: list[str], top: int):
     try:
         reports = PROJECT_ROOT / "reports" / "_datasets"
         reports.mkdir(parents=True, exist_ok=True)
-        csv_path = reports / f"radar_{pool_key or 'custom'}_{dt.date.today().isoformat()}.csv"
+        csv_path = reports / f"radar_{pool_key or 'custom'}_{_clock.iso_today()}.csv"
         export_radar_csv(df, str(csv_path))
         print(f"\n量化明细已导出（UTF-8 BOM，Excel 可直接打开）: {csv_path}")
     except Exception as exc:  # noqa: BLE001
@@ -121,7 +121,7 @@ def main() -> int:
     src.add_argument("--pool", choices=sorted(POOLS), help="从股票池初筛（nasdaq / sp500 / sp500_core）")
     src.add_argument("--tickers", help="直接指定标的，逗号分隔，跳过初筛")
     ap.add_argument("--top", type=int, default=3, help="深度分析的标的数量（默认 3）")
-    ap.add_argument("--date", default=dt.date.today().isoformat(), help="基准日期 YYYY-MM-DD")
+    ap.add_argument("--date", default=_clock.iso_today(), help="基准日期 YYYY-MM-DD")
     ap.add_argument("--lookback", type=int, default=365, help="行情/新闻回溯自然日数")
     ap.add_argument("--no-news", action="store_true", help="跳过新闻通道（更快）")
     ap.add_argument("--no-social", action="store_true", help="跳过 StockTwits/Reddit（更快）")

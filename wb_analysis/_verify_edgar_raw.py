@@ -95,7 +95,7 @@ def get_facts(ticker: str) -> dict:
     r = requests.get(url, headers={"User-Agent": ef.SEC_USER_AGENT}, timeout=60)
     r.raise_for_status()
     data = r.json()
-    p.write_text(json.dumps(data), encoding="utf-8")
+    p.write_text(json.dumps(data), encoding="utf-8", newline="\n")
     print(f"[edgar-raw] 已缓存 {p.stat().st_size/1e6:.1f} MB -> {p}")
     return data
 

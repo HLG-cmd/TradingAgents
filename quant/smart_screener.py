@@ -1,7 +1,7 @@
 # lifecycle: reusable
 # created: 2026-09-23
 # usage: ./.venv/Scripts/python.exe quant/smart_screener.py
-# Smart Screener v2.0: Multi-Factor GARP Radar + TradingAgents Adversarial Debate
+"""Smart Screener v2.0 —— 多因子 GARP 量化选股雷达 + TradingAgents 多智能体对抗终审。"""
 from __future__ import annotations
 
 import argparse
@@ -43,6 +43,7 @@ from quant.stock_pools import (
 )
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.graph.trading_graph import TradingAgentsGraph
+from wb_analysis import _clock
 
 # rich 在非 TTY（管道/批处理/重定向）下会退化到 80 列，13 列的多因子表会被
 # 全部截断成「…」，输出不可读。这里显式放宽宽度，保证脚本化运行时也完整。
@@ -182,7 +183,7 @@ def main():
         if src_df is not None and not src_df.empty:
             reports_dir = PROJECT_ROOT / "reports" / "_datasets"   # 数据产品统一落 _datasets/
             reports_dir.mkdir(parents=True, exist_ok=True)
-            csv_file = reports_dir / f"radar_{pool_key}_{datetime.date.today().isoformat()}.csv"
+            csv_file = reports_dir / f"radar_{pool_key}_{_clock.iso_today()}.csv"
             export_radar_csv(src_df, str(csv_file))
             console.print(f"\n[green][OK] 量化明细已导出（UTF-8 BOM，Excel 可直接打开）: {csv_file.name}[/green]")
     except Exception as exc:  # noqa: BLE001
@@ -243,7 +244,7 @@ def main():
     config["max_risk_discuss_rounds"] = int(debate_choice)
     config["output_language"] = "Chinese"
 
-    trade_date = datetime.date.today().strftime("%Y-%m-%d")
+    trade_date = _clock.iso_today()
     console.print(f"\n[bold magenta]=== 阶段二：启动 TradingAgents 终极会诊 (基准日期: {trade_date}，辩论轮数: {debate_choice}轮) ===[/bold magenta]")
 
     final_results = []

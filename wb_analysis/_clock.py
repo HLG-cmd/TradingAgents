@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-21
+# usage: from wb_analysis import _clock
 """唯一时间源（Single source of truth for time）。
 
 背景
@@ -33,7 +34,11 @@ __all__ = [
     "MARKET_TZ",
     "CN_TZ",
     "now",
+    "now_et",
+    "now_cn",
     "market_date",
+    "today_et",
+    "today_cn",
     "iso_today",
     "stamp",
     "as_of_date",
@@ -50,9 +55,29 @@ def now(tz: dt.tzinfo = MARKET_TZ) -> dt.datetime:
     return dt.datetime.now(tz)
 
 
+def now_et() -> dt.datetime:
+    """纽约时区当前时刻（now(MARKET_TZ) 的显式别名）。"""
+    return now(MARKET_TZ)
+
+
+def now_cn() -> dt.datetime:
+    """东八区当前时刻（now(CN_TZ) 的显式别名）。"""
+    return now(CN_TZ)
+
+
 def market_date(tz: dt.tzinfo = MARKET_TZ) -> dt.date:
     """当前**市场日期**。``--date`` 的缺省值只应该用它，不要用本机日期。"""
     return now(tz).date()
+
+
+def today_et() -> dt.date:
+    """纽约时区当前日期（market_date(MARKET_TZ) 的显式别名）。"""
+    return market_date(MARKET_TZ)
+
+
+def today_cn() -> dt.date:
+    """东八区当前日期（market_date(CN_TZ) 的显式别名）。"""
+    return market_date(CN_TZ)
 
 
 def iso_today(tz: dt.tzinfo = MARKET_TZ) -> str:

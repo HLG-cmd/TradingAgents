@@ -34,7 +34,6 @@ import shutil
 import subprocess
 import sys
 import zipfile
-from datetime import datetime
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -43,6 +42,11 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from wb_analysis import _clock  # noqa: E402
+
 # 三个代码目录都参与生命周期管理（原先只覆盖 scripts/ ⇒ 那是"半套机制"）
 DIRS = [ROOT / "quant", ROOT / "wb_analysis", ROOT / "scripts"]
 SELF = Path(__file__).name
@@ -149,7 +153,7 @@ def write_index(tagged: list[tuple[Path, dict]], exempt: list[Path]) -> Path:
     for p, h in tagged:
         groups[h["lifecycle"]].append((p, h))
     L = ["# 工具索引（自动生成，勿手改）", "",
-         f"- 生成时间：{datetime.now():%Y-%m-%d %H:%M}",
+         f"- 生成时间：{_clock.now():%Y-%m-%d %H:%M}",
          "- 覆盖目录：" + " · ".join(f"`{d.name}/`" for d in DIRS),
          "- **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；",
          "  新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。", "",
@@ -258,7 +262,7 @@ def main() -> int:
             print(f"✗ 已存在：{p.relative_to(ROOT).as_posix()}")
             return 1
         p.write_text(
-            TEMPLATE.replace("__NAME__", name).replace("__DATE__", datetime.now().strftime("%Y-%m-%d"))
+            TEMPLATE.replace("__NAME__", name).replace("__DATE__", _clock.iso_today())
                     .replace("__SERVES__", args.serves or "（待填）")
                     .replace("__PURPOSE__", "一行说明这个探针要回答什么问题。"),
             encoding="utf-8", newline="\n")

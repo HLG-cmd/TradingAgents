@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-26
+# usage: from wb_analysis import _caliber_gate
 """口径闸门：统一处理「盘中采集 ⇒ 基准日回退」的公共模块。
 
 ★ 为什么要有这个模块（2026-10-26 事故复盘）

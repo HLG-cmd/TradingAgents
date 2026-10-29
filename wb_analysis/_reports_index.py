@@ -52,12 +52,13 @@ def read_ratings(tree: Path) -> dict:
         p = tree / rel
         if not p.exists():
             return "—"
-        m = re.search(r"\*\*(?:Recommendation|Rating)\*\*:\s*\**(\w+)", p.read_text(encoding="utf-8"))
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r"\*\*(?:Recommendation|Rating)\*\*:\s*\**(\w+)", txt)
         if m:
             return m.group(1)
         # 交易员末行正则取自 `_contract`（原名内联字面量，2026-10-10 收敛）；
         # 宽松版抓 `(\w+)`、只用于**取值**，与校验用的严格版语义不同、不可互换。
-        m = PROPOSAL_RE.search(p.read_text(encoding="utf-8"))
+        m = PROPOSAL_RE.search(txt)
         return m.group(1) if m else "—"
     return {"manager": pick("2_research/manager.md"),
             "trader": pick("3_trading/trader.md"),
@@ -97,6 +98,26 @@ def _manifest_has(tree: Path, prefix: str) -> bool:
         return any(str(n).startswith(prefix) for n in contents)
     except Exception:  # noqa: BLE001
         return False
+
+
+def _zip_namelist(zp: Path) -> list[str] | None:
+    """读取 `_source.zip` 条目名列表（每棵树只开一次 zip）。"""
+    if not zp.exists():
+        return None
+    try:
+        with zipfile.ZipFile(zp) as z:
+            return z.namelist()
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _sealed_with(zp: Path, prefix: str, names: list[str] | None = None) -> bool:
+    """检查审计包（或 SOURCE_MANIFEST.json）是否包含指定前缀条目。"""
+    if names is None:
+        names = _zip_namelist(zp)
+    if names is not None:
+        return any(n.startswith(prefix) for n in names)
+    return _manifest_has(zp.parent, prefix)
 
 
 def evidence_facts(ticker: str, date: str, tree: Path | None = None) -> dict:
@@ -202,19 +223,12 @@ def scan() -> tuple[list[dict], list[str]]:
                     # ★ 2026-09-23：草稿可能已被**封存进报告树内的 _source.zip**（产物封存机制），
                     #   此时「工作目录里没有 drafts/」是**正常状态**，不是缺草稿。
                     #   判据必须是「散落目录存在 **或** 树内审计包含 drafts」。
-                    def _sealed_with(zp: Path, prefix: str) -> bool:
-                        if zp.exists():
-                            try:
-                                with zipfile.ZipFile(zp) as z:
-                                    return any(n.startswith(prefix) for n in z.namelist())
-                            except Exception:  # noqa: BLE001
-                                return False
-                        return _manifest_has(zp.parent, prefix)
-
+                    zp = tr / "_source.zip"
+                    z_names = _zip_namelist(zp)
                     if run and run.get("source_drafts"):
-                        has_drafts = Path(run["source_drafts"]).exists() or _sealed_with(tr / "_source.zip", "drafts/")
+                        has_drafts = Path(run["source_drafts"]).exists() or _sealed_with(zp, "drafts/", z_names)
                     else:
-                        has_drafts = (DRAFTS / f"{ticker}_{date}").exists() or _sealed_with(tr / "_source.zip", "drafts/")
+                        has_drafts = (DRAFTS / f"{ticker}_{date}").exists() or _sealed_with(zp, "drafts/", z_names)
                     _facts = evidence_facts(ticker, date, tr)
                     rows.append({
                         "ticker": ticker, "date": date, "tree": tr.name,
@@ -226,7 +240,7 @@ def scan() -> tuple[list[dict], list[str]]:
                         "bars": _facts["bars"],
                         "has_drafts": has_drafts,
                         "has_analysis": ((ANALYSIS / f"{ticker}_{date}.json").exists()
-                                         or _sealed_with(tr / "_source.zip", f"analysis/{ticker}_{date}.json")),
+                                         or _sealed_with(zp, f"analysis/{ticker}_{date}.json", z_names)),
                         "has_run": run is not None,
                     })
                     trees.setdefault((ticker, date), []).append(rows[-1])

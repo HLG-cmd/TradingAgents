@@ -162,7 +162,7 @@ def build(dirname: str) -> int:
         "notes": _notes_from_gaps(ticker, as_of),
     }
     out = d / "meta.json"
-    out.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     if cal["intraday"] and cal["indicator_as_of"] != as_of:
         print(f"  ⚠ 口径：请求日 {as_of}，指标基准日 {cal['indicator_as_of']}"
               f"（盘中采集回退）—— 已写入 meta.indicator_as_of")

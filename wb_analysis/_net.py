@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-21
+# usage: from wb_analysis._net import retry_call
 """统一的网络重试。
 
 为什么需要它

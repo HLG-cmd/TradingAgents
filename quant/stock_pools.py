@@ -30,7 +30,6 @@ RKLB…）、多 18 只已非成分（MRNA/SMCI/TEAM/TTD/ZS/ILMN/LULU/BIIB…）
 
 from __future__ import annotations
 
-import datetime as dt
 import io
 import json
 import os
@@ -40,6 +39,8 @@ from pathlib import Path
 
 import pandas as pd
 import requests
+
+from wb_analysis import _clock
 
 # ── 数据源配置 ────────────────────────────────────────────────────────────
 WIKI_TIMEOUT = 20          # 实测该页 1.0~2.8s；5s 余量太薄会偶发超时
@@ -199,11 +200,11 @@ def _load_cached(kind: str, max_age_days: float = 1.0) -> list[str] | None:
 def _save_cached(kind: str, tickers: list[str], url: str) -> None:
     try:
         _cache_path(kind).write_text(json.dumps({
-            "date": dt.date.today().isoformat(),
+            "date": _clock.iso_today(),
             "source": url,
             "count": len(tickers),
             "tickers": tickers,
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        }, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     except OSError:
         pass   # 缓存写不进去不该影响主流程
 

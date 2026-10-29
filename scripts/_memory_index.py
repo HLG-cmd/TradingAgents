@@ -39,7 +39,6 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from datetime import datetime
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -48,6 +47,11 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from wb_analysis import _clock  # noqa: E402
+
 MEM = ROOT / ".workbuddy-ai" / "memory"
 INDEX = MEM / "_INDEX.md"
 
@@ -91,7 +95,7 @@ def render(rows) -> str:
     L = [
         "# 记忆索引（自动生成，勿手改）",
         "",
-        f"- 生成时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
+        f"- 生成时间：{_clock.now():%Y-%m-%d %H:%M:%S}",
         "- 生成方式：`./.venv/Scripts/python.exe scripts/_memory_index.py`",
         "- 范围：`memory/*.md`（**不含 `_backup/`** —— 那里是历史快照，与正本重复）",
         "",

@@ -254,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     out_js.write_text(json.dumps(
         {"index": idx, "date": date, "quote": quote, "components": rows,
          "aggregate": agg, "fund_flow_usable": fund_usable, "raw": raw},
-        ensure_ascii=False, indent=2), encoding="utf-8")
+        ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     print(f"\n[输出] {out_md}")
     print(f"[聚合] 指数PE={agg.get('pe_aggregate')}  剔除 {len(dropped)} 只"
           f"（占市值 {agg.get('dropped_mktcap_share_pct')}%）")

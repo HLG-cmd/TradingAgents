@@ -46,6 +46,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from quant.screener_engine import MARGINAL_T, SIGNIFICANT_T  # noqa: E402
 from quant.stats_utils import quintile_spread, spearman, summarize  # noqa: E402
 from quant.stock_pools import NASDAQ_100
+from wb_analysis import _clock  # noqa: E402
 
 MAX_WORKERS = 5
 
@@ -256,7 +257,7 @@ def watch_report(R: pd.DataFrame, recent_n: int, history_path: Path) -> int:
     # 累积历史（同一区间重复运行则覆盖，避免膨胀）
     key_cols = ["run_date", "span_start", "span_end", "recent_n", "factor"]
     row_base = {
-        "run_date": pd.Timestamp.today().strftime("%Y-%m-%d"),
+        "run_date": _clock.iso_today(),
         "span_start": R["date"].iloc[0],
         "span_end": R["date"].iloc[-1],
         "recent_n": recent_n,
@@ -306,7 +307,7 @@ def main() -> int:
                     help="监测模式下的「近期」窗口期数（默认 12，约一年）")
     args = ap.parse_args()
 
-    as_of = pd.Timestamp.today().strftime("%Y-%m-%d")
+    as_of = _clock.iso_today()
     print("═" * 96)
     print("因子有效性回测（point-in-time，价格类因子）")
     print("═" * 96)

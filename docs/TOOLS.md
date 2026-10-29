@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-10-28 18:47
+- 生成时间：2026-10-29 13:45
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -22,19 +22,19 @@
 | `quant/fundamental_backtest.py` | 四因子时点回测 —— 用 SEC EDGAR 重建历史基本面，验证那 80% 的权重。 | ./.venv/Scripts/python.exe quant/fundamental_backtest.py |
 | `quant/price_history.py` | 长周期价格历史（10~20 年）—— 解开长周期回测的硬瓶颈。 | ./.venv/Scripts/python.exe quant/price_history.py |
 | `quant/screener_engine.py` | 多因子量化选股雷达引擎 (Multi-Factor GARP Screener Engine) | ./.venv/Scripts/python.exe quant/screener_engine.py |
-| `quant/smart_screener.py` | （无文档字符串） | ./.venv/Scripts/python.exe quant/smart_screener.py |
+| `quant/smart_screener.py` | Smart Screener v2.0 —— 多因子 GARP 量化选股雷达 + TradingAgents 多智能体对抗终审。 | ./.venv/Scripts/python.exe quant/smart_screener.py |
 | `quant/stats_utils.py` | 量化因子回测统计函数的**唯一定义源**（IC / ICIR / t-stat / 胜率 / 五分位收益差）。 | from quant.stats_utils import spearman, summarize, quintile_spread   （库；被回测脚本 import，不单独运行） |
 | `quant/stock_pools.py` | 美股核心股票池定义与动态获取模块。 | ./.venv/Scripts/python.exe quant/stock_pools.py |
 | `quant/wb_deep_dive.py` | 零成本深度投研流水线 —— 一站式自动化入口。 | ./.venv/Scripts/python.exe quant/wb_deep_dive.py |
 | `scripts/_settlement.py` | 历史决策回溯结算工具（吸收上游 TauricResearch v0.6.0 settlement 思想） | ./.venv/Scripts/python.exe scripts/_settlement.py |
 | `scripts/_verify_pack_tree.py` | 验证「交付树」与「审计包 _source.zip」**逐项内容一致**（通用版）。 | 任意标的 / 任意轮次 |
 | `wb_analysis/_audit_empty_sections.py` | 审计证据包的「**小节正文为空**」—— 抓「通道全绿但内容是空」这类静默失败。 | ./.venv/Scripts/python.exe wb_analysis/_audit_empty_sections.py <evidence.md> [--strict] |
-| `wb_analysis/_caliber_gate.py` | 口径闸门：统一处理「盘中采集 ⇒ 基准日回退」的公共模块。 | — |
+| `wb_analysis/_caliber_gate.py` | 口径闸门：统一处理「盘中采集 ⇒ 基准日回退」的公共模块。 | from wb_analysis import _caliber_gate |
 | `wb_analysis/_calibrate_options.py` | 期权延迟快照校准与口径说明生成器。 | ./.venv/Scripts/python.exe wb_analysis/_calibrate_options.py SOFI 2026-10-28 |
 | `wb_analysis/_channel.py` | 采集通道健康度判据的**唯一定义源**（Single source of truth for channel ok_of）。 | from wb_analysis._channel import ok_of   （库；被各采集器 import，不单独运行） |
 | `wb_analysis/_check_residuals.py` | 订正残留检查：防止「改了上游、忘了回头清下游」。 | ./.venv/Scripts/python.exe wb_analysis/_check_residuals.py <草稿目录> |
 | `wb_analysis/_check_role_files.py` | 角色文件体检：篇幅 / 裸五档英文词 / 越界 PROPOSAL / 合规声明 / 必需小节。 | ./.venv/Scripts/python.exe wb_analysis/_check_role_files.py |
-| `wb_analysis/_clock.py` | 唯一时间源（Single source of truth for time）。 | — |
+| `wb_analysis/_clock.py` | 唯一时间源（Single source of truth for time）。 | from wb_analysis import _clock |
 | `wb_analysis/_contract.py` | 12 角色输出契约的**唯一常量来源** —— 评级词、档位、白名单、正则全在这里定义一次。 | from wb_analysis._contract import ...   （库；被门禁们 import，不单独运行） |
 | `wb_analysis/_crosscheck_nasdaq.py` | 用 Nasdaq 官方公开 API 独立复核证据包 §1 的日线 OHLC（数据来源真实性核验）。 | ./.venv/Scripts/python.exe wb_analysis/_crosscheck_nasdaq.py <标的> [基准日]\n#   · 个股/ETF：官方接口直接逐条核对 OHLC\n#   · 指数（NDX/SPX）：官方接口不支持指数（rCode=400）⇒ 自动改用 QQQ/SPY 代理，只核对**日涨跌幅一致性** |
 | `wb_analysis/_derive_a_etf.py` | A股 ETF 派生指标计算器：从 A 股 ETF 证据包导出「需要算术推导」的二级指标。 | ./.venv/Scripts/python.exe wb_analysis/_derive_a_etf.py 515100 2026-10-13 |
@@ -49,15 +49,15 @@
 | `wb_analysis/_insider_agg.py` | 从证据包 §8 内部人交易 CSV 段落聚合买卖统计（回原始样本重数，不依赖任何摘要）。 | ./.venv/Scripts/python.exe wb_analysis/_insider_agg.py |
 | `wb_analysis/_integrity.py` | 证据包**只读性**校验：采集时落一份 sha256 清单，交付门禁时比对。 | from wb_analysis._integrity import write_manifest, verify   （库；不单独运行） |
 | `wb_analysis/_length.py` | 角色稿篇幅门禁的**唯一定义源**。 | from wb_analysis._length import MIN_CHARS_ANALYST, MIN_CHARS_DECISION, MAX_CHARS   （库；不单独运行） |
-| `wb_analysis/_log.py` | 流水线日志与"降级留痕"。 | — |
+| `wb_analysis/_log.py` | 流水线日志与"降级留痕"。 | from wb_analysis._log import get_logger, log_gap |
 | `wb_analysis/_nasdaq_official.py` | 拉 Nasdaq 官方 API 的日线并打印，用于人工对照 NDX 证据包 §1。 | ./.venv/Scripts/python.exe wb_analysis/_nasdaq_official.py |
-| `wb_analysis/_net.py` | 统一的网络重试。 | — |
+| `wb_analysis/_net.py` | 统一的网络重试。 | from wb_analysis._net import retry_call |
 | `wb_analysis/_option_source.py` | 期权链数据源适配器：把 **CBOE 官方延迟报价** 适配成 yfinance ``Ticker`` 的接口形状。 | from wb_analysis._option_source import fetch_chain; （库，被采集器 import） |
 | `wb_analysis/_paths.py` | `reports/` 布局与「草稿扫描跳过」的**唯一常量来源** —— 目录名 / 功能目录 / 顶层白名单 / 归档跳过表。 | from wb_analysis._paths import TREE_RE, FUNC_DIRS, ALLOWED_TOP, SKIP_ARCHIVE_DIRS, iter_report_trees |
 | `wb_analysis/_probe_brief_facts.py` | 把证据包里「写简报所需的全部事实」压成一份短摘要（避免整包 60KB 进上下文）。 | ./.venv/Scripts/python.exe wb_analysis/_probe_brief_facts.py <TICKER> <DATE> [小节...] |
 | `wb_analysis/_probe_option_dual_quote.py` | 判定期权链「有双边报价」与「新鲜成交」两个集合的交集（决定期权维度能否使用）。 | ./.venv/Scripts/python.exe wb_analysis/_probe_option_dual_quote.py |
 | `wb_analysis/_probe_option_freshness.py` | 独立复核 GOOG 期权链的「快照新鲜度」。 | ./.venv/Scripts/python.exe wb_analysis/_probe_option_freshness.py |
-| `wb_analysis/_report_html.py` | 单页自包含 HTML 报告渲染器（吸收上游 v0.6.0 设计） | — |
+| `wb_analysis/_report_html.py` | 单页自包含 HTML 报告渲染器（吸收上游 v0.6.0 设计） | from wb_analysis._report_html import render_html_report |
 | `wb_analysis/_role_prompt.py` | 生成单个角色的**完整提示词** —— 用于跨平台、跨会话的子智能体拆分。 | ./.venv/Scripts/python.exe wb_analysis/_role_prompt.py 0700.HK 2026-10-16 bull [--out prompt.md] |
 | `wb_analysis/_rv_and_adjust_probe.py` | GOOG 已实现波动率（RV）与「复权价 vs 未调整价」诊断。 | ./.venv/Scripts/python.exe wb_analysis/_rv_and_adjust_probe.py |
 | `wb_analysis/_screen_pool.py` | 任意股票池的四维量化筛选 + 「高成长 x 低估值」交叉筛选。 | ./.venv/Scripts/python.exe wb_analysis/_screen_pool.py |
@@ -84,24 +84,24 @@
 | `wb_analysis/collect_index.py` | 指数证据采集器（多指数，默认 NDX）—— 全程不调用任何 LLM。 | ./.venv/Scripts/python.exe wb_analysis/collect_index.py |
 | `wb_analysis/collect_treasury.py` | 采集**美债收益率曲线**（FRED）—— 项目首个宏观专题采集器（非 12 角色标的链路）。 | ./.venv/Scripts/python.exe wb_analysis/collect_treasury.py --date 2026-09-28 |
 | `wb_analysis/erp_context.py` | 股权风险溢价（ERP）的历史分位计算器 —— 解决「ERP 是偏低还是极端」缺少基准的问题。 | ./.venv/Scripts/python.exe wb_analysis/erp_context.py |
-| `wb_analysis/index_breadth.py` | 指数成分股市场宽度（Market Breadth）计算模块。 | — |
-| `wb_analysis/index_math.py` | Black-Scholes-Merton 金融工程纯数学计算模块。 | — |
-| `wb_analysis/index_options.py` | 指数与宽基 ETF 期权结构、波动率曲面与代理通道计算模块。 | — |
-| `wb_analysis/index_valuation.py` | 指数成分股估值、盈利质量与内部人交易聚合模块。 | — |
+| `wb_analysis/index_breadth.py` | 指数成分股市场宽度（Market Breadth）计算模块。 | from wb_analysis.index_breadth import compute_market_breadth |
+| `wb_analysis/index_math.py` | Black-Scholes-Merton 金融工程纯数学计算模块。 | from wb_analysis.index_math import _bs_price, _implied_vol |
+| `wb_analysis/index_options.py` | 指数与宽基 ETF 期权结构、波动率曲面与代理通道计算模块。 | from wb_analysis.index_options import fetch_option_structure |
+| `wb_analysis/index_valuation.py` | 指数成分股估值、盈利质量与内部人交易聚合模块。 | from wb_analysis.index_valuation import aggregate_valuation |
 
 ## maintenance —— 项目维护（门禁 / 清理 / 索引）
 
 | 文件 | 用途 | 用法 / 服务于 |
 |---|---|---|
-| `scripts/_diff_evidence_pack.py` | 证据包等价性比对——用于 collect_index.py 拆分子模块前后的行为回归。 | — |
+| `scripts/_diff_evidence_pack.py` | 证据包等价性比对——用于 collect_index.py 拆分子模块前后的行为回归。 | ./.venv/Scripts/python.exe scripts/_diff_evidence_pack.py <before> <after> |
 | `scripts/_health.py` | 项目健康检查：**一条命令看整个项目状态**（把散落的各处门禁汇总成一个入口）。 | ./.venv/Scripts/python.exe scripts/_health.py [--quiet] [--ci] |
 | `scripts/_memory_index.py` | 为本地运行痕迹目录（`.workbuddy-ai/memory/`）生成**主题索引**（`_INDEX.md`）。 | ./.venv/Scripts/python.exe scripts/_memory_index.py [--check] |
-| `scripts/_normalize_eol.py` | 把工作区里被误写成 CRLF 的**文本文件**恢复为 LF（.bat/.ps1 例外，规范要求 crlf）。 | python scripts/_oneoff/_normalize_eol.py   （把误写成 CRLF 的文本文件恢复为 LF） |
-| `scripts/_probe_baseline.py` | （无文档字符串） | — |
+| `scripts/_normalize_eol.py` | 把工作区里被误写成 CRLF 的**文本文件**恢复为 LF（.bat/.ps1 例外，规范要求 crlf）。 | ./.venv/Scripts/python.exe scripts/_normalize_eol.py |
+| `scripts/_probe_baseline.py` | 确认任意标的当前美东时间与最近若干根日线，决定本轮分析基线（最新已收盘 bar）。 | ./.venv/Scripts/python.exe scripts/_probe_baseline.py [TICKER] |
 | `scripts/_prune_backup.py` | 清理本地回滚包目录（`.workbuddy-ai/backup/`）：**按前缀各留最新 N 个**。 | ./.venv/Scripts/python.exe scripts/_prune_backup.py [--apply] |
 | `scripts/_scan_project.py` | 只读扫描整个项目的「产物堆积」情况（不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_scan_project.py |
 | `scripts/_scan_reports.py` | 只读扫描 `reports/` 与 `wb_analysis/` 的产物堆积情况，输出分类清单（不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_scan_reports.py |
-| `scripts/_verify_all.py` | 治理落地验收（只读，不修改任何文件）。 | — |
+| `scripts/_verify_all.py` | 治理落地验收（只读，不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_verify_all.py [--quick] |
 | `scripts/smoke_structured_output.py` | End-to-end smoke for structured-output agents against a real LLM pro | ./.venv/Scripts/python.exe scripts/smoke_structured_output.py |
 | `wb_analysis/_audit_gaps.py` | 数据缺口审计：把证据包的每个通道逐条分类为「真实缺失 / 阈值误伤 / 采集器 bug」。 | ./.venv/Scripts/python.exe wb_analysis/_audit_gaps.py |
 | `wb_analysis/_audit_values.py` | 简报/草稿「口径一致性」审计器 —— 把已作废的旧值当成黑名单扫全文。 | ./.venv/Scripts/python.exe wb_analysis/_audit_values.py |

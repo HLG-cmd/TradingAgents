@@ -285,7 +285,7 @@ def main() -> int:
     if rc != 0:
         return rc
     if a.out:
-        Path(a.out).write_text(text, encoding="utf-8")
+        Path(a.out).write_text(text, encoding="utf-8", newline="\n")
         print(f"✓ 已写入 {a.out}（{len(text)} 字符）")
     else:
         print(text)

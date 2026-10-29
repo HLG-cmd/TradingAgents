@@ -113,6 +113,15 @@ def main(argv: list[str]) -> int:
         if len(drafts) < len(MAP):
             print(f"  ✗ 草稿少于 12 角色（{len(drafts)} < {len(MAP)}）")
             bad.append("drafts-count")
+        if seal.get("n_entries") != len(names):
+            print(f"  ✗ SEAL.json n_entries ({seal.get('n_entries')}) ≠ 包内总条目 ({len(names)})")
+            bad.append("seal-n_entries")
+        manifest_path = tree / "SOURCE_MANIFEST.json"
+        if manifest_path.exists():
+            mf = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if mf.get("n_entries") != len(names):
+                print(f"  ✗ SOURCE_MANIFEST.json n_entries ({mf.get('n_entries')}) ≠ 包内总条目 ({len(names)})")
+                bad.append("manifest-n_entries")
 
     print("\n" + "=" * 70)
     if bad:

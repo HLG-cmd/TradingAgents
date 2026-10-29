@@ -38,7 +38,6 @@ if str(ROOT) not in sys.path:
 from wb_analysis import _caliber_gate  # noqa: E402
 from wb_analysis._precheck import intraday_caliber_check  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # 构造最小证据包
 # ---------------------------------------------------------------------------

@@ -36,6 +36,11 @@ import sys
 import zipfile
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parents[1]
 
 if str(ROOT) not in sys.path:
@@ -83,26 +88,33 @@ def _load_existing_csv(csv_path: Path) -> dict[str, dict[str, str]]:
 
 
 def read_zip_texts(zp: Path) -> tuple[str, dict]:
-    """返回 (审计包内全部 md/json 合并文本, 关键文件字典)。"""
+    """返回 (审计包内证据文本, 关键文件字典)。仅解压 evidence/*、*.gaps.json 与 0_brief，跳过 12 份角色长文。"""
     if not zp.exists():
         return "", {}
     blob, key = [], {}
     try:
         with zipfile.ZipFile(zp) as z:
             for n in z.namelist():
-                if n.endswith((".md", ".txt", ".json")):
-                    try:
-                        t = z.read(n).decode("utf-8", errors="replace")
-                    except Exception:  # noqa: BLE001
-                        continue
+                if not n.endswith((".md", ".txt", ".json")):
+                    continue
+                is_ev = n.startswith("evidence/") and n.endswith((".md", ".txt"))
+                is_gaps = n.endswith(".gaps.json") or ("gaps" in n and n.endswith(".json"))
+                is_brief = "0_brief" in n
+                if not (is_ev or is_gaps or is_brief):
+                    continue
+                try:
+                    t = z.read(n).decode("utf-8", errors="replace")
+                except Exception:  # noqa: BLE001
+                    continue
+                if is_ev:
                     blob.append(t)
-                    if n.endswith(".gaps.json") or "gaps" in n:
-                        try:
-                            key["gaps"] = json.loads(t)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    if "0_brief" in n:
-                        key["brief"] = t
+                if is_gaps:
+                    try:
+                        key["gaps"] = json.loads(t)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if is_brief:
+                    key["brief"] = t
     except Exception:  # noqa: BLE001
         return "", {}
     return "\n".join(blob), key

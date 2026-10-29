@@ -1446,7 +1446,7 @@ def collect_one(
     EV_DIR.mkdir(parents=True, exist_ok=True)
     md_path = EV_DIR / f"{ticker}_{as_of}.md"
     json_path = EV_DIR / f"{ticker}_{as_of}.json"
-    md_path.write_text(md, encoding="utf-8")
+    md_path.write_text(md, encoding="utf-8", newline="\n")
     write_manifest(md_path)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
     json_path.write_text(
         json.dumps(
@@ -1463,6 +1463,7 @@ def collect_one(
             indent=2,
         ),
         encoding="utf-8",
+        newline="\n",
     )
 
     stub = _emit_stub(ticker, as_of, md_path, health)

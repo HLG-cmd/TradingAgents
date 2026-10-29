@@ -35,7 +35,10 @@ if hasattr(sys.stderr, "reconfigure"):
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
-SKIP = {".venv", ".git", "__pycache__", ".pytest_cache", ".cache", "node_modules"}
+SKIP = {
+    ".venv", ".git", "__pycache__", ".pytest_cache", ".cache", ".ruff_cache",
+    "node_modules", ".box-agent", ".box-agent-scratch", ".workbuddy-ai", "reports",
+}
 
 # ★ 2026-10-10：非 12 角色专用通道的豁免表与 `_reports_index.py` / `_seal_run.py` **同源**
 #   （唯一定义源＝`wb_analysis/_contract.py`）。此前本检查只数文件数、不认豁免，
@@ -405,17 +408,22 @@ def _pyc_mb() -> float:
     ⚠️ 判据沿自 2026-09-23 修过的 bug：不能写 `any(s in d.parts for s in SKIP)`——
     `rglob` 迭代出的目录本身就叫 `__pycache__` 而 `SKIP` 里也含它，条件恒真、检测器恒 PASS
     （实测漏掉 82 个 .pyc 却报"无残留"）。必须只看 `__pycache__` **之上**的目录。
+    ★ 2026-10-30 优化：顶层先过滤 `excluded`，避免 `ROOT.rglob` 递归遍历 `.venv` 下上万个文件。
     """
     excluded = SKIP - {"__pycache__"}
     t = 0
-    for d in ROOT.rglob("__pycache__"):
-        if any(s in d.relative_to(ROOT).parts[:-1] for s in excluded):
+    for top in ROOT.iterdir():
+        if top.name in excluded or not top.is_dir():
             continue
-        for f in d.glob("*.pyc"):
-            try:
-                t += f.stat().st_size
-            except OSError:
-                pass
+        dirs = [top] if top.name == "__pycache__" else list(top.rglob("__pycache__"))
+        for d in dirs:
+            if any(s in d.relative_to(ROOT).parts[:-1] for s in excluded):
+                continue
+            for f in d.glob("*.pyc"):
+                try:
+                    t += f.stat().st_size
+                except OSError:
+                    pass
     return t / 1024 / 1024
 
 
@@ -551,7 +559,11 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1303
+BASELINE_PASSED = 1312
+# ★ 2026-10-30 上调：1303 → 1312。依据＝实测「1312 passed」。
+#   增量 9 项：`test_gate_false_green.py::TestVerificationSidecarDiscriminative`（8 项，
+#   锁定 `_gap_ledger` 补救文件状态校验及 `_verify_ttm`/`_verify_currency`/`_verify_insider`/`_calibrate_options` 判别力）
+#   + `test_seal_run_safety.py::TestSealRebuildEntryCountConsistency`（1 项，锁定 `--rebuild` carried 条目计数一致）。
 # ★ 2026-10-27 五次上调：1289 → 1303。依据＝实测「1303 passed」。
 #   增量 14 项：`test_settled_close.py`（9 项，边界日收盘补齐与 meta 闸门）
 #   + `test_decision_card.py`（5 项，赔率口径同源/混用/空头/缺字段）。
@@ -838,13 +850,24 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 37  # 2026-10-26 实测：stockstats_utils.load_ohlcv(125) 纳入 Yahoo 直连备选以防网络超时
+LONG_FUNC_BUDGET = 36  # 2026-10-30：_reports_index.scan 提炼 _sealed_with 后降至 <120 行，预算 37 -> 36
+
+
+def _iter_repo_py():
+    """遍历仓库内活跃 Python 源码文件（顶层直接跳过 SKIP，避免递归进 .venv 的上万个包文件）。"""
+    for top in ROOT.iterdir():
+        if top.name in SKIP:
+            continue
+        if top.is_file() and top.suffix == ".py":
+            yield top
+        elif top.is_dir():
+            yield from top.rglob("*.py")
 
 
 def _long_funcs() -> list[tuple[int, str, str]]:
     """全仓 ≥LONG_FUNC_LINES 行的函数，按行数降序。"""
     rows: list[tuple[int, str, str]] = []
-    for p in ROOT.rglob("*.py"):
+    for p in _iter_repo_py():
         rel = p.relative_to(ROOT).as_posix()
         parts = rel.split("/")
         if parts[0] in SKIP or "_oneoff" in parts:
@@ -924,8 +947,22 @@ def chk_long_functions() -> tuple[str, str]:
     return "PASS", detail
 
 
+def chk_ruff() -> tuple[str, str]:
+    """代码规范（ruff check .）：与 GitHub Actions CI 的 lint 作业同口径，防本地绿 / CI 红分叉。"""
+    rc, out = run([PY, "-m", "ruff", "check", "."])
+    if rc == 0:
+        return "PASS", "ruff check . 零违规（与 CI lint 同口径）"
+    if "No module named ruff" in out:
+        return "WARN", "当前解释器未装 ruff ⇒ 请在 .venv 下运行"
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    summary = lines[-1] if lines else f"rc={rc}"
+    head = "；".join(lines[:2])
+    return "FAIL", f"ruff 检出违规（{summary}）：{head}"
+
+
 CHECKS = [
     ("门禁自检", chk_selftest),
+    ("代码规范", chk_ruff),
     ("脚本生命周期", chk_lifecycle),
     ("报告卫生", chk_reports),
     ("待封存产物", chk_seal),
@@ -949,6 +986,7 @@ CHECKS = [
 #:   而它们恰好是「长期不跑偏」唯一不依赖人记性的那一层。
 CI_CHECKS = {
     "门禁自检",        # _selftest 的 41 项判据
+    "代码规范",        # ruff check . 与 CI lint 同口径
     "脚本生命周期",     # 每个脚本必须有 lifecycle 头 + 索引覆盖
     "版本库忽略",       # 4 个瞬态目录确实被 git 忽略
     "根目录整洁",       # 仓库根只允许白名单文件

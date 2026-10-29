@@ -246,3 +246,42 @@ class TestQuietCheckSemantics:
         # new_f 保持当前时间
         q = sr._quiet_check(tmp_path)
         assert q < 60, f"未取最新 mtime：q={q:.0f}s（应约 0）"
+
+
+@pytest.mark.unit
+class TestSealRebuildEntryCountConsistency:
+    """回归锁：`--rebuild` 继承旧包条目（carried）时，SEAL.json 与 SOURCE_MANIFEST.json 的 n_entries 必须一致且等于包内实际条目数。"""
+
+    def test_rebuild_with_carried_entries_matches_manifest_and_seal_json(self, iso, monkeypatch):
+        import json
+        import zipfile
+
+        monkeypatch.setattr(sr, "BACKUP_DIR", iso / ".workbuddy-ai" / "backup")
+        tree = iso / "reports" / "ZZZ" / "ZZZ_20260101_000000"
+        tree.mkdir(parents=True)
+
+        # 1) 预置一个旧 _source.zip，内含已在盘上消失但需 carried 保留的 evidence 条目
+        zp = tree / "_source.zip"
+        with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("evidence/ZZZ_2026-01-01.md", "# old evidence\n")
+            z.writestr("SEAL.json", '{"n_entries": 2}\n')
+
+        # 2) 新增一份散落草稿并触发 --rebuild
+        d = iso / "wb_analysis" / "drafts" / "ZZZ_2026-01-01"
+        d.mkdir(parents=True)
+        (d / "0_brief.md").write_text("# new brief\n", encoding="utf-8", newline="\n")
+
+        rc = sr.seal("ZZZ", "2026-01-01", tree, apply=True, force=True, rebuild=True)
+        assert rc == 0
+
+        with zipfile.ZipFile(zp) as z:
+            names = set(z.namelist())
+            seal_meta = json.loads(z.read("SEAL.json").decode("utf-8"))
+        manifest_meta = json.loads((tree / "SOURCE_MANIFEST.json").read_text(encoding="utf-8"))
+
+        assert "evidence/ZZZ_2026-01-01.md" in names
+        assert "drafts/ZZZ_2026-01-01/0_brief.md" in names
+        assert seal_meta["n_entries"] == len(names), (
+            f"SEAL.json n_entries ({seal_meta['n_entries']}) != 实际条目数 ({len(names)})"
+        )
+        assert manifest_meta["n_entries"] == len(names)

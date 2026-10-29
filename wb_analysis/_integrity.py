@@ -50,7 +50,7 @@ def write_manifest(md: Path) -> Path:
         "bytes": md.stat().st_size,
     }
     mp = manifest_path(md)
-    mp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    mp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     return mp
 
 

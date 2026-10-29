@@ -261,8 +261,7 @@ def main() -> int:
 
     out = PROJECT_ROOT / "wb_analysis" / "_cache" / "erp_history_sp500.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     print()
     print(f"序列已保存: {out}")
 

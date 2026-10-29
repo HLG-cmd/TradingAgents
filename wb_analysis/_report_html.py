@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-10
+# usage: from wb_analysis._report_html import render_html_report
 """单页自包含 HTML 报告渲染器（吸收上游 v0.6.0 设计）
 
 特点：

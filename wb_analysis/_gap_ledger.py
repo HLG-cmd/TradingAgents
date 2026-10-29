@@ -362,6 +362,28 @@ BODY_NOTE = {"stale": "报价陈旧（超过新鲜度闸门）", "unavailable": 
              "empty": "返回为空", "N/A": "上游未提供"}
 
 
+_VALID_REMEDY_STATUS = {"verified", "calibrated", "verified_exempt", "resolved"}
+
+
+def _is_remedy_valid(remedy_path: Path | None) -> bool:
+    """校验补救副档是否真实有效（防止未校准/核验失败的 JSON 副档将决定性缺口假绿降级）。"""
+    if remedy_path is None or not remedy_path.exists():
+        return False
+    if remedy_path.suffix.lower() != ".json":
+        try:
+            return bool(remedy_path.read_text(encoding="utf-8", errors="replace").strip())
+        except OSError:
+            return False
+    try:
+        data = json.loads(remedy_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(data, dict) or "error" in data:
+        return False
+    st = data.get("status")
+    return True if st is None else (st in _VALID_REMEDY_STATUS)
+
+
 def detect_structure_gaps(text: str, ticker: str = "", date: str = "") -> list[dict]:
     """检测证据包内部的**结构异常**——「通道报 ok 但内容结构变了」。
 
@@ -401,7 +423,7 @@ def detect_structure_gaps(text: str, ticker: str = "", date: str = "") -> list[d
                 "kw": ["内部人", "insider", "该项数据缺失", "无内部人交易"],
             }
             rf = EVID / f"{ticker}_{date}.insider.json"
-            if rf.exists():
+            if _is_remedy_valid(rf):
                 g.update({
                     "status": "resolved",
                     "decisive": False,
@@ -437,7 +459,8 @@ def detect_structure_gaps(text: str, ticker: str = "", date: str = "") -> list[d
                 _ix = {k: i for i, k in enumerate(_hdr)}
                 _caps, _revs = [], []
                 for _r in _rows:
-                    _pe = float(_r[_ix["pe"]]); _np = float(_r[_ix["netProfit"]])
+                    _pe = float(_r[_ix["pe"]])
+                    _np = float(_r[_ix["netProfit"]])
                     _caps.append(_pe * _np)
                     _revs.append(float(_r[_ix["revenue"]]))
                 if min(_caps) > 0 and min(_revs) > 0:
@@ -595,7 +618,7 @@ def detect_extended_hours_gap(text: str, ticker: str = "", date: str = "") -> li
         return float(x.replace(",", ""))
 
     # 只看「与日线末根同一交易日」的扩展时段读数：更早的盘后已被次日的日线吸收
-    for d, sess, o, h, l, lastp in rows:
+    for d, sess, _o, _h, lo_s, lastp in rows:
         if last_bar and d != last_bar:
             continue
         if close is None or close <= 0:
@@ -604,7 +627,7 @@ def detect_extended_hours_gap(text: str, ticker: str = "", date: str = "") -> li
         mv = (p / close - 1.0) * 100.0
         if abs(mv) < 5.0:
             continue
-        lo = _f(l)
+        lo = _f(lo_s)
         out.append({
             "channel": f"extended_hours_gap:{d}",
             "status": "used",
@@ -691,7 +714,7 @@ def build(ticker: str, date: str) -> dict:
         rf = (rule or {}).get("remedy_file")
         if rf:
             remedy_path = EVID / f"{ticker}_{date}.{rf}"
-            if remedy_path.exists():
+            if _is_remedy_valid(remedy_path):
                 g.update({"status": "resolved", "decisive": False,
                           "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
                           "note": "采集时确缺该通道，但补救产物已落地 ⇒ 降级为「口径说明」，引用时标明口径即可"})
@@ -701,7 +724,7 @@ def build(ticker: str, date: str) -> dict:
         # remedy_file：若补救产物已落地，则不再是「缺口」，降级为「口径说明」
         rf = rule.get("remedy_file")
         remedy_path = EVID / f"{ticker}_{date}.{rf}" if rf else None
-        if remedy_path and remedy_path.exists():
+        if _is_remedy_valid(remedy_path):
             gaps.append({"channel": "profile (§3 快照)", "status": "resolved", "cls": rule["cls"],
                          "decisive": False, "blocks": rule["blocks"], "remedy": rule["remedy"],
                          "fallback": rule["fallback"], "label": "profile", "kw": rule["kw"],
@@ -738,7 +761,7 @@ def build(ticker: str, date: str) -> dict:
         rf = rule.get("remedy_file")
         if rf:
             remedy_path = EVID / f"{ticker}_{date}.{rf}"
-            if remedy_path.exists():
+            if _is_remedy_valid(remedy_path):
                 g.update({
                     "status": "resolved",
                     "decisive": False,
@@ -827,7 +850,7 @@ def build(ticker: str, date: str) -> dict:
         rf = _rule.get("remedy_file")
         if rf:
             remedy_path = EVID / f"{ticker}_{date}.{rf}"
-            if remedy_path.exists():
+            if _is_remedy_valid(remedy_path):
                 g.update({
                     "status": "resolved",
                     "decisive": False,

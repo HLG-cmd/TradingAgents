@@ -41,7 +41,6 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-import datetime as dt
 import hashlib
 import json
 import os
@@ -54,6 +53,7 @@ import yfinance as yf
 
 from tradingagents.dataflows.stockstats_utils import load_ohlcv
 from tradingagents.dataflows.symbol_utils import NoMarketDataError
+from wb_analysis import _clock
 
 CACHE_DIR = Path(os.path.expanduser("~")) / ".tradingagents" / "cache"
 
@@ -504,7 +504,7 @@ def run_quant_screening(
         empty.attrs["metadata"] = {"scanned": 0, "valid": 0, "failed": 0}
         return empty
 
-    today = dt.date.today().isoformat()
+    today = _clock.iso_today()
     cache_file = _maybe_cache_path(pool_name, today, tickers)
     # 写入前清掉同池的旧日期缓存：它们永远不会再被命中（见函数文档）。
     _purge_stale_screener_caches(cache_file)

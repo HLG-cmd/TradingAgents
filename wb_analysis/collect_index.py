@@ -799,6 +799,7 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
             default=str,
         ),
         encoding="utf-8",
+        newline="\n",
     )
 
     return {

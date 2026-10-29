@@ -1,5 +1,6 @@
 # lifecycle: reusable
 # created: 2026-10-21
+# usage: from wb_analysis.index_options import fetch_option_structure
 """指数与宽基 ETF 期权结构、波动率曲面与代理通道计算模块。
 
 覆盖：

@@ -104,7 +104,9 @@ CIK_TTL_DAYS = 30          # CIK 映射表很小（约 800 KB），按月刷新�
 
 
 def _quarter_key(d: dt.date | None = None) -> str:
-    d = d or dt.date.today()
+    if d is None:
+        from wb_analysis import _clock
+        d = _clock.market_date()
     return f"{d.year}Q{(d.month - 1) // 3 + 1}"
 
 
