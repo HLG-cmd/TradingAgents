@@ -433,6 +433,174 @@ def detect_structure_gaps(text: str, ticker: str = "", date: str = "") -> list[d
     return out
 
 
+def detect_ttm_vendor_gap(text: str, ticker: str = "", date: str = "") -> list[dict]:
+    """快照 TTM 每股收益 / 营收 相对年度报表的比值背离过大 ⇒ 倍数不可引用。
+
+    判据：`EPS(TTM) ÷ EPS(FY)` 显著高于 `Revenue(TTM) ÷ Revenue(FY)`。
+    成熟公司的净利增速不可能长期比营收高几十个百分点；一旦出现，
+    要么有巨额一过性损益（需剔除），要么 TTM 字段错配（需弃用）。
+    两种情况都意味着 **PE(TTM) 不能直接引用**。
+
+    实测 GOOG：1.84 ÷ 1.107 = 1.66 倍背离，EPS 增速比营收高 73pp。
+    """
+    import re as _re
+    out: list[dict] = []
+
+    def _grab(pat: str, src: str) -> float | None:
+        m = _re.search(pat, src)
+        if not m:
+            return None
+        try:
+            return float(m.group(1).replace(",", ""))
+        except ValueError:
+            return None
+
+    sec3 = text[text.find("## 3."):text.find("## 4.1")]
+    if not sec3:
+        return out
+    eps_ttm = _grab(r"EPS \(TTM\):\s*([\d.,]+)", sec3)
+    rev_ttm = _grab(r"Revenue \(TTM\):\s*([\d.,]+)", sec3)
+    pe_ttm = _grab(r"PE Ratio \(TTM\):\s*([\d.,]+)", sec3)
+
+    sec41 = text[text.find("## 4.1"):text.find("## 4.2")]
+    if not sec41:
+        return out
+    # §4.1 是 CSV：表头年份在前，取**最新一列**（第二列，第一列是行名）
+    rev_fy = _grab(r"^Total Revenue,([\d.]+),", sec41)
+    eps_fy = _grab(r"^Diluted EPS,([\d.]+),", sec41)
+    if not rev_fy:
+        m = _re.search(r"^Total Revenue,([\d.]+)", sec41, _re.M)
+        rev_fy = float(m.group(1)) if m else None
+    if not eps_fy:
+        m = _re.search(r"^Diluted EPS,([\d.]+)", sec41, _re.M)
+        eps_fy = float(m.group(1)) if m else None
+
+    if not (eps_ttm and rev_ttm and eps_fy and rev_fy) or eps_fy <= 0 or rev_fy <= 0:
+        return out
+
+    eps_r = eps_ttm / eps_fy
+    rev_r = rev_ttm / rev_fy
+    if rev_r <= 0:
+        return out
+    divergence = eps_r / rev_r
+    growth_gap_pp = (eps_r - rev_r) * 100.0
+    if divergence < 1.35 or growth_gap_pp < 25.0:
+        return out
+
+    out.append({
+        "channel": "snapshot:TTM_vs_FY",
+        "status": "used",
+        "cls": "C",
+        "decisive": True,
+        "blocks": (
+            f"快照 EPS(TTM) **{eps_ttm}** ÷ 年报稀释 EPS **{eps_fy}** = **{eps_r:.2f} 倍**，"
+            f"而营收 TTM/FY 仅 **{rev_r:.3f} 倍**（背离 {divergence:.2f} 倍，"
+            f"净利增速比营收高 **{growth_gap_pp:.0f}pp**）⇒ 净利增长无法由经营解释"
+            f"（巨额一过性损益，或 TTM 字段错配）⇒ **PE(TTM) {pe_ttm} 不得作为估值锚**"
+        ),
+        "remedy": (
+            "用 §4.1 年报稀释 EPS 与最新季度实际 EPS 重算倍数；"
+            "若年报含 `Total Unusual Items`，先按 `净利 − 非经常项×(1−税率)` 剔干净再算"
+        ),
+        "fallback": (
+            f"按年报 EPS {eps_fy} 计算：收盘价 ÷ {eps_fy} = 见派生层；"
+            "**引用任何倍数必须写明用的是年报 EPS、季度年化 EPS 还是快照 TTM**"
+        ),
+        "label": "TTM_vs_FY",
+        "kw": ["TTM", "非经常", f"{eps_ttm}", f"{eps_fy}"],
+        "note": f"EPS(TTM)/EPS(FY)={eps_r:.2f} vs 营收比={rev_r:.3f}",
+    })
+    return out
+
+
+def detect_extended_hours_gap(text: str, ticker: str = "", date: str = "") -> list[dict]:
+    """盘后/盘前相对常规收盘的跳空 ≥5% ⇒ 登记为决定性缺口。
+
+    为什么必须独立检测：§14 扩展时段是**采集成功**的通道，通道健康度全绿；
+    数值也不矛盾（盘后价就是真实的盘后成交）。既有检测器一律看不见它。
+    但它在语义上是决定性的：常规收盘价已不再代表可成交价位，
+    而全部技术指标都锚在那个收盘价上。
+
+    实测（2026-10-28 GOOG）：收盘 321.89 → 盘后 290.52（-9.74%，最低 285.05），
+    台账当时只有 CBOE 一条，报告若照 321.89 给触发价即为不可执行。
+    """
+    out: list[dict] = []
+    i = text.find("## 14.")
+    if i < 0:
+        return out
+    seg = text[i:text.find("\n---", i) if text.find("\n---", i) > 0 else len(text)]
+
+    # 常规收盘：优先取 §1 关键统计的 latest_close
+    close = None
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s.startswith("- latest_close:"):
+            try:
+                close = float(s.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+            break
+
+    last_bar = ""
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s.startswith("- last_bar_date:"):
+            last_bar = s.split(":", 1)[1].strip()
+            break
+
+    import re as _re
+    # | 交易日 | 时段 | 开 | 高 | 低 | 末 | 分钟数 | 成交量 | 参照收盘 | 相对变动 |
+    row_re = _re.compile(
+        r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(盘前|盘后)\s*\|\s*([\d.,]+)\s*\|\s*([\d.,]+)\s*\|"
+        r"\s*([\d.,]+)\s*\|\s*\**([\d.,]+)\**\s*\|",
+        _re.M,
+    )
+    rows = row_re.findall(seg)
+    if not rows:
+        return out
+
+    def _f(x: str) -> float:
+        return float(x.replace(",", ""))
+
+    # 只看「与日线末根同一交易日」的扩展时段读数：更早的盘后已被次日的日线吸收
+    for d, sess, o, h, l, lastp in rows:
+        if last_bar and d != last_bar:
+            continue
+        if close is None or close <= 0:
+            continue
+        p = _f(lastp)
+        mv = (p / close - 1.0) * 100.0
+        if abs(mv) < 5.0:
+            continue
+        lo = _f(l)
+        out.append({
+            "channel": f"extended_hours_gap:{d}",
+            "status": "used",
+            "cls": "S",  # 时点不对：常规时段已收盘，价格发生在扩展时段
+            "decisive": True,
+            "blocks": (
+                f"{d} 常规收盘 **{close:.2f}** 之后，{sess}价格已到 **{p:.2f}**"
+                f"（{mv:+.2f}%，{sess}最低 {lo:.2f}）⇒ **常规收盘价与全部技术指标"
+                f"（MA / MACD / RSI / BOLL / ATR 均以 {close:.2f} 计算）已不代表可成交价位**；"
+                f"任何以该收盘价推导的触发价 / 止损 / 目标都不再可执行"
+            ),
+            "remedy": (
+                "① 若已知是财报/事件驱动，把事件反应价当作「跳空后参考价」显式写进简报，"
+                "交易方案一律以跳空后价格带表达并标注不可成交区间；"
+                "② 需要以真实收盘价作锚，则等下一交易日 09:30-16:00 常规时段收盘后重采"
+            ),
+            "fallback": (
+                f"扩展时段末价 {p:.2f} / 扩展时段最低 {lo:.2f}（**流动性低、点差宽，"
+                "只作事件反应证据，不得用于止损 / 目标 / 估值锚定**）；"
+                "技术指标仍用常规收盘口径并声明已滞后一个跳空"
+            ),
+            "label": "extended_hours_gap",
+            "kw": ["盘后", "盘前", "跳空", "扩展时段", f"{p:.2f}"],
+            "note": f"{sess} {p:.2f} vs 常规收盘 {close:.2f} = {mv:+.2f}%",
+        })
+    return out
+
+
 def parse_evidence(ticker: str, date: str) -> dict:
     p = EVID / f"{ticker}_{date}.md"
     if not p.exists():
@@ -467,7 +635,13 @@ def build(ticker: str, date: str) -> dict:
     _ev = EVID / f"{ticker}_{date}.md"
     if _ev.exists():
         try:
-            gaps.extend(detect_structure_gaps(_ev.read_text(encoding="utf-8", errors="replace"), ticker=ticker, date=date))
+            _txt = _ev.read_text(encoding="utf-8", errors="replace")
+            gaps.extend(detect_structure_gaps(_txt, ticker=ticker, date=date))
+            # ★ 2026-10-29：盘后/盘前跳空 ≥5% 也是决定性缺口。§14 通道是「成功」的，
+            #   既有两个循环只查失败与数值矛盾，看不见「价格已经跳离常规收盘」。
+            gaps.extend(detect_extended_hours_gap(_txt, ticker=ticker, date=date))
+            # ★ 2026-10-29：快照 TTM 与年度报表的比值背离（PE 会被算小一个量级）。
+            gaps.extend(detect_ttm_vendor_gap(_txt, ticker=ticker, date=date))
         except OSError:
             pass
     for name, status in info["channels"]:
