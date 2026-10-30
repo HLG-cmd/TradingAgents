@@ -563,10 +563,23 @@ def code_revision() -> dict:
     commit = _git("rev-parse", "--short", "HEAD")
     if not commit:
         return {"commit": None, "dirty": None, "branch": None}
+    # ★ 2026-10-30：**把「已跟踪文件被改动」与「存在未跟踪文件」分开**。
+    #   原实现用 `git status --porcelain` 的**非空**判定 dirty，而未跟踪文件也计入
+    #   该输出 ⇒ 根目录放一个与本流水线无关的脚本（实测 `deploy_cloud.sh`），
+    #   就让每份报告都标成 `dirty=True`，而 dirty 的本意是
+    #   「报告可能来自**改了一半的代码**」—— 一个从未被 import 的新文件不是这个意思。
+    #   现在：`dirty` = 已跟踪文件有改动（真正的代码漂移信号）；
+    #        `dirty_untracked` = 未跟踪文件数（信息性，不单独触发 dirty）。
     status = _git("status", "--porcelain")
+    _tracked_dirty, _untracked = None, None
+    if status is not None:
+        _lines = [ln for ln in status.splitlines() if ln.strip()]
+        _untracked = sum(1 for ln in _lines if ln.startswith("??"))
+        _tracked_dirty = any(not ln.startswith("??") for ln in _lines)
     return {
         "commit": commit,
-        "dirty": bool(status) if status is not None else None,
+        "dirty": _tracked_dirty,
+        "dirty_untracked": _untracked,
         "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
     }
 
@@ -681,6 +694,28 @@ def main() -> int:
             if p.is_file() and p.stat().st_mtime <= save_path.stat().st_mtime + 1
         )
         role_n = len([p for p in save_path.rglob("*.md") if p.is_file()])
+
+        # ★ 2026-10-30：**指标基准日要能从证据包兜底读出来**。
+        #   美股盘中采集会剔除未收盘 bar（`unclosed_bar_dropped: True`），此时
+        #   `last_bar_date` 是 10-29 而请求日是 10-30 —— 但 `collect.py` 的骨架
+        #   JSON 不写 `indicator_as_of`，于是 `indicator_date` 回退成 as_of，
+        #   RUN.json 就记成「指标止于 10-30」，而那天**根本没有已收盘的 bar**。
+        #   实测 NVDA 2026-10-30：RUN.json 写 indicator_date=2026-10-30、caliber=close，
+        #   与 precheck 读出的「指标止于 2026-10-29」自相矛盾。
+        #   修法：缺字段时直接解析证据包「关键统计」里的 `last_bar_date`。
+        if not data.get("indicator_as_of"):
+            _ev = PROJECT_ROOT / "wb_analysis" / "evidence" / f"{ticker}_{data.get('as_of', '')}.md"
+            try:
+                if _ev.is_file():
+                    _m = re.search(r"^-\s*last_bar_date://s*(//d{4}-//d{2}-//d{2})//s*$",
+                                   _ev.read_text(encoding="utf-8"), re.M)
+                    if _m and _m.group(1) != data.get("as_of"):
+                        data["indicator_as_of"] = _m.group(1)
+                        print(f"  [清单] 指标基准日由证据包兜底：last_bar_date = {_m.group(1)}"
+                              f"（请求日 {data.get('as_of')}）")
+            except OSError:
+                pass
+
         run = {
             "ticker": ticker,
             "stamp": stamp,
@@ -706,6 +741,8 @@ def main() -> int:
         _tag = ""
         if _code.get("commit"):
             _tag = f"，代码 {_code['commit']}" + ("（**dirty**：有未提交改动）" if _code.get("dirty") else "")
+            if not _code.get("dirty") and _code.get("dirty_untracked"):
+                _tag += f"（另有 {_code['dirty_untracked']} 个未跟踪文件，不影响已跟踪代码）"
         if run["caliber"] != "close":
             print(f"  [清单] ⚠ 口径：请求日 {run['data_date']}，"
                   f"指标基准日 {run['indicator_date']}（盘中采集回退）")

@@ -199,10 +199,15 @@ class TestCodeRevision:
         from wb_analysis.assemble import code_revision
 
         rev = code_revision()
-        assert set(rev) == {"commit", "dirty", "branch"}
+        # ★ 2026-10-30：新增 `dirty_untracked`。原实现把未跟踪文件也算进 dirty，
+        #   于是根目录一个与本流水线无关的脚本（实测 deploy_cloud.sh）就让每份报告
+        #   标成 dirty=True，而 dirty 的本意是「代码改了一半」。现在两者分开：
+        #   `dirty` 只反映**已跟踪文件**的改动，`dirty_untracked` 是未跟踪文件计数。
+        assert set(rev) == {"commit", "dirty", "branch", "dirty_untracked"}
         if rev["commit"] is not None:          # 非 git 环境（如源码包）允许全 None
             assert 7 <= len(rev["commit"]) <= 40
             assert isinstance(rev["dirty"], bool)
+            assert isinstance(rev["dirty_untracked"], int)
 
     def test_non_git_dir_returns_none_not_raise(self, tmp_path, monkeypatch):
         from wb_analysis import assemble
