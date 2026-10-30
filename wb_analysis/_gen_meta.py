@@ -116,10 +116,25 @@ def _caliber_from_evidence(ticker: str, as_of: str) -> dict:
     if not ev.exists():
         return {"indicator_as_of": as_of, "intraday": False}
     head = ev.read_text(encoding="utf-8", errors="replace")[:4000]
+
+    # ① A 股口径：采集器在头部直接写「指标基准日回退至 YYYY-MM-DD」
     m = re.search(r"指标基准日(?:自动)?回退至\s*\*{0,2}(\d{4}-\d{2}-\d{2})", head)
     intraday = "**盘中采集**" in head
     if intraday and m and m.group(1) != as_of:
         return {"indicator_as_of": m.group(1), "intraday": True}
+
+    # ② 美股口径：**没有「回退至」这句话**，用的是「剔除未收盘 bar」机制 ——
+    #    头部关键统计里 `last_bar_date` 会停在上一交易日，另有
+    #    `unclosed_bar_dropped: True`。原实现只认 ①，于是美股盘中采集
+    #    一律被判成 `intraday=False`、`indicator_as_of=as_of`，实测 NVDA
+    #    2026-10-30 因此把「指标止于 10-29」记成「指标止于 10-30」。
+    #    判据以 `last_bar_date` 为准（它是采集器实际用来算指标的末日），
+    #    `unclosed_bar_dropped` 只作旁证，避免把「本来就无当日 bar」误判为回退。
+    lm = re.search(r"^\s*-\s*last_bar_date:\s*(\d{4}-\d{2}-\d{2})\s*$", head, re.M)
+    if lm and lm.group(1) != as_of:
+        dropped = re.search(r"^\s*-\s*unclosed_bar_dropped:\s*True\s*$", head, re.M)
+        return {"indicator_as_of": lm.group(1), "intraday": bool(dropped) or intraday}
+
     return {"indicator_as_of": as_of, "intraday": intraday}
 
 

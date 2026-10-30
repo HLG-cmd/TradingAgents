@@ -707,7 +707,7 @@ def main() -> int:
             _ev = PROJECT_ROOT / "wb_analysis" / "evidence" / f"{ticker}_{data.get('as_of', '')}.md"
             try:
                 if _ev.is_file():
-                    _m = re.search(r"^-\s*last_bar_date://s*(//d{4}-//d{2}-//d{2})//s*$",
+                    _m = re.search(r"^-\s*last_bar_date:\s*(\d{4}-\d{2}-\d{2})\s*$",
                                    _ev.read_text(encoding="utf-8"), re.M)
                     if _m and _m.group(1) != data.get("as_of"):
                         data["indicator_as_of"] = _m.group(1)
