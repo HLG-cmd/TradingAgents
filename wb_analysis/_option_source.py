@@ -224,6 +224,24 @@ class CboeChain:
             return None
         if cur is None or cur <= 0:
             return close
+        # ★ 2026-10-30：**用「是否落在当日常规时段区间内」判定，而不是只看偏离幅度**。
+        #   实测 QQQ 2026-10-29：close 715.34、current_price 703.83（盘后最后成交），
+        #   偏离仅 −1.61% < 5% 阈值 ⇒ 旧逻辑放行，拿盘后价去配常规时段的期权报价；
+        #   QQQ 行权价间距 1 美元，703.83 vs 715.34 差 11.5 个行权价 ⇒ ATM 选错、
+        #   偏斜失真，而等级仍报 FULL（静默失败）。
+        #   硬判据：703.83 **小于当日 low 711.62** ⇒ 它不属于常规时段。
+        #   盘中 current_price 必然落在 [low, high] 内 ⇒ 不误伤盘中场景。
+        _lo, _hi = data.get("low"), data.get("high")
+        if _lo is not None and _hi is not None:
+            try:
+                _lo_f, _hi_f = float(_lo), float(_hi)
+                if _lo_f > 0 and _hi_f > 0 and not (_lo_f <= cur <= _hi_f):
+                    print(f"  ⚠ CBOE current_price {cur:.2f} 落在当日常规区间 "
+                          f"[{_lo_f:.2f}, {_hi_f:.2f}] 之外（盘后成交）"
+                          f" ⇒ 改用 close {close} 与期权报价时点对齐")
+                    return close if (close is not None and close > 0) else cur
+            except (TypeError, ValueError):
+                pass
         if close is not None and close > 0 and abs(cur / close - 1.0) > 0.05:
             print(f"  ⚠ CBOE current_price {cur:.2f} 与 close {close:.2f} 偏离 "
                   f"{(cur / close - 1.0) * 100:+.1f}% > 5% ⇒ 改用 close 作 spot")

@@ -232,7 +232,17 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
         #   且位于第 60,950 字符（§13）⇒ 正则须容忍 `**`，且必须搜全文而非 head。
         _TS_RE = (r"采集时点\*{0,2}[:：]\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s*"
                   r"(CST|HKT|ET|美东)")
-        m_ts = _re.search(_TS_RE, head) or _re.search(_TS_RE, txt)
+        # ★ 2026-10-30：指数采集器把时点写在 §13 的句式里
+        #   （`2026-10-29 21:08 美东（盘后）⇒ 切 CBOE 官方延迟报价`），没有
+        #   `采集时点：` 前缀 ⇒ 只认前缀会把「写了时点」误判成「没写时点」
+        #   （实测 NDX 因此 WARN）。退一步接受**带时区词且紧跟「（盘后/（盘中」的
+        #   完整日期时刻**，仍要求时区词，避免把普通日期误当采集时刻。
+        #   ⚠️ 时区必须是**捕获组**（第 4 组）：调用方用 m_ts.group(4) 取时区，
+        #   首版写成非捕获组 (?:...) 直接 IndexError —— 门禁跑一次就暴露了。
+        _TS_ALT = (r"(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s*(CST|HKT|ET|美东)"
+                   r"\s*[（(](?:盘后|盘中|盘前)")
+        m_ts = (_re.search(_TS_RE, head) or _re.search(_TS_RE, txt)
+                or _re.search(_TS_ALT, txt))
         m_hm = _re.search(r"采集日期:[^\n]*?(\d{2}):(\d{2})\s*(?:CST|HKT|ET|美东)", head)
         if m_ts:
             ts_date = m_ts.group(1)

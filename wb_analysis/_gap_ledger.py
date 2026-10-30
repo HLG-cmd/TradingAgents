@@ -315,6 +315,32 @@ RULES: dict[str, dict] = {
     #      凡引用 IV / 偏斜 / 期限结构，**必须写明来源为 CBOE 延迟报价并标注其快照时点**。
     #    ⇒ 检测源 = 证据包「采集时点」行（`_should_use_cboe_source()` 写入的 session_note）
     #      中含「切 CBOE 官方延迟报价」⇒ 无需新增副档，避免副档与证据包各自漂移。
+    # ★ 2026-10-30：指数采集器上报的通道名是 `index:get_news`，而 RULES 里只有
+    #   `get_news` ⇒ 台账报「未归类」并警告「决定性判断会漏」。两者语义相同
+    #   （都是「个股/指数新闻整节为空」），故单独登记一条，措辞按指数语境改写。
+    "index:get_news": {
+        "kw": ["指数相关新闻", "index:get_news", "No news found"],
+        "cls": "B", "decisive": False,
+        "blocks": "指数新闻整节为空 ⇒ 失去「哪只成分股在驱动指数」这一事件线索；"
+                  "**但 §1 行情、§3 成分股聚合估值、§4 广度、§8 全球宏观均不受影响**，"
+                  "方向性论证照常可做",
+        "remedy": "已加 ETF 代理回退（`ETF_PROXY`，实测 QQQ 有完整新闻流）；"
+                  "若代理也空，则如实声明「该项数据缺失」，不要用 Search 兜底",
+        "fallback": "§8 全球宏观新闻 + §3 成分股基本面（事件影响可从成分股财报反推）",
+    },
+    # ★ 2026-10-30：期权链与所取 spot 不自洽。parity 反解股息率被用来当「体温计」：
+    #   它偏离成分股聚合股息率 2 倍以上，说明求解器把 spot 误差吸收进了股息率。
+    "option_chain_parity_mismatch": {
+        "kw": ["option_chain_parity_mismatch", "parity", "反解股息率", "spot 错位"],
+        "cls": "C", "decisive": True,
+        "blocks": "期权链反解股息率 **{q_opt:.2f}%** 与成分股聚合股息率 **{q_agg:.2f}%** "
+                  "相差 **{ratio:.2f} 倍** ⇒ parity 求解器把 **spot 误差吸收进了股息率** "
+                  "⇒ ATM 行权价按错位的 spot 选取，**ATM IV 与 25Δ 偏斜整体失真**，"
+                  "而 IV 等级仍可能报 FULL。**⇒ 偏斜只能读方向，不得读精确幅度**",
+        "remedy": "改用链内 parity 反解的隐含标的（近月平值 C−P+K·e^(−rT) 的中位数）"
+                  "作 spot，并固定股息率为已知值，而不是反解股息率",
+        "fallback": "OTM put IV ÷ ATM put IV（不依赖 call 侧样本）+ P/C 成交量 + ^VIX/^VXN",
+    },
     "CBOE_fallback_used": {
         "kw": ["CBOE", "CBOE_fallback_used", "官方延迟报价", "delayed_quotes",
                "上一时段收盘快照", "交易所模型"],
@@ -769,6 +795,40 @@ def build(ticker: str, date: str) -> dict:
                     "note": "经 SEC 已申报季报自算 TTM 交叉验证，排除了 vendor 派生口径扭曲 ⇒ 降级为「口径说明」",
                 })
         gaps.append(g)
+
+    # —— 期权链 spot 与平价口径错位（2026-10-30 新增，指数/ETF 专属）——
+    #  `option_structure.div_yield_used` 是 parity 反解的股息率，
+    #  `valuation.agg_div_yield_pct` 是成分股聚合股息率。两者口径独立，
+    #  正常情况下应接近；比值 >2 或 <0.5 说明 parity 把 spot 误差吸收进了股息率
+    #  ⇒ ATM 与偏斜是在错位的 spot 上算出来的。实测 NDX 1.59% vs 0.49% = 3.24x。
+    try:
+        _j = EVID / f"{ticker}_{date}.json"
+        if _j.exists():
+            _d = json.loads(_j.read_text(encoding="utf-8"))
+            _opt = _d.get("option_structure") or {}
+            _val = _d.get("valuation") or {}
+            _q_opt = _opt.get("div_yield_used")
+            _q_agg = _val.get("agg_div_yield_pct")
+            if _q_opt is not None and _q_agg is not None:
+                _q_opt_pct = float(_q_opt) * 100.0
+                _q_agg_f = float(_q_agg)
+                if _q_agg_f > 0 and _q_opt_pct > 0:
+                    _ratio = _q_opt_pct / _q_agg_f
+                    if _ratio > 2.0 or _ratio < 0.5:
+                        _rule = RULES["option_chain_parity_mismatch"]
+                        gaps.append({
+                            "channel": "option_chain_parity_mismatch",
+                            "status": "mismatch",
+                            "cls": _rule["cls"], "decisive": _rule["decisive"],
+                            "blocks": _rule["blocks"].format(
+                                q_opt=_q_opt_pct, q_agg=_q_agg_f, ratio=_ratio),
+                            "remedy": _rule["remedy"], "fallback": _rule["fallback"],
+                            "label": "option_chain_parity_mismatch",
+                            "kw": _rule["kw"],
+                            "note": f"div_yield_used={_q_opt_pct:.2f}% vs 聚合 {_q_agg_f:.2f}% = {_ratio:.2f}x",
+                        })
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
 
     # —— SEC 独立核验状态（2026-10-11 新增，O4）——
     # `edgar_raw` 不是采集通道 ⇒ 上面两个循环都覆盖不到它（见 RULES 里的长注释）。

@@ -63,6 +63,7 @@ from dotenv import load_dotenv
 load_dotenv(PROJECT_ROOT / ".env")
 
 from quant.stock_pools import NASDAQ_100, get_latest_sp500  # noqa: E402
+from wb_analysis._clock import MARKET_TZ  # noqa: E402
 from wb_analysis._integrity import write_manifest  # noqa: E402
 from wb_analysis._log import log_gap  # noqa: E402
 from wb_analysis.collect import (  # noqa: E402
@@ -314,7 +315,12 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
 
     blocks.append(f"# 证据包：{display}（{index_key}）")
     blocks.append(
+        # ★ 2026-10-30：**必须写采集时刻**。门禁第 11 项要据此判定「声明已收盘 vs 实际采集时点」，
+        #   此前指数证据包只有「采集日期」，实测 NDX 因此被判 WARN
+        #   「声明已收盘但未记录采集时刻，无法验证是否盘中」。美股收盘 16:00 ET，
+        #   时区词写「美东」以复用门禁的 ET 分支（收盘 16:00）。
         f"- 采集日期: {as_of}\n"
+        f"- 采集时点: {dt.datetime.now(MARKET_TZ).strftime('%Y-%m-%d %H:%M')} 美东\n"
         f"- 指数代码: {INDEX_TICKER}（ETF 代理: {ETF_PROXY}）\n"
         f"- 行情窗口: {start} ~ {as_of}（{lookback_days} 自然日）\n"
         f"- 成分股池: {pool_label}（{len(raw_pool)} 项，去重后 {len(universe)} 只）\n"
@@ -423,6 +429,23 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
     # --- 7. 新闻 ---
     if with_news:
         st, txt = _safe_call("get_news", router, "get_news", INDEX_TICKER, start, as_of)
+        # ★ 2026-10-30：**指数代码在 Yahoo 没有新闻源**。实测 ^NDX 返回
+        #   "No news found"（正文 0 条），而 ETF 代理 QQQ 同一窗口有 11,330 字符
+        #   真实新闻。社媒通道一直用 ETF_PROXY 代理，新闻却漏了 —— 结果是
+        #   §7 整节空、news 分析师只能靠 §8 全球宏观，等于静默关掉一条通道。
+        #   故：主源为空时回退 ETF 代理，并在正文声明口径（框架附录第 4 条）。
+        if "No news found" in txt or not txt.strip():
+            st2, txt2 = _safe_call("get_news", router, "get_news", ETF_PROXY, start, as_of)
+            if st2 == "ok" and "No news found" not in txt2 and txt2.strip():
+                txt = (f"> **口径声明**：以下新闻取自 **ETF 代理 {ETF_PROXY}**"
+                       f"（指数 {INDEX_TICKER} 本身无新闻源，上游返回 No news found）。\n"
+                       f"> 代理与指数的成分高度重合但**不等同**（权重、现金占比、申赎机制均不同）"
+                       f"⇒ 只作「成分股当期事件」的证据，**不得**当作指数的直接公告。\n\n{txt2}")
+                # ★ 2026-10-30：**必须把状态改成 ok**。首版只写了这条注释却没赋值，
+                #   结果回退拿到了完整新闻（§7 有 11k 字符 + 口径声明），而
+                #   通道健康度仍报「不可用: index:get_news」⇒ 台账凭空多一条缺口，
+                #   与「社媒走 ETF 代理记 ok」的既有做法也不一致。
+                st = "ok"
         health["index:get_news"] = st
         blocks.append(f"## 7. 指数相关新闻\n\n{txt}")
 
@@ -686,9 +709,14 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
             f"- **IV 数据等级：{grade}**"
             "（FULL=ATM+偏斜齐 / SKEW_ONLY=仅偏斜 / ATM_ONLY=仅 ATM / "
             "PARTIAL=降级 / NONE=不可用）\n"
-            f"- **报价新鲜度**：取成交日≤ {opts.get('quote_age_filter_days')} 天的合约"
-            f"；本次最新成交距今 **{fresh.get('min_age_days')} 天**"
-            f"、合格样本 **{fresh.get('n_fresh')}** 个\n"
+            # ★ 2026-10-30：切 CBOE 源时 freshness 只有 skipped_reason，
+            #   min_age_days / n_fresh 均为 None ⇒ 原样渲染成「**None 天**、合格样本
+            #   **None** 个」，读者会以为数据缺失。改为显式写「不适用 + 原因」。
+            + (f"- **报价新鲜度**：**不适用** —— {fresh['skipped_reason']}\n"
+               if fresh.get("skipped_reason") else
+               f"- **报价新鲜度**：取成交日≤ {opts.get('quote_age_filter_days')} 天的合约"
+               f"；本次最新成交距今 **{fresh.get('min_age_days')} 天**"
+               f"、合格样本 **{fresh.get('n_fresh')}** 个\n")
             + _iv_block
             + "- **偏斜主口径为 25-delta 区间中位数**：在 `|Δ|∈[0.20,0.30]` 内取"
             "**全部合格合约 IV 的中位数**作差（put − call）；无样本时依次放宽到"
