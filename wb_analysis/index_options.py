@@ -145,7 +145,7 @@ def _resolve_source_note(use_cboe: bool, cboe_ok: bool, session_note: str) -> st
               "（该标的可能无可用期权，如指数符号 / A 股 ETF）")
 
 
-def fetch_option_structure(etf: str = ETF_PROXY_DEFAULT) -> dict:
+def fetch_option_structure(etf: str = ETF_PROXY_DEFAULT, known_div_yield: float | None = None) -> dict:
     """取 ETF 期权链，构建机构资金面指标 —— 填补「无期权/资金面证据」的缺口。"""
     import pandas as pd
     import yfinance as yf
@@ -206,49 +206,56 @@ def fetch_option_structure(etf: str = ETF_PROXY_DEFAULT) -> dict:
 
         div_yield = None
         div_note = None
-        try:
-            probe = max(future, key=lambda e: (dt.date.fromisoformat(e) - today).days)
-            ttm_p = (dt.date.fromisoformat(probe) - today).days / 365.0
-            chp = t.option_chain(probe)
-            cm = chp.calls.copy()
-            pm = chp.puts.copy()
-            for d in (cm, pm):
-                for c in ("bid", "ask", "strike"):
-                    d[c] = pd.to_numeric(d[c], errors="coerce")
-            cm = cm[(cm["bid"] > 0) & (cm["ask"] > 0)].copy()
-            pm = pm[(pm["bid"] > 0) & (pm["ask"] > 0)].copy()
-            for _df in (cm, pm):
-                if "lastTradeDate" in _df.columns:
-                    _ltd = pd.to_datetime(_df["lastTradeDate"], errors="coerce", utc=True)
-                    _age = (pd.Timestamp.now(tz="UTC") - _ltd).dt.total_seconds() / 86400.0
-                    _df.drop(_df.index[~(_age <= MAX_QUOTE_AGE_DAYS).fillna(False)],
-                             inplace=True)
-            if cm.empty or pm.empty:
-                raise ValueError("平价反解无新鲜报价")
-            cm["_cm"] = (cm["bid"] + cm["ask"]) / 2
-            pm["_pm"] = (pm["bid"] + pm["ask"]) / 2
-            j = cm.merge(pm, on="strike", suffixes=("_c", "_p"))
-            qs = []
-            for _, rr in j.iterrows():
-                if abs(rr["strike"] / spot - 1) > 0.35:
-                    continue
-                fwd = rr["_cm"] - rr["_pm"] + rr["strike"] * math.exp(-rate * ttm_p)
-                if fwd <= 0:
-                    continue
-                q = -math.log(fwd / spot) / ttm_p
-                if -0.05 < q < 0.10:
-                    qs.append(q)
-            if qs:
-                div_yield = round(float(statistics.median(qs)), 4)
-                div_note = (
-                    f"股息率由 **put-call parity 实测反解**（在 {probe} 到期日的 "
-                    f"{len(qs)} 个同价配对样本上取中位数），**未使用 yfinance 的 "
-                    "dividendYield 字段** —— 该字段口径自相矛盾（`dividendYield`=0.42、"
-                    "`trailingAnnualDividendYield`=0.0025、"
-                    "`trailingAnnualDividendRate`=1.77，三者最大相差约 168 倍）。"
-                )
-        except Exception:  # noqa: BLE001
-            pass
+        if known_div_yield is not None and float(known_div_yield) > 0:
+            div_yield = round(float(known_div_yield), 4)
+            div_note = (
+                f"股息率采用**成分股聚合加权已知真值**（{div_yield*100.0:.2f}%），"
+                "避免 put-call parity 求解器把 spot/价差误差吸收进股息率导致 ATM/偏斜失真。"
+            )
+        else:
+            try:
+                probe = max(future, key=lambda e: (dt.date.fromisoformat(e) - today).days)
+                ttm_p = (dt.date.fromisoformat(probe) - today).days / 365.0
+                chp = t.option_chain(probe)
+                cm = chp.calls.copy()
+                pm = chp.puts.copy()
+                for d in (cm, pm):
+                    for c in ("bid", "ask", "strike"):
+                        d[c] = pd.to_numeric(d[c], errors="coerce")
+                cm = cm[(cm["bid"] > 0) & (cm["ask"] > 0)].copy()
+                pm = pm[(pm["bid"] > 0) & (pm["ask"] > 0)].copy()
+                for _df in (cm, pm):
+                    if "lastTradeDate" in _df.columns:
+                        _ltd = pd.to_datetime(_df["lastTradeDate"], errors="coerce", utc=True)
+                        _age = (pd.Timestamp.now(tz="UTC") - _ltd).dt.total_seconds() / 86400.0
+                        _df.drop(_df.index[~(_age <= MAX_QUOTE_AGE_DAYS).fillna(False)],
+                                 inplace=True)
+                if cm.empty or pm.empty:
+                    raise ValueError("平价反解无新鲜报价")
+                cm["_cm"] = (cm["bid"] + cm["ask"]) / 2
+                pm["_pm"] = (pm["bid"] + pm["ask"]) / 2
+                j = cm.merge(pm, on="strike", suffixes=("_c", "_p"))
+                qs = []
+                for _, rr in j.iterrows():
+                    if abs(rr["strike"] / spot - 1) > 0.35:
+                        continue
+                    fwd = rr["_cm"] - rr["_pm"] + rr["strike"] * math.exp(-rate * ttm_p)
+                    if fwd <= 0:
+                        continue
+                    q = -math.log(fwd / spot) / ttm_p
+                    if -0.05 < q < 0.10:
+                        qs.append(q)
+                if qs:
+                    div_yield = round(float(statistics.median(qs)), 4)
+                    div_note = (
+                        f"股息率由 **put-call parity 实测反解**（在 {probe} 到期日的 "
+                        f"{len(qs)} 个同价配对样本上取中位数），**未使用 yfinance 的 "
+                        "dividendYield 字段** —— 该字段口径自相矛盾（`dividendYield`=0.42、"
+                        "`trailingAnnualDividendYield`=0.0025、"
+                        "`trailingAnnualDividendRate`=1.77，三者最大相差约 168 倍）。"
+                    )
+            except Exception:  # noqa: BLE001
+                pass
         if div_yield is None:
             div_yield = 0.006
             div_note = ("⚠️ put-call parity 反解股息率失败，**采用兜底值 0.60%**。"

@@ -205,7 +205,7 @@ def _should_use_cboe_source() -> tuple[bool, str]:
     return _should_use_cboe_source_impl()
 
 
-def fetch_option_structure(etf: str = ETF_PROXY) -> dict:
+def fetch_option_structure(etf: str = ETF_PROXY, known_div_yield: float | None = None) -> dict:
     """取 ETF 期权链，构建机构资金面指标（转发至 index_options.fetch_option_structure）。
 
     保留下列契约模式以满足静态源码审计：
@@ -213,7 +213,7 @@ def fetch_option_structure(etf: str = ETF_PROXY) -> dict:
     # if cboe_ok:
     #     freshness["cboe_fallback_failed"] = True
     """
-    return _fetch_option_structure_impl(etf=etf)
+    return _fetch_option_structure_impl(etf=etf, known_div_yield=known_div_yield)
 
 
 def _render_valuation_block(val: dict, holdings: list, display: str, index_key: str) -> str:
@@ -534,7 +534,8 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
     # --- 13. 期权市场内部结构 ---
     print(f"  [5/6] 采集期权市场内部结构（{ETF_PROXY} 代理，全到期日扫描 + BSM 自解 IV）...",
           flush=True)
-    opts = fetch_option_structure(ETF_PROXY)
+    _known_q = (float(val["agg_div_yield_pct"]) / 100.0) if (val and val.get("agg_div_yield_pct")) else None
+    opts = fetch_option_structure(ETF_PROXY, known_div_yield=_known_q)
     if opts.get("error"):
         health["etf:option_structure"] = "error"
         blocks.append(f"## 13. 期权市场内部结构\n\n(不可用: {opts['error']})")

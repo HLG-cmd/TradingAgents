@@ -32,7 +32,7 @@ def calibrate_options(ticker: str, as_of: str, ev_path: Path | None = None) -> d
         raise FileNotFoundError(f"证据包不存在: {ev}")
 
     text = ev.read_text(encoding="utf-8")
-    m_opt = re.search(r"## 11\. 期权市场内部结构[^\n]*\n\n(.*?)(?=\n## |\Z)", text, re.S)
+    m_opt = re.search(r"## \d+\. 期权市场内部结构[^\n]*\n\n(.*?)(?=\n## |\Z)", text, re.S)
     opt_block = m_opt.group(1) if m_opt else ""
 
     cboe_match = ("CBOE 官方延迟报价" in opt_block or "cdn.cboe.com" in opt_block or "CBOE 官方延迟报价" in text)
@@ -46,7 +46,7 @@ def calibrate_options(ticker: str, as_of: str, ev_path: Path | None = None) -> d
         status = "uncalibrated"
         source = "none"
         scope = "missing_or_empty_option_chain"
-        detail = "证据包 §11 期权市场内部结构为空或缺少有效期限结构/IV 读数，无法完成期权快照校准。"
+        detail = "证据包期权市场内部结构为空或缺少有效期限结构/IV 读数，无法完成期权快照校准。"
     else:
         status = "calibrated"
         source = "cboe_delayed" if cboe_match else "yfinance"
