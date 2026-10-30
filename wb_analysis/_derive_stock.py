@@ -401,7 +401,13 @@ def report(ticker: str, date: str) -> None:
                            g(cfs, "Free Cash Flow", 0))
         ni0 = g(inc, "Net Income", 0) if inc else None
         if ocf and ni0:
-            print(f"    ⇒ 现金流质量 OCF/净利 = {ocf / ni0:.3f}（>1 说明利润有现金支撑）")
+            # ★ 2026-10-30：括号里的判读**必须随数值变化**。原文无条件印
+            #   「（>1 说明利润有现金支撑）」，实测 NVDA 为 0.856（<1）时，
+            #   括号在说反话 —— 读者会以为利润有现金支撑，实际是营运资本在吃现金。
+            _r = ocf / ni0
+            _verdict = ("利润有现金支撑" if _r >= 1.0
+                        else "利润未完全转化为现金，营运资本在占用")
+            print(f"    ⇒ 现金流质量 OCF/净利 = {_r:.3f}（{'≥' if _r >= 1.0 else '<'}1：{_verdict}）")
         if fcf and ni0:
             print(f"    ⇒ FCF/净利 = {fcf / ni0:.3f}")
         if capex and ocf:

@@ -1279,8 +1279,31 @@ def collect_one(
             st, txt = _safe_call(label, fn, ticker, social_start, as_of)
             health[f"social:{label}"] = st
             social_lines.append(f"### {label}\n{txt}")
+        # ★ 2026-10-30：**标称窗口 ≠ 有效覆盖**，必须把两者都写出来。
+        #   StockTwits 公开流只给「最近 N 条」（limit=30），热门标的这 30 条
+        #   可能只覆盖十几分钟。实测 NVDA：请求窗口 7 天，30 条消息实际落在
+        #   14:56:50Z ~ 15:14:18Z = 17 分 28 秒内 ⇒ 章节标题写「窗口 10-23 ~ 10-30」
+        #   会让下游角色以为是 7 天样本（情绪分析师已据此把权重压到 0.12，
+        #   但它本不该需要自己去发现这一点）。改为：标题只写「请求窗口」，
+        #   紧随一行给出**实测有效覆盖**，并在跨度不足请求窗口 10% 时显式警告。
+        _tw_span = ""
+        _tw_ts = sorted(re.findall(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", social_lines[0]))
+        if len(_tw_ts) >= 2:
+            try:
+                _a = dt.datetime.strptime(_tw_ts[0], "%Y-%m-%dT%H:%M:%SZ")
+                _b = dt.datetime.strptime(_tw_ts[-1], "%Y-%m-%dT%H:%M:%SZ")
+                _mins = (_b - _a).total_seconds() / 60.0
+                _tw_span = (f"> ⚠️ **有效覆盖**：StockTwits 的 {len(_tw_ts)} 条消息实际落在 "
+                            f"**{_tw_ts[0]} ~ {_tw_ts[-1]}**，跨度仅 **{_mins:.0f} 分钟**"
+                            f"（请求窗口 7 天）。该流只返回「最近 {len(_tw_ts)} 条」，"
+                            f"**热门标的的 30 条可能只覆盖几分钟** ⇒ "
+                            f"**样本是「单次盘中快照」，不是「7 天情绪序列」**，"
+                            f"不得据此推断趋势或群体强度。\n")
+            except ValueError:
+                _tw_span = ""
         blocks.append(
-            f"## 7. 社媒情绪（窗口 {social_start} ~ {as_of}）\n\n" + "\n\n".join(social_lines)
+            f"## 7. 社媒情绪（**请求窗口** {social_start} ~ {as_of}）\n\n"
+            + _tw_span + "\n" + "\n\n".join(social_lines)
         )
     else:
         health["social:StockTwits"] = "skipped"
