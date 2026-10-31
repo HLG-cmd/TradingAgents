@@ -716,6 +716,20 @@ def main() -> int:
             except OSError:
                 pass
 
+        # ★ 2026-10-31：**「指标日 ≠ 请求日」有两种原因，标签必须分开**。
+        #   盘中采集：当日 bar 未走完 ⇒ 回退到上一交易日（intraday=True）
+        #   非交易日：周六/周日/节假日请求 ⇒ 本来就只有上一交易日（intraday=False）
+        #   原实现只看两个日期是否相等，于是 SPX 2026-10-31（周六）被标成
+        #   「盘中采集回退」，而那天根本没有盘中。`intraday` 由 _gen_meta 从证据包
+        #   的 `unclosed_bar_dropped: True` 判出（周末证据包没有这一行）。
+        _rolled = (data.get("indicator_as_of") or "") not in ("", data.get("as_of"))
+        if not _rolled:
+            _caliber = "close"
+        elif data.get("intraday"):
+            _caliber = "intraday_rolled_back"
+        else:
+            _caliber = "non_trading_day"
+
         run = {
             "ticker": ticker,
             "stamp": stamp,
@@ -723,9 +737,7 @@ def main() -> int:
             # ★ 2026-10-26：指标实际基准日（盘中回退时 ≠ data_date）。`data_date` 保持
             #   原语义（请求日）以免破坏 `_precheck` 的报告树反读对账。
             "indicator_date": data.get("indicator_as_of") or data.get("as_of", ""),
-            "caliber": ("intraday_rolled_back"
-                        if (data.get("indicator_as_of") or "") not in ("", data.get("as_of"))
-                        else "close"),
+            "caliber": _caliber,
             "rendered_at": _clock.now().isoformat(timespec="seconds"),
             "source_drafts": str(Path(_src).resolve()) if _src else "",
             "evidence": ev_files,
@@ -744,8 +756,10 @@ def main() -> int:
             if not _code.get("dirty") and _code.get("dirty_untracked"):
                 _tag += f"（另有 {_code['dirty_untracked']} 个未跟踪文件，不影响已跟踪代码）"
         if run["caliber"] != "close":
+            _why = ("盘中采集回退" if run["caliber"] == "intraday_rolled_back"
+                    else "非交易日，指标止于最近收盘日")
             print(f"  [清单] ⚠ 口径：请求日 {run['data_date']}，"
-                  f"指标基准日 {run['indicator_date']}（盘中采集回退）")
+                  f"指标基准日 {run['indicator_date']}（{_why}）")
         print(f"  [清单] RUN.json 已写入（数据基准日 {run['data_date'] or '未知'}，"
               f"来源 {run['source_drafts'] or '—'}{_tag}）")
     except Exception as exc:  # noqa: BLE001

@@ -168,8 +168,20 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
     m_, s_, h_ = series("macd"), series("macds"), series("macdh")
     for i in range(len(m_) - 1, -1, -1):
         print(f"  {m_[i][0]}  MACD {m_[i][1]:>8.3f}  Signal {s_[i][1]:>8.3f}  Hist {h_[i][1]:>9.3f}")
-    print(f"  → MACD 线 {m_[-1][1]:+.3f} → {m_[0][1]:+.3f}："
-          f"{'已跌破零轴' if m_[0][1] < 0 <= m_[-1][1] else '仍在零轴上方'}")
+    # ★ 2026-10-31：判读必须看**最新值**，不能只看是否「由负转正」。
+    #   原实现只在 first<0<=last 时说「已跌破零轴」，其余一律印「仍在零轴上方」——
+    #   实测 SPX 2026-10-30：MACD −5.304 → **−10.062**（首尾皆负），于是输出
+    #   「仍在零轴上方」，与同一行的 −10.062 直接矛盾。四分支按符号分别表述。
+    _m_first, _m_last = m_[-1][1], m_[0][1]
+    if _m_last < 0 <= _m_first:
+        _zero_state = "已跌破零轴（由正转负）"
+    elif _m_first < 0 <= _m_last:
+        _zero_state = "已上穿零轴（由负转正）"
+    elif _m_last < 0:
+        _zero_state = "仍在零轴下方"
+    else:
+        _zero_state = "仍在零轴上方"
+    print(f"  → MACD 线 {_m_first:+.3f} → {_m_last:+.3f}：{_zero_state}")
     rs = series("rsi")
     print("  RSI: " + " | ".join(f"{dd[5:]} {vv:.2f}" for dd, vv in reversed(rs)))
     print(f"  → 窗口内最高 {max(v for _, v in rs):.2f}、最低 {min(v for _, v in rs):.2f}，"
@@ -295,9 +307,17 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
             print(f"  {tkr:<6} {label:<10} 收 {p['last_close']:>10}  ({p['last_date']} {flag}){chg}{part}")
         nq = proxies.get("NQ=F")
         if nq and nq.get("last_close") and ps.get("latest_close"):
-            basis = (nq["last_close"] / ps["latest_close"] - 1) * 100
-            print(f"  NQ期货/指数 期现差 {basis:+.3f}%"
-                  f"（含展期与分红时点因素，**不等于精确理论基差**，只用于方向与量级）")
+            # ★ 2026-10-31：**只有 NDX 才能算 NQ 期现差**。NQ 跟踪纳斯达克100，
+            #   拿它除标普500 指数会得到 +276.435% 这种没有意义的数（实测 SPX
+            #   2026-10-31）。缺 ES=F 时只能声明缺口，不得用 NQ 顶替。
+            if INDEX == "NDX":
+                basis = (nq["last_close"] / ps["latest_close"] - 1) * 100
+                print(f"  NQ期货/指数 期现差 {basis:+.3f}%"
+                      f"（含展期与分红时点因素，**不等于精确理论基差**，只用于方向与量级）")
+            else:
+                print(f"  NQ期货/指数 期现差 **不适用** —— NQ 跟踪纳斯达克100，"
+                      f"与本指数（{INDEX}）不是同一标的，相除无意义；"
+                      f"本指数对应的期货基准（ES=F）**该项数据缺失**，不得用 NQ 代替")
         y10 = (proxies.get("^TNX") or {}).get("last_close")
         y5 = (proxies.get("^FVX") or {}).get("last_close")
         y30 = (proxies.get("^TYX") or {}).get("last_close")

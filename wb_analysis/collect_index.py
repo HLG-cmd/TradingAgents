@@ -303,6 +303,26 @@ def _render_breadth_block(breadth: dict) -> str:
 def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: bool,
                   top_insiders: int, index_key: str = DEFAULT_INDEX) -> dict:
     cfg = _select_index(index_key)
+
+    # ★ 2026-10-31 修：**切指数必须重绑本模块的 INDEX_TICKER / ETF_PROXY**。
+    #   本文件顶部用 `from wb_analysis.index_valuation import (... INDEX_TICKER ...)`
+    #   把名字**在导入时绑死**成默认值；而 `_select_index()` 改的是 index_valuation
+    #   **自己模块**的全局量。于是 `--index SPX` 时：成分股池正确换成标普 500
+    #   （503 只），但指数点位/指标/新闻仍取 `^NDX`。
+    #   实测后果（2026-10-31 首采 SPX）：证据包头部写「指数代码: ^NDX（ETF 代理: QQQ）」、
+    #   latest_close 28384.85、52 周高 31361.37 —— 全是纳指 100 的数，而估值/广度
+    #   是标普 500 成分股的聚合 ⇒ 一份报告里两套标的混算，且**没有任何报错**。
+    #   修法：选指后立刻从 index_valuation 取回最新值覆盖本模块同名全局量。
+    global INDEX_TICKER, ETF_PROXY, _CURRENT
+    import wb_analysis.index_valuation as _iv_mod
+    INDEX_TICKER = _iv_mod.INDEX_TICKER
+    ETF_PROXY = _iv_mod.ETF_PROXY
+    _CURRENT = dict(_iv_mod._CURRENT)
+    if (INDEX_TICKER, ETF_PROXY) != (cfg["index_ticker"], cfg["etf_proxy"]):
+        raise RuntimeError(
+            f"指数配置未同步：cfg={cfg['index_ticker']}/{cfg['etf_proxy']}，"
+            f"实际={INDEX_TICKER}/{ETF_PROXY}")
+
     display = cfg["display"]
     pool_label = cfg["pool_label"]
     router = _get_router()
