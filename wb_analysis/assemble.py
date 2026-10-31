@@ -286,14 +286,19 @@ def _base_date_label(data: dict) -> str:
     ★ 2026-10-26：盘中采集时 `as_of`（请求日）与 `indicator_as_of`（指标实际基准日）
       不同。只显示前者会让读者把回退日的收盘值当成请求日的数字——实测 512400.SS
       的决策卡写着「数据基准日 2026-10-26」，而全部 MA/MACD/BOLL 都是 10-23 收盘值。
-      两者不同时必须同时出现，且点明「盘中采集」。
+      两者不同时必须同时出现，且点明**为什么不同**。
+
+    ★ 2026-10-31：两种原因要分开写。盘中采集（`intraday=True`）是「当日 bar 未走完」；
+      非交易日（周六/周日/节假日）本来就只有上一交易日收盘。原实现一律写「盘中采集」，
+      于是 SPX 2026-10-31（周六）的决策卡写成「盘中采集」，而那天没有盘中。
     """
     as_of = str(data.get("as_of") or "").strip()
     ind = str(data.get("indicator_as_of") or "").strip()
     if not as_of:
         return "—"
     if ind and ind != as_of:
-        return f"{as_of}（盘中采集；指标基准 {ind}）"
+        _why = "盘中采集" if data.get("intraday") else "非交易日"
+        return f"{as_of}（{_why}；指标基准 {ind}）"
     return as_of
 
 
