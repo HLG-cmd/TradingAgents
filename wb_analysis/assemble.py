@@ -297,7 +297,11 @@ def _base_date_label(data: dict) -> str:
     if not as_of:
         return "—"
     if ind and ind != as_of:
-        _why = "盘中采集" if data.get("intraday") else "非交易日"
+        # ⚠️ 缺 `intraday` 键时必须保持旧默认「盘中采集」：老调用方（与
+        #   `tests/test_caliber_gate.py`）只传 as_of / indicator_as_of，
+        #   无法区分两种原因 ⇒ 不能替它们假定「非交易日」。只有**显式 False**
+        #   才判非交易日（由 _gen_meta 依据 unclosed_bar_dropped 得出）。
+        _why = "非交易日" if data.get("intraday") is False else "盘中采集"
         return f"{as_of}（{_why}；指标基准 {ind}）"
     return as_of
 
