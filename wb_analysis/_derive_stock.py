@@ -347,6 +347,41 @@ def report(ticker: str, date: str) -> None:
         print(f"  ⇒ Forward PE {'高于' if snap['Forward PE'] > snap['PE Ratio (TTM)'] else '低于'}"
               f" PE(TTM) —— 前瞻{'更贵' if snap['Forward PE'] > snap['PE Ratio (TTM)'] else '更便宜'}")
 
+    # 宏观贴现与股权风险溢价 (ERP)
+    # ⚠️ 2026-10-31 修：原实现用 `## 10. 美国国债收益率` 定位 DGS10，但证据包 §10 的真实标题是
+    #    `## 10. 宏观经济指标（FRED）` ⇒ 正则**永远不匹配**，于是 `else 5.05` 把 5.05% 这个
+    #    凭空写死的值当成真实美债利率打印出去。这是「静默兜底 = 编造数字」，比缺数更危险。
+    #    现改为与 `_derive_ndx.py` 同一套解析：定位 `### 10y_treasury` 段，取 `**Latest:** 值 (日期)`；
+    #    解析不到就**明确宣告不计算**，绝不代入任何默认值。
+    _ust_blk = re.search(r"### 10y_treasury\n```\n(.*?)```", md, re.S)
+    _ust_m = re.search(r"\*\*Latest:\*\*\s*([\d.]+)\s*\(([\d-]+)\)",
+                       _ust_blk.group(1) if _ust_blk else "")
+    pe_ttm = snap.get("PE Ratio (TTM)")
+    if not _ust_m:
+        print("  ⚠️ 证据包 §10 未解析到 10y_treasury 的 Latest 值 ⇒ **ERP 不计算**"
+              "（不代入任何默认利率，须按数据缺口登记）")
+    elif pe_ttm and pe_ttm > 0:
+        ust_10y, ust_date = float(_ust_m.group(1)), _ust_m.group(2)
+        ey = 100.0 / pe_ttm
+        erp = ey - ust_10y
+        print(f"  ⇒ 静态盈利收益率 (E/P): {100.0 / pe_ttm:.2f}% "
+              f"(= 100 / PE(TTM) {pe_ttm:.2f}) | 10年期美债 DGS10: {ust_10y:.2f}%（FRED，{ust_date}）")
+        print(f"  ⇒ 股权风险溢价 (ERP): {ey:.2f}% − {ust_10y:.2f}% = {erp:+.2f}pp"
+              f"（{'负值：盈利收益率低于无风险利率，股票端未获风险补偿' if erp < 0 else '正值：存在正向风险补偿'}）")
+
+    # 期权波动率敏感度（IV Crush 弹性）
+    # ⚠️ 2026-10-31 修：原实现拿 `35.0` 当「历史中枢」做均值回归目标 —— 该数字无任何来源。
+    #    现只输出**可复算的 Vega 弹性**（ATM 期权价值 ∝ σ，故 dV/V ≈ dσ/σ），
+    #    并明确声明不假设任何中枢水平，回归目标须由期权市场自身定价给出。
+    _iv_m = re.search(r"（(\d+)天）ATM IV ([\d.]+)", md)
+    if _iv_m:
+        _iv_days, _iv = int(_iv_m.group(1)), float(_iv_m.group(2))
+        print(f"  ⇒ 近月（{_iv_days} 天）ATM IV = {_iv:.2f}%；"
+              f"Vega 弹性 ≈ 1/{_iv:.2f} ⇒ IV 每变动 1pp，ATM 权利金约变动 {100.0 / _iv:.2f}%")
+        if _iv > 50.0:
+            print("  ⚠️ 该 IV 处于高位，事件后回落风险显著；"
+                  "⛔ 本脚本**不假设**任何「历史中枢」，回落幅度须由期权市场定价给出。")
+
     # ---------- 财务报表 ----------
     print("\nE. 三大报表（FY，最新期在前）")
     inc = parse_statement(md, 1)

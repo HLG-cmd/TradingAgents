@@ -30,6 +30,7 @@ import re
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -653,7 +654,10 @@ def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
         return ("(不可用: 窗口内无盘前/盘后成交)", {"sessions": 0})
 
     lines = [
-        f"- 采集时点：{now_et:%Y-%m-%d %H:%M} 美东（{'常规交易时段内' if dt.time(9, 30) <= now_et.time() < dt.time(16, 0) else '非常规交易时段'}）",
+        # ⚠️ 2026-10-31 修：原判据只看时分、不看星期 ⇒ 周六 10:35 ET 会被判成「常规交易时段内」。
+        #    与第 822 行的判据（weekday<5 且 9.5≤h+m/60<16）统一，避免两处口径打架。
+        f"- 采集时点：{now_et:%Y-%m-%d %H:%M} 美东"
+        f"（{'常规交易时段内' if (now_et.weekday() < 5 and dt.time(9, 30) <= now_et.time() < dt.time(16, 0)) else '非交易时段'}）",
         "- 数据源：yfinance **1 分钟 bar**（`prepost=True`），美东时区",
         "- 时段定义：**盘前 = 04:00–09:30 ET**；**盘后 = 16:00–20:00 ET**（盘前参照**前一交易日收盘**，盘后参照**当日常规收盘**）",
         "- ⚠️ **口径限制**：扩展时段流动性低、点差宽，成交价**不代表常规时段可成交价** ⇒ 只作「事件反应 / 情绪」证据，"
@@ -821,9 +825,16 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
                  f"（{'常规交易时段内' if (now_ny.weekday() < 5 and 9.5 <= now_ny.hour + now_ny.minute / 60 < 16) else '非交易时段'}）")
     lines.append(f"- **日线序列最后一根有效 bar**：{daily_last}　收盘 **{daily_close}**"
                  "（§1 与 §2 的价格/指标口径**止于此日**）")
-    lines.append(f"- 实时字段所属常规交易时段：**{sess_date}**　"
-                 f"`regularMarketPrice` = **{rt_price}**　"
-                 f"`regularMarketPreviousClose` = {prev_close}")
+    if sess_date:
+        lines.append(f"- 实时字段所属常规交易时段：**{sess_date}**　"
+                     f"`regularMarketPrice` = **{rt_price}**　"
+                     f"`regularMarketPreviousClose` = {prev_close}")
+    else:
+        # ★ 2026-10-31 修：实时字段取数失败（实测 curl: (16) HTTP/2 framing error）时，
+        #   原实现照样打印 `**None**` 与「交易日 None 已过美东 16:00」—— 把一个**取数失败**
+        #   写成了一条**结论**。改为明确宣告该通道不可用，后续判据不再引用 sess_date。
+        lines.append(f"- 实时字段（`regularMarketPrice` / 所属交易时段）：**不可用**"
+                     f"（本次取数失败）　`regularMarketPreviousClose` = {prev_close}")
     # ★ 时点优先（铁律 2）：盘中 ⇒ 实时价是「盘中价」，**不是**收盘价。
     # 旧文案无条件写「{sess_date} 收盘」，在盘中采集时等于把一个未收盘的瞬时价
     # 冒充收盘价（2026-09-30 事故：13:42 ET 写「9-30 收盘 346.72」）。
@@ -855,6 +866,10 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
             verdict = (f"该 bar **未收盘** —— 其所属交易日 {sess_date} 尚未走完美东 16:00"
                        f"（采集时点 {now_ny:%H:%M} ET）。**时点判据优先于量比**，"
                        f"故量比 {vol_ratio}% 即使已过 60% 也不改判。")
+        elif sess_date is None:
+            # 实时字段缺失 ⇒ 无从判断「该 bar 属于哪个交易时段」，不得借量比断言已收盘
+            verdict = ("**无法用实时字段交叉确认**（本次实时取数失败）；"
+                       f"量比 {vol_ratio}% 只说明成交量水平，**不构成收盘判据**")
         elif vol_ratio >= 60:
             verdict = f"该 bar **已收盘**（交易日 {sess_date} 已过美东 16:00；量比 {vol_ratio}% ≥ 60%）"
         else:
@@ -896,6 +911,23 @@ def _render_option_block(ticker: str, opts: dict) -> str:
     lines.append(f"- 标的价（BSM 反解用的 spot）: **{opts.get('spot')}**"
                  f"　|　无风险利率: {opts.get('rate_used')}"
                  f"　|　股息率: {d}")
+    # ★ 2026-10-31：**spot 与常规收盘不同时必须说出来**。
+    #   实测 GOOG 2026-10-31（周六）：CBOE `current_price` = 279.68（含 10-30 盘后最后成交），
+    #   而期权链的 `last_trade_time` = 2026-10-30T15:59:59（常规收盘快照），当日收盘 = 278.22。
+    #   上一道「是否落在当日 [low, high] 内」的闸门放行了它（279.68 确实在 275.35~281.86 内），
+    #   于是用盘后价给收盘报价配 ATM。该轮行权价间距 5 美元、两者同落 280 档，偏斜未失真，
+    #   但读者会把 279.68 当成收盘价 —— 这正是铁律 4 要防的双口径混用。
+    #   这里不擅自改 spot（会动到 ATM/25Δ 选取），只把两个数并列并写明各自口径。
+    _sc = opts.get("session_close")
+    try:
+        if _sc and opts.get("spot") and abs(float(opts["spot"]) / float(_sc) - 1.0) > 0.001:
+            lines.append(
+                f"- ⚠️ **spot 与常规收盘不一致**：期权链报价时点是「上一时段收盘快照」"
+                f"（CBOE `last_trade_time`），对齐基准应为该时段**收盘价 {_sc}**；"
+                f"上面的 {opts.get('spot')} 取自 CBOE `current_price`（**含扩展时段最后成交**）。"
+                f"⇒ ATM 选取与 25Δ 配对以 spot 为基准，但**价格锚定一律用 §1 收盘价 {_sc}**（铁律 4）。")
+    except (TypeError, ValueError):
+        pass
     lines.append(f"- 扫描范围: **{opts.get('n_expiries_scanned')} / "
                  f"{opts.get('n_expiries_total')}** 个未来到期日（全量，非抽样）")
     lines.append(f"- **IV 数据等级：{grade}**（FULL=ATM+偏斜齐 / SKEW_ONLY=仅偏斜 / "
@@ -1198,9 +1230,8 @@ def collect_one(
     health["get_stock_data"] = status
     blocks.append(f"## 1. 行情与价格结构\n\n```\n{price_block}\n```")
 
-    # --- 2. 技术指标 ---
-    ind_lines = []
-    for ind in TECH_INDICATORS:
+    # --- 2. 技术指标（线程池并发加速，严格保持输入顺序）---
+    def _fetch_ind(ind: str):
         st, txt = _safe_call("get_indicators", route, "get_indicators", ticker, ind, as_of, _INDICATOR_LOOKBACK)
         compact = _compact_series(txt)
         raw_st = st
@@ -1209,6 +1240,13 @@ def collect_one(
             # 正文有内容、但一行有效数据都没有 ⇒ 铁律 3 的「假绿」通道级形态，必须留痕
             log_gap(f"collect.indicator_empty:{ind}",
                     f"{ind} 通道返回正文但无有效数据行（已降级 unavailable）")
+        return ind, st, compact
+
+    with ThreadPoolExecutor(max_workers=min(len(TECH_INDICATORS), 6)) as ex:
+        ind_results = list(ex.map(_fetch_ind, TECH_INDICATORS))
+
+    ind_lines = []
+    for ind, st, compact in ind_results:
         health[f"indicator:{ind}"] = st
         ind_lines.append(f"### {ind}\n```\n{compact}\n```")
     blocks.append("## 2. 技术指标\n\n" + "\n\n".join(ind_lines))
@@ -1237,16 +1275,22 @@ def collect_one(
         + (f"\n```\n{sanity.strip()}\n```\n" if sanity else "")
     )
 
-    # --- 4. 三大财务报表 ---
-    for idx, (label, method, key) in enumerate(
-        (
-            ("利润表（年度）", "get_income_statement", "income"),
-            ("资产负债表（年度）", "get_balance_sheet", "balance"),
-            ("现金流量表（年度）", "get_cashflow", "cashflow"),
-        ),
-        1,
-    ):
+    # --- 4. 三大财务报表（并发拉取加速）---
+    _stmts = (
+        ("利润表（年度）", "get_income_statement", "income"),
+        ("资产负债表（年度）", "get_balance_sheet", "balance"),
+        ("现金流量表（年度）", "get_cashflow", "cashflow"),
+    )
+
+    def _fetch_stmt(item):
+        label, method, key = item
         st, txt = _safe_call(method, route, method, ticker, "annual")
+        return label, method, key, st, txt
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        stmt_results = list(ex.map(_fetch_stmt, _stmts))
+
+    for idx, (label, method, key, st, txt) in enumerate(stmt_results, 1):
         health[method] = st
         # 章节号必须细分（原实现三张表都写成 "## 4."，编号冲突）
         blocks.append(
@@ -1271,12 +1315,21 @@ def collect_one(
     # 且其内部窗口固定为最近 7 天，这里保持一致。
     if with_social:
         social_start = (dt.date.fromisoformat(as_of) - dt.timedelta(days=7)).isoformat()
-        social_lines = []
-        for label, fn in (
+        _soc_targets = (
             ("StockTwits", _stocktwits_block),
             ("Reddit", _reddit_block),
-        ):
+        )
+
+        def _fetch_soc(item):
+            label, fn = item
             st, txt = _safe_call(label, fn, ticker, social_start, as_of)
+            return label, st, txt
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            soc_results = list(ex.map(_fetch_soc, _soc_targets))
+
+        social_lines = []
+        for label, st, txt in soc_results:
             health[f"social:{label}"] = st
             social_lines.append(f"### {label}\n{txt}")
         # ★ 2026-10-30：**标称窗口 ≠ 有效覆盖**，必须把两者都写出来。
@@ -1318,6 +1371,13 @@ def collect_one(
     pm_lines = []
     for topic in PREDICTION_TOPICS:
         st, txt = _safe_call("get_prediction_markets", route, "get_prediction_markets", topic)
+        # ★ 2026-10-31：数据层失败时**返回字符串而不抛异常**，`_safe_call` 只能记 ok。
+        #   不识别标记的话，证据包里躺着一句「currently unavailable」，通道健康度却是绿的
+        #   —— 典型的假绿（实测：GOOG 2026-10-31 轮，Fed rate cut 403 仍报 35/35 全绿）。
+        if "<polymarket unavailable" in (txt or ""):
+            st = "unavailable"
+            log_gap(f"collect.prediction:{topic}",
+                    f"Polymarket 命题「{topic}」取数失败（网络错误，已重试 3 次）")
         health[f"prediction:{topic}"] = st
         pm_lines.append(f"### {topic}\n{txt}")
     blocks.append("## 9. 预测市场（Polymarket 隐含概率）\n\n" + "\n\n".join(pm_lines))
@@ -1365,6 +1425,9 @@ def collect_one(
             from wb_analysis.collect_index import fetch_option_structure
 
             opts = _retry(fetch_option_structure, ticker)
+            # 把 §1 的常规收盘价带进期权章节，供「spot vs 收盘」口径对账（见 _render_option_block）
+            if isinstance(opts, dict):
+                opts["session_close"] = stats.get("latest_close")
             if opts.get("error"):
                 health["option_structure"] = "error"
             else:

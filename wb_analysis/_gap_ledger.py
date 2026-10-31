@@ -64,6 +64,13 @@ RULES: dict[str, dict] = {
                       "blocks": "情绪只剩单一来源 ⇒ 置信度上限压到 Low",
                       "remedy": "该通道对机房 IP 常返回 403/空；不要为它反复重试",
                       "fallback": "Yahoo 新闻语气（口径不同）"},
+    # ★ 2026-10-31 新增：Polymarket 命题级失败此前**没有规则**，且数据层用「返回道歉文案」
+    #   代替抛异常 ⇒ 通道被记 ok、台账也无从归类（GOOG 2026-10-31 轮实测：Fed rate cut 403，
+    #   健康度仍 35/35 全绿）。现由 `collect.py` 识别 `<polymarket unavailable>` 标记并记缺口。
+    "prediction": {"kw": ["prediction", "Polymarket", "预测市场"], "cls": "A", "decisive": False,
+                   "blocks": "缺少该命题的市场隐含概率 ⇒ 「事件被定价到几成」只能靠新闻语气推断",
+                   "remedy": "Gamma public-search 偶发 403（上游 WAF 抖动，同秒重试即 200），已内置 3 次重试；仍失败则接受缺失",
+                   "fallback": "同主题的其它命题（如以「US recession」替代「Fed rate cut」只能给方向、不可替代）"},
     # ⚠️ remedy_file：补救产物一旦落地，该缺口即降级为「口径说明」而不再计为决定性缺口。
     #    否则台账会永远把「采集时缺过、事后已补齐」的通道报成未解决 —— 那会让简报被迫
     #    反复声明一个已不存在的问题（2026-10-03 NFLX 轮实测：§3 快照已由 supplement 补全，

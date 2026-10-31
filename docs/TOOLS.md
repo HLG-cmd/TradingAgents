@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-10-29 13:45
+- 生成时间：2026-10-31 03:52
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -99,6 +99,7 @@
 | `scripts/_normalize_eol.py` | 把工作区里被误写成 CRLF 的**文本文件**恢复为 LF（.bat/.ps1 例外，规范要求 crlf）。 | ./.venv/Scripts/python.exe scripts/_normalize_eol.py |
 | `scripts/_probe_baseline.py` | 确认任意标的当前美东时间与最近若干根日线，决定本轮分析基线（最新已收盘 bar）。 | ./.venv/Scripts/python.exe scripts/_probe_baseline.py [TICKER] |
 | `scripts/_prune_backup.py` | 清理本地回滚包目录（`.workbuddy-ai/backup/`）：**按前缀各留最新 N 个**。 | ./.venv/Scripts/python.exe scripts/_prune_backup.py [--apply] |
+| `scripts/_prune_cold_reports.py` | 历史旧报告直接清理与磁盘瘦身工具（按策略：直接删除，不进压缩包归档）。 | ./.venv/Scripts/python.exe scripts/_prune_cold_reports.py [--days 30] [--apply] |
 | `scripts/_scan_project.py` | 只读扫描整个项目的「产物堆积」情况（不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_scan_project.py |
 | `scripts/_scan_reports.py` | 只读扫描 `reports/` 与 `wb_analysis/` 的产物堆积情况，输出分类清单（不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_scan_reports.py |
 | `scripts/_verify_all.py` | 治理落地验收（只读，不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_verify_all.py [--quick] |

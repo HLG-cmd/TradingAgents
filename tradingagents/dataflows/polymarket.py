@@ -27,11 +27,28 @@ DEFAULT_LIMIT = 6
 
 
 def _request(path: str, params: dict) -> dict:
-    response = requests.get(
-        f"{GAMMA_BASE}/{path}", params=params, timeout=REQUEST_TIMEOUT
-    )
-    response.raise_for_status()
-    return response.json()
+    """GET with bounded retries.
+
+    ★ 2026-10-31 加：Gamma 的 ``public-search`` 会**偶发 403**（同一秒用同样的
+    URL 重试就 200，实测复现），属上游 WAF 的瞬时抖动，不是接口变更。原先一次
+    失败就直接返回「unavailable」，而调用方 `collect.py` 只看有没有抛异常，
+    于是该通道被记成 `ok` —— **假绿**（证据包里是错误文案，健康度却是绿的）。
+    这里补上与 `stocktwits.py` 同构的重试（3 次、1s/2s 退避）。
+    """
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = requests.get(
+                f"{GAMMA_BASE}/{path}", params=params, timeout=REQUEST_TIMEOUT
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as exc:  # 含 HTTPError / Timeout / ConnErr
+            last_exc = exc
+            if attempt < 2:
+                import time
+                time.sleep(1.0 * (attempt + 1))
+    raise last_exc  # type: ignore[misc]
 
 
 def _parse_json_list(value) -> list:
@@ -86,9 +103,13 @@ def get_prediction_markets(topic: str, limit: int | None = None) -> str:
         data = _request("public-search", {"q": topic, "limit_per_type": 20})
     except requests.RequestException as e:
         logger.warning("Polymarket search failed for %r: %s", topic, e)
+        # ★ 2026-10-31：补一个**机器可读**的失败标记。原先只有自然语言文案，
+        #   `collect.py` 无法区分「拿到了真数据」与「拿到了一句道歉」⇒ 通道假绿。
+        #   标记格式与 `stocktwits.py` 的 `<stocktwits unavailable: ...>` 同构。
         return (
             f"Polymarket data is currently unavailable (network error: {e}). "
-            f"Proceed without prediction-market signal for '{topic}'."
+            f"Proceed without prediction-market signal for '{topic}'.\n"
+            f"<polymarket unavailable: {type(e).__name__}>"
         )
 
     now = datetime.now(timezone.utc)
