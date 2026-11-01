@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import pytest
+import requests
 
 import tradingagents.dataflows.config as config_module
 import tradingagents.default_config as default_config
@@ -229,6 +230,65 @@ class FredRoutingTests(unittest.TestCase):
         ):
             out = interface.route_to_vendor("get_macro_indicators", "cpi", "2026-06-01", 365)
         self.assertIn("DATA_UNAVAILABLE", out)
+
+
+@pytest.mark.unit
+class FredRetryTests(unittest.TestCase):
+    """5xx / 连接类错误必须重试，4xx 必须立即失败。
+
+    ★ 2026-11-01 事故：FRED 进入「参数校验正常、业务请求一律 500」的风暴时，
+    `_request` 原本**没有任何重试**；而 `route_to_vendor` 会把异常降级成一句
+    "Optional macro_data unavailable" **字符串**返回 ⇒ 外层 `_safe_call` 认为调用
+    成功，它自己的 3 次重试**永不触发** ⇒ 5 条宏观通道整片丢失。
+    实测同一请求隔 3 秒重试即 200，所以这是完全可救的损失。
+    """
+
+    def setUp(self):
+        patcher_sleep = mock.patch.object(fred.time, "sleep", return_value=None)
+        patcher_sleep.start()
+        self.addCleanup(patcher_sleep.stop)
+        patcher_key = mock.patch.object(fred, "get_api_key", return_value="k" * 32)
+        patcher_key.start()
+        self.addCleanup(patcher_key.stop)
+
+    @staticmethod
+    def _resp(status: int):
+        resp = mock.Mock()
+        resp.status_code = status
+        resp.json.return_value = {"ok": status}
+        resp.text = "{}"
+        return resp
+
+    def test_retries_5xx_then_succeeds(self):
+        err = requests.HTTPError("500 Server Error: Internal Server Error for url: ***")
+        with mock.patch.object(
+            fred, "get_scrubbed", side_effect=[err, err, self._resp(200)]
+        ) as called:
+            self.assertEqual(fred._request("series", {"series_id": "DGS10"}), {"ok": 200})
+        self.assertEqual(called.call_count, 3)
+
+    def test_retries_connection_error(self):
+        err = requests.ConnectionError("connection reset")
+        with mock.patch.object(
+            fred, "get_scrubbed", side_effect=[err, self._resp(200)]
+        ) as called:
+            fred._request("series", {"series_id": "DGS10"})
+        self.assertEqual(called.call_count, 2)
+
+    def test_does_not_retry_4xx(self):
+        # 403/404 属参数或鉴权错，重试只会把错误拖长，必须立刻上抛
+        err = requests.HTTPError("403 Client Error: Forbidden for url: ***")
+        with mock.patch.object(fred, "get_scrubbed", side_effect=err) as called:
+            with self.assertRaises(requests.HTTPError):
+                fred._request("series", {"series_id": "DGS10"})
+        self.assertEqual(called.call_count, 1)
+
+    def test_gives_up_after_budget(self):
+        err = requests.HTTPError("500 Server Error: Internal Server Error for url: ***")
+        with mock.patch.object(fred, "get_scrubbed", side_effect=err) as called:
+            with self.assertRaises(requests.HTTPError):
+                fred._request("series", {"series_id": "DGS10"})
+        self.assertEqual(called.call_count, fred.RETRYABLE_ATTEMPTS)
 
 
 if __name__ == "__main__":

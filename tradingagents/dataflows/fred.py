@@ -10,9 +10,12 @@ the routing layer treats it as "unavailable" rather than a hard crash.
 """
 import logging
 import os
+import re
+import time
 from datetime import datetime, timedelta
 
 import pytz
+import requests
 
 from .errors import VendorNotConfiguredError
 from .net import get_scrubbed
@@ -132,6 +135,35 @@ def _fred_today() -> str:
     return datetime.now(FRED_TZ).strftime("%Y-%m-%d")
 
 
+#: 可重试错误的默认重试预算。★ 2026-11-01 新增，起因是一次实测事故：
+#:   NVDA 2026-11-01 轮采集时 FRED 进入「5xx 风暴」——参数校验（400）仍然正常，
+#:   但任何合法查询都返回 500，且**同一请求重试一次就成功**（实测 DGS10 首次 500、
+#:   3 秒后 200；FEDFUNDS 首次 200）。原实现 `_request` **没有任何重试**，而路由层
+#:   `route_to_vendor` 会把异常降级成一句 "Optional macro_data unavailable" 字符串
+#:   返回 ⇒ 外层 `_safe_call` 认为调用成功、它的 3 次重试**永远不触发**。
+#:   结果是 5 条宏观通道整片丢失，而健康度如实报 unavailable（不是假绿，但完全可以救）。
+#:   重试放在这里（请求层）而不是外层，因为降级发生在两者之间。
+#:   ★ 2026-11-01 二次实测：4 次（累计约 10 秒）仍不足以穿过这场风暴 ——
+#:   同一轮 5 条序列里仍有 2 条全败。改为 6 次（累计约 46 秒），代价是 FRED
+#:   完全宕机时整条宏观块多花 ~4 分钟；换来的是「偶发 500」不再变成数据缺口。
+RETRYABLE_ATTEMPTS = 6
+RETRY_BACKOFF = 1.5  # 秒；第 n 次退避 = RETRY_BACKOFF * 2**n
+
+
+def _retryable(exc: Exception) -> bool:
+    """5xx 与连接类错误可重试；4xx（参数 / 鉴权错）重试无意义，立即上抛。
+
+    ⚠️ 不能读 ``exc.response.status_code`` —— ``get_scrubbed`` 刻意**剥离**了
+    request/response（它们持有带 key 的 URL），所以状态码只能从异常文本解析。
+    """
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return True
+    if isinstance(exc, requests.HTTPError):
+        m = re.match(r"\s*(\d{3})\b", str(exc))
+        return bool(m) and m.group(1).startswith("5")
+    return False
+
+
 def _request(path: str, params: dict) -> dict:
     """GET a FRED endpoint, surfacing FRED's JSON error body on a bad request."""
     api_key = get_api_key()
@@ -139,13 +171,27 @@ def _request(path: str, params: dict) -> dict:
     #   写进 HTTPError / ConnectionError / Timeout 的文本 ⇒ key 进日志与 traceback。
     #   统一走 get_scrubbed：同类异常重抛、key 打码、不携带 request/response/异常链。
     #   400 走 passthrough，交给下面的 JSON 错误体解析（保持原有可读报错）。
-    response = get_scrubbed(
-        f"{FRED_API_BASE}/{path}",
-        params={**params, "api_key": api_key, "file_type": "json"},
-        timeout=REQUEST_TIMEOUT,
-        secret=api_key,
-        passthrough=(400,),
-    )
+    last_exc: Exception | None = None
+    for attempt in range(RETRYABLE_ATTEMPTS):
+        try:
+            response = get_scrubbed(
+                f"{FRED_API_BASE}/{path}",
+                params={**params, "api_key": api_key, "file_type": "json"},
+                timeout=REQUEST_TIMEOUT,
+                secret=api_key,
+                passthrough=(400,),
+            )
+            break
+        except Exception as exc:  # noqa: BLE001 —— 按 _retryable 分派，其余原样上抛
+            last_exc = exc
+            if not _retryable(exc) or attempt == RETRYABLE_ATTEMPTS - 1:
+                raise
+            delay = RETRY_BACKOFF * (2 ** attempt)
+            logger.warning("FRED %s 第 %d 次失败（%s），%.1fs 后重试",
+                           path, attempt + 1, type(exc).__name__, delay)
+            time.sleep(delay)
+    else:  # pragma: no cover —— 循环必然 break 或 raise
+        raise last_exc  # type: ignore[misc]
     # FRED returns 400 with a JSON {"error_message": ...} for unknown series IDs
     # or malformed params; turn that into a clear, actionable error.
     if response.status_code == 400:
