@@ -46,25 +46,6 @@ ANALYSIS = ROOT / "wb_analysis" / "analysis"
 SKIP_DIRS = FUNC_DIRS
 
 
-def read_ratings(tree: Path) -> dict:
-    """从渲染后的报告树里还原三个关键评级。"""
-    def pick(rel: str) -> str:
-        p = tree / rel
-        if not p.exists():
-            return "—"
-        txt = p.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r"\*\*(?:Recommendation|Rating)\*\*:\s*\**(\w+)", txt)
-        if m:
-            return m.group(1)
-        # 交易员末行正则取自 `_contract`（原名内联字面量，2026-10-10 收敛）；
-        # 宽松版抓 `(\w+)`、只用于**取值**，与校验用的严格版语义不同、不可互换。
-        m = PROPOSAL_RE.search(txt)
-        return m.group(1) if m else "—"
-    return {"manager": pick("2_research/manager.md"),
-            "trader": pick("3_trading/trader.md"),
-            "pm": pick("5_portfolio/decision.md")}
-
-
 def _zip_text(zp: Path, name: str) -> str | None:
     """从审计包 `_source.zip` 里读一个条目；不存在 / 坏包返回 None。
 
@@ -86,6 +67,30 @@ def _zip_text(zp: Path, name: str) -> str | None:
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+def read_ratings(tree: Path) -> dict:
+    """从渲染后的报告树里还原三个关键评级。支持磁盘切片文件与树内 _source.zip 回退。"""
+    def pick(rel: str) -> str:
+        p = tree / rel
+        txt = None
+        if p.exists():
+            txt = p.read_text(encoding="utf-8", errors="replace")
+        else:
+            # 回退：当冷报告已执行切片瘦身时，从树内审计包 _source.zip 读取
+            txt = _zip_text(tree / "_source.zip", rel)
+        if not txt:
+            return "—"
+        m = re.search(r"\*\*(?:Recommendation|Rating)\*\*:\s*\**(\w+)", txt)
+        if m:
+            return m.group(1)
+        # 交易员末行正则取自 `_contract`（原名内联字面量，2026-10-10 收敛）；
+        # 宽松版抓 `(\w+)`、只用于**取值**，与校验用的严格版语义不同、不可互换。
+        m = PROPOSAL_RE.search(txt)
+        return m.group(1) if m else "—"
+    return {"manager": pick("2_research/manager.md"),
+            "trader": pick("3_trading/trader.md"),
+            "pm": pick("5_portfolio/decision.md")}
 
 
 def _manifest_has(tree: Path, prefix: str) -> bool:
