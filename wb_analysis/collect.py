@@ -169,6 +169,29 @@ _PLACEHOLDER_MARKERS = (
 # 注意：正文回填后宏观新闻可能个别条目仍只有标题，这不影响该通道判 ok ——
 # 只要**至少有一条**内容，就该算成功。故这里只匹配「整段为空」的空态串。
 
+#: 以「文本化异常」**开头**的通道返回（★ 2026-11-02 新增，NDX/NVDA 两轮实测）。
+#:
+#: 为什么必须单独一套**前缀**判据：`tradingagents/dataflows` 里有 7 处在 `except`
+#: 分支 `return f"Error retrieving ..."` / `return f"Error fetching ..."`，
+#: stockstats 指标路径另有 4 处 `return f"Error: ..."`。这些返回**既不抛异常、
+#: 也不含 `_PLACEHOLDER_MARKERS` 里的任何占位串** ⇒ 原 `_safe_call` 一律记 `ok`：
+#: 健康度照报全绿，而证据包里躺着
+#: `Error retrieving income statement for NVDA: ConnectionError(...)`。
+#:
+#: 这是同一类漏洞的**第三个面**（前两个面都已修）：
+#:   · 2026-09-17 —— StockTwits 失败返回 `<stocktwits unavailable: ...>` 占位串；
+#:   · 2026-10-08 —— 新闻通道失败返回 `No news found for X` 自然语言空态；
+#:   · 2026-11-02 —— dataflows 失败返回 `Error retrieving ...` 文本化异常。
+#: 共同点：**失败被包装成人类可读的字符串**，而调用方只看「有没有抛错」。
+#:
+#: 为什么用 `startswith` 而不是子串：这些签名出现在**整段返回的开头**；
+#: 若按子串匹配，会误伤正文里恰好写到 "error retrieving" 的新闻或研报段落。
+_ERROR_PREFIXES: tuple[str, ...] = (
+    "error retrieving",
+    "error fetching",
+    "error:",
+)
+
 
 def _get_router():
     """延迟导入，避免无关调用时的加载开销与循环导入。"""
@@ -1141,6 +1164,14 @@ def _safe_call(name: str, fn, *args, retries: int = _NET_RETRIES) -> tuple[str, 
                 return "unavailable", text
             low = text.lower()
             if any(marker in low for marker in _PLACEHOLDER_MARKERS):
+                return "unavailable", text
+            # ★ 2026-11-02：**文本化异常**与**空返回**都不是成功（见 `_ERROR_PREFIXES`）。
+            #   在此之前这两种情形都会被记成 ok —— 证据包里有一段 `Error retrieving ...`
+            #   或干脆什么都没有，健康度却报全绿。这是本文件里第三处「假绿」入口。
+            head = low.lstrip()
+            if head.startswith(_ERROR_PREFIXES):
+                return "unavailable", text
+            if not head:
                 return "unavailable", text
             return "ok", text
         except Exception as exc:  # noqa: BLE001

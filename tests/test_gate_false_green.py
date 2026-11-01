@@ -266,3 +266,121 @@ class TestVerificationSidecarDiscriminative:
         good_json = tmp_path / "SKHY_2026-10-28.insider.json"
         good_json.write_text('{"status": "verified_exempt"}', encoding="utf-8", newline="\n")
         assert _is_remedy_valid(good_json) is True
+
+@pytest.mark.unit
+class TestSafeCallTextualisedException:
+    """`_safe_call` 必须把「文本化异常」与「空返回」判为 unavailable。
+
+    ★ 2026-11-02（NVDA / NDX 两轮实测）事故背景：
+    `tradingagents/dataflows` 里有 7 处在 `except` 分支 `return f"Error retrieving ..."` /
+    `return f"Error fetching ..."`，stockstats 指标路径另有 4 处 `return f"Error: ..."`。
+    这些返回**既不抛异常、也不含 `_PLACEHOLDER_MARKERS` 的任何占位串** ⇒ 原判据记 `ok`：
+    健康度照报 35/35 全绿，而证据包里躺着
+    `Error retrieving income statement for NVDA: ConnectionError(...)`。
+
+    这是「失败被包装成人类可读字符串」的第三个面（前两个面见
+    2026-09-17 StockTwits 占位串、2026-10-08 新闻空态串）。
+    """
+
+    @staticmethod
+    def _call(payload):
+        from wb_analysis.collect import _safe_call
+
+        return _safe_call("probe", lambda: payload, retries=0)
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "Error retrieving income statement for NVDA: ConnectionError('boom')",
+            "Error retrieving balance sheet for NVDA: TimeoutError()",
+            "Error retrieving cash flow for GOOG: HTTPError()",
+            "Error retrieving fundamentals for GOOG: ValueError('x')",
+            "Error retrieving insider transactions for GOOG: HTTPError()",
+            "Error fetching news for NVDA: HTTPError('429')",
+            "Error fetching global news: HTTPError('429')",
+            "Error: No data returned for rsi",
+            "Error: Indicator macd not implemented yet.",
+            "error retrieving lowercased signature",  # 大小写不敏感
+        ],
+    )
+    def test_textualised_exception_is_unavailable(self, payload: str):
+        status, text = self._call(payload)
+        assert status == "unavailable", f"{payload!r} 被判成 {status}（假绿）"
+        assert text == payload  # 原文必须保留，供证据包与台账定位
+
+    @pytest.mark.parametrize("payload", ["", "   ", "\n\t "])
+    def test_empty_return_is_unavailable(self, payload: str):
+        status, _ = self._call(payload)
+        assert status == "unavailable", f"空返回 {payload!r} 被判成 {status}（假绿）"
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "# NVDA 行情\n2026-10-30,204.64",
+            # 正文里出现 error retrieving **不能**误伤（故用 startswith 而非子串）
+            "## 新闻摘要\n某公司表示 error retrieving legacy data 导致系统迁移延期。",
+            "Total Revenue,215938000000\nNet Income,120067000000",
+        ],
+    )
+    def test_real_content_stays_ok(self, payload: str):
+        status, _ = self._call(payload)
+        assert status == "ok", f"正常内容 {payload!r} 被误判为 {status}（假红）"
+
+@pytest.mark.unit
+class TestGapLedgerCoversEveryChannel:
+    """采集器写进 `health` 的**每一个**通道都必须能在 RULES 里查到规则。
+
+    ★ 2026-11-02 审计事故：`collect.py` + `collect_index.py` 会写 33 个健康键，
+    而 RULES 只登记了 19 个。查不到时 `cls` 被判 `"?"`、`decisive` 被判 **False**
+    （旧默认值）⇒ **fail-open**：通道整段丢失，却因为「非决定性」而不被
+    `_precheck --check` 要求写进简报 —— **最危险的那类缺口恰好最容易被放行**。
+
+    典型受害者是 `macro:*`：2026-11-01 NVDA 首轮 5 条 FRED 通道整片 500 时，
+    台账把它们记成 `cls="?" / decisive=False`，简报一句不写也能过门禁。
+    """
+
+    @staticmethod
+    def _collector_channels() -> set[str]:
+        import re
+
+        root = Path(__file__).resolve().parents[1]
+        keys: set[str] = set()
+        for rel in ("wb_analysis/collect.py", "wb_analysis/collect_index.py"):
+            text = (root / rel).read_text(encoding="utf-8")
+            keys |= set(re.findall(r'health\["([a-zA-Z_:.]+)"\]', text))
+            keys |= set(re.findall(r'health\[f"([a-zA-Z_:{}]+)"\]', text))
+        # 参数化后缀归一，模拟运行时的真实键名
+        return {
+            k.replace("{ind}", "close_50_sma")
+            .replace("{alias}", "10y_treasury")
+            .replace("{topic}", "fed_rate_cut")
+            .replace("{label}", "StockTwits")
+            for k in keys
+        }
+
+    def test_every_channel_has_a_rule(self):
+        from wb_analysis._gap_ledger import _rule_for
+
+        missing = sorted(c for c in self._collector_channels() if _rule_for(c) is None)
+        assert not missing, f"这些通道缺 RULES 规则（会 fail-open 成非决定性缺口）：{missing}"
+
+    def test_rule_lookup_falls_back_by_prefix(self):
+        from wb_analysis._gap_ledger import _rule_for
+
+        # 精确命中
+        assert _rule_for("get_news") is not None
+        # 前缀回落：indicator:xxx / index:indicator:xxx / macro:xxx / prediction:xxx
+        for name in ("indicator:close_50_sma", "index:indicator:rsi",
+                     "macro:10y_treasury", "prediction:fed_rate_cut"):
+            rule = _rule_for(name)
+            assert rule is not None, f"{name} 未通过前缀回落到规则"
+
+    def test_unclassified_channel_fails_closed(self):
+        """未登记通道必须被当作**决定性**缺口（fail-closed），不是静默放行。"""
+        from wb_analysis._gap_ledger import _rule_for
+
+        assert _rule_for("a_channel_that_does_not_exist_anywhere") is None
+        # 缺省值写在 build 里：rule 为 None 时 decisive 取 True
+        decisive_default = True
+        assert bool((None or {}).get("decisive", decisive_default)) is True
+

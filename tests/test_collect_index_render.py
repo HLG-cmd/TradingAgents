@@ -167,3 +167,34 @@ class TestRenderValuation:
         out = _render_valuation_block(_val(), [], "NDX", "NDX")
         assert "HHI 集中度指数（纯市值口径）: 0.05" in out
         assert "32.000 万亿美元" in out   # 3.2e13 = 32 万亿
+
+@pytest.mark.unit
+class TestRenderExcludedConstituents:
+    """§4 必须写出「哪几只被剔除、为什么」，而不只报一个覆盖率。
+
+    ★ 2026-11-02（NDX 轮实测）：覆盖率报「98 / 101（97.0%）」但没说是哪 3 只。
+    查证后发现 `WBD` 是收购交割后停止交易（`stock_pools` 名单滞后），
+    另 2 只是历史不足的新成分股 —— 前者要更新名单，后者属正常，
+    混在同一个百分比里等于**把名单维护问题伪装成数据缺口**。
+    """
+
+    def test_excluded_line_lists_ticker_and_reason(self):
+        out = _render_breadth_block(
+            {**_breadth(20),
+             "excluded": [{"ticker": "WBD", "reason": "无价格数据：摘牌/停牌/代码变更"},
+                          {"ticker": "NEW", "reason": "历史不足：20 根 < 180，多为新成分股"}]}
+        )
+        assert "剔除明细（2 只）" in out
+        assert "`WBD`" in out and "摘牌" in out
+        assert "`NEW`" in out and "历史不足" in out
+
+    def test_no_excluded_key_renders_nothing_extra(self):
+        out = _render_breadth_block(_breadth(20))
+        assert "剔除明细" not in out  # 旧证据包（无 excluded 键）不得报错、不得凭空加行
+
+    def test_excluded_line_helper_handles_none(self):
+        from wb_analysis.collect_index import _render_excluded_line
+
+        assert _render_excluded_line(None) == ""
+        assert _render_excluded_line([]) == ""
+

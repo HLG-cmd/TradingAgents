@@ -559,7 +559,16 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1316
+BASELINE_PASSED = 1338
+# ★ 2026-11-02 上调：1316 → 1338。依据＝实测「1338 passed」。
+#   增量 22 项，对应本轮「数据不全」专项治理（三处 fail-open 修补）：
+#   · `test_gate_false_green.py::TestSafeCallTextualisedException`（16 项）——
+#     `_safe_call` 把「文本化异常」`Error retrieving/fetching/Error:` 与**空返回**
+#     判为 unavailable（此前一律记 ok，健康度报全绿而证据包是空的）；
+#   · `test_gate_false_green.py::TestGapLedgerCoversEveryChannel`（3 项）——
+#     采集器写入的**每一个** health 键都必须有 RULES 规则；未登记时 fail-closed；
+#   · `test_collect_index_render.py::TestRenderExcludedConstituents`（3 项）——
+#     §4 必须写出被剔除成分股的**代码与原因**，不只报覆盖率。
 # ★ 2026-11-01 上调：1312 → 1316。依据＝实测「1316 passed」。
 #   增量 4 项：`tests/test_fred.py::FredRetryTests`（4 项，锁定 FRED 请求层
 #   5xx/连接错误重试、4xx 不重试、预算耗尽后上抛 —— 对应 2026-11-01 的

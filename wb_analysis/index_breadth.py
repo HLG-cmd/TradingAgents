@@ -95,12 +95,25 @@ def compute_breadth(tickers: list[str]) -> dict:
     if close is None:
         return {"error": "成分股价格下载全部失败"}
 
+    # ★ 2026-11-02：被剔除的成分股**必须留名留因**，不能只留一个 n_valid 计数。
+    #
+    # 背景（NDX_2026-11-01 实测）：覆盖率报了「98 / 101（97.0%）」，但**没说是哪 3 只**。
+    # 查下去才发现其中 `WBD` 是因派蒙天舞收购交割而**停止交易**（yfinance 报
+    # `possibly delisted`）—— 这既不是采集失败，也不是上游缺数据，而是
+    # **`stock_pools.NASDAQ_100` 静态名单滞后**。三种成因的处置完全不同：
+    #   · 摘牌   ⇒ 应更新成分股池（不改判据）
+    #   · 历史短 ⇒ 新成分股，正常，声明即可
+    #   · 取数失败 ⇒ 真缺口，须重采
+    # 只报总数会让下游（和人工复核）把「名单滞后」误读成「数据不全」。
+    excluded: list[dict] = []
     recs = []
     for tk in tickers:
         if tk not in close.columns:
+            excluded.append({"ticker": tk, "reason": "无价格数据：摘牌/停牌/代码变更"})
             continue
         c = close[tk].dropna()
         if len(c) < 180:
+            excluded.append({"ticker": tk, "reason": f"历史不足：{len(c)} 根 < 180，多为新成分股"})
             continue
         last = float(c.iloc[-1])
         sma50 = float(c.rolling(50).mean().iloc[-1])
@@ -129,6 +142,8 @@ def compute_breadth(tickers: list[str]) -> dict:
     return {
         "n_universe": len(tickers),
         "n_valid": n,
+        # ★ 2026-11-02：剔除明细（ticker + 原因），供 §4 渲染与缺口台账引用。
+        "excluded": excluded,
         "pct_above_200sma": _pct(df["above_200"]),
         "pct_above_50sma": _pct(df["above_50"]),
         "pct_up_20d": _pct(df["ret20"] > 0),

@@ -391,10 +391,165 @@ RULES["etf_holdings"] = {
     "fallback": "底层商品现货（Au99.99 / 伦敦金）价格与契约要素",
 }
 
+# ★ 2026-11-02：补齐「采集器会写进 health、但 RULES 里查不到」的通道。
+#
+# 背景（NVDA / NDX 两轮实测审计）：`collect.py` + `collect_index.py` 一共会写 33 个
+# 健康键，而 RULES 只登记了其中 19 个。查不到时 `RULES.get(name)` 返回 None ⇒
+# `cls` 被判成 `"?"`、`decisive` 被判成 **False**（旧默认值）⇒ **fail-open**：
+# 该通道整段丢失，却因为「非决定性」而不被 `_precheck --check` 要求写进简报。
+# 也就是说：**最危险的那类缺口（没人认得它）恰好最容易被放行。**
+# 本例最典型的是 `macro:*` —— 2026-11-01 NVDA 首轮 5 条 FRED 通道整片 500 时，
+# 台账把它们记成 `cls="?" / decisive=False`，简报一句不写也能过门禁。
+#
+# 两条修正同时落地，缺一不可：
+#   1. 本段**逐条登记**，让每个通道都有明确类别与阻断说明；
+#   2. `_rule_for()` 增加前缀回落，`decisive` 的缺省改为 **True**（fail-closed）——
+#      今后任何新通道漏登记，都会被当作决定性缺口逼进简报，而不是悄悄放行。
+RULES["index:get_stock_data"] = {
+    "kw": ["index:get_stock_data", "指数行情", "指数价格序列"],
+    "cls": "A", "decisive": True,
+    "blocks": "指数自身的日线序列缺失 ⇒ **收盘价、均线、布林、ATR、52 周高低全部不可定**，"
+              "价位与止损无处锚定，方向判断失去唯一合法的价格口径",
+    "remedy": "重采该通道；若上游持续失败，改用 ETF 代理（QQQ/SPY）**仅作方向参照**，"
+              "并声明「指数点位不可由代理换算」",
+    "fallback": "无 —— 指数点位没有等价替代品",
+}
+
+# 单个技术指标。`{ind}` 由 `_rule_for()` 前缀回落命中。
+RULES["indicator"] = {
+    "kw": ["indicator", "技术指标", "指标整段不可用"],
+    "cls": "B", "decisive": False,
+    "blocks": "该指标整段无有效值 ⇒ 若为 `close_50_sma` / `close_200_sma` / `close_10_ema` / "
+              "`boll` / `atr` 之一，趋势分界与止损锚点退化（其余指标可交叉佐证，不单独阻断）",
+    "remedy": "重采该指标；或换窗口长度重算并声明「窗口已变更」",
+    "fallback": "同族指标的相邻窗口（如 50SMA↔60SMA）—— 必须在简报声明口径差异",
+}
+RULES["index:indicator"] = RULES["indicator"]
+
+# 指数级：成分股聚合估值（NDX/SPX 的 PE、ERP、Forward PE 全部由它派生）。
+RULES["aggregate_valuation"] = {
+    "kw": ["aggregate_valuation", "聚合估值", "成分股聚合 PE"],
+    "cls": "A", "decisive": True,
+    "blocks": "无成分股聚合估值 ⇒ **PE / Forward PE / PB / PS / ERP / 盈利收益率全部不可算**，"
+              "估值端只能定性描述，任何「贵/便宜」的判断都失去数字依据",
+    "remedy": "重采成分股基本面并重新聚合；样本覆盖率 < 90% 时不得出聚合倍数",
+    "fallback": "ETF 代理（QQQ/SPY）自身 PE —— ⚠️ 与聚合口径**不可互换**（PB 尤其："
+                "ETF 的 PB 是「每份价格/每份账面值」，与成分股权益无关）",
+}
+
+RULES["breadth"] = {
+    "kw": ["breadth", "市场广度", "站上 200SMA 比例", "涨跌家数"],
+    "cls": "A", "decisive": True,
+    "blocks": "无市场广度 ⇒ **无法区分「普跌」与「权重拖累」**，"
+              "而这两者对结论的方向含义相反（前者是趋势破坏，后者是结构换轨）",
+    "remedy": "重采成分股日线并重算广度；样本覆盖率 < 90% 时须声明",
+    "fallback": "等权指数 / 中位成分股收益 —— 只能替代「广度」的一半语义",
+}
+
+RULES["constituents:info"] = {
+    "kw": ["constituents:info", "成分股基本面", "成分股池"],
+    "cls": "B", "decisive": False,
+    "blocks": "成分股基本面取数失败 ⇒ 聚合估值随之缺失（该情形由 `aggregate_valuation` "
+              "单独记为决定性缺口，此处不重复计数）",
+    "remedy": "重采；或缩小样本并在简报声明覆盖率",
+    "fallback": "—",
+}
+
+RULES["constituents:insiders"] = {
+    "kw": ["constituents:insiders", "成分股内部人", "内部人聚合"],
+    "cls": "B", "decisive": False,
+    "blocks": "无成分股内部人聚合 ⇒ 失去「指数级内部人态度」这一辅助信号；"
+              "价格、估值、广度均不受影响",
+    "remedy": "重采权重股内部人交易",
+    "fallback": "—（该信号本身只是情绪佐证，无替代必要）",
+}
+
+RULES["etf:get_fundamentals"] = {
+    "kw": ["etf:get_fundamentals", "ETF 快照", "QQQ 快照"],
+    "cls": "B", "decisive": False,
+    "blocks": "ETF 代理快照缺失 ⇒ 少一套交叉校验；**指数估值走聚合口径，不依赖 ETF 快照**",
+    "remedy": "重采 ETF 快照",
+    "fallback": "成分股聚合口径（本就是主口径）",
+}
+
+RULES["etf:top_holdings"] = {
+    "kw": ["etf:top_holdings", "前十大权重", "官方权重"],
+    "cls": "B", "decisive": False,
+    "blocks": "无 ETF 公布的前十大权重 ⇒ 集中度只能用纯市值口径推算，"
+              "与官方修正口径可能差 20pp 量级（NDX 实测 46.68% vs 68.24%）",
+    "remedy": "重采 ETF 持仓；不可用则明确声明「本次集中度为纯市值口径」",
+    "fallback": "纯市值前十合计 —— ⚠️ `OFFICIAL_TOP10_FALLBACK` 常量是历史快照、"
+                "会漂移，引用必须声明「兜底常量，非当期值」",
+}
+
+RULES["etf:option_structure"] = {
+    "kw": ["etf:option_structure", "期权结构", "QQQ 期权"],
+    "cls": "A", "decisive": False,
+    "blocks": "无 ETF 代理期权结构 ⇒ 失去「市场如何为下行定价」的**唯一**量化证据"
+              "（指数本身无期权）；价格与估值不受影响",
+    "remedy": "改在美东 09:30–16:00 常规时段重采（CBOE 快照在非交易日不刷新）",
+    "fallback": "波动率代理 ^VIX / ^VXN（只能给波动率水平，给不出偏斜与期限结构）",
+}
+
+RULES["get_global_news"] = {
+    "kw": ["get_global_news", "宏观新闻", "全球市场新闻"],
+    "cls": "B", "decisive": False,
+    "blocks": "无宏观新闻 ⇒ 政策/地缘的当期叙事缺失；宏观数字（§11 FRED）与跨资产（§14）不受影响",
+    "remedy": "重采；或改抓替代源并声明来源变更",
+    "fallback": "§11 宏观指标 + §14 跨资产（只给数字，给不出事件叙事）",
+}
+
+RULES["get_insider_transactions"] = {
+    "kw": ["get_insider_transactions", "内部人交易", "高管增减持"],
+    "cls": "B", "decisive": False,
+    "blocks": "无个股内部人交易 ⇒ 少一个辅助信号；价格、财报、估值不受影响",
+    "remedy": "重采（SEC Form 4 可作独立源）",
+    "fallback": "—（该信号只是情绪佐证）",
+}
+
+RULES["vol_proxies"] = {
+    "kw": ["vol_proxies", "波动率代理", "债券代理", "^VIX", "^TNX"],
+    "cls": "B", "decisive": False,
+    "blocks": "无波动率/债券代理 ⇒ FRED 一旦同时缺失，波动率环境与无风险利率将**双双没有当日口径**",
+    "remedy": "重采代理通道；它与 FRED 是互为备份关系，两者同时失败才升级为决定性缺口",
+    "fallback": "FRED 主口径（`macro:*`）",
+}
+
+# 宏观：`macro:10y_treasury` / `macro:cpi` / … 统一按通道名前缀回落到这一条。
+# 10Y 与 VIX 直接进 ERP 与波动率判断，故整体判为决定性。
+RULES["macro"] = {
+    "kw": ["macro", "宏观指标", "FRED", "10Y 美债", "DGS10", "FEDFUNDS"],
+    "cls": "A", "decisive": True,
+    "blocks": "该条宏观序列缺失 ⇒ **ERP（盈利收益率 − 10Y）无法计算**、或通胀/就业/波动率的"
+              "当期口径缺失 ⇒ 估值端只能停在绝对倍数，做不出「相对无风险利率贵不贵」的判断",
+    "remedy": "重采；FRED 5xx 风暴已在请求层加 6 次指数退避（2026-11-01），仍失败则改采 "
+              "ALFRED / BLS / 财政部替代源并声明来源变更",
+    "fallback": "§12 波动率与债券代理（^VIX / ^VXN / ^TNX）—— ⚠️ 口径不同，只能给方向",
+}
+# `prediction:*` 同理按前缀回落到既有的 `prediction` 规则（见 `_rule_for`）。
+
+
+def _rule_for(name: str) -> dict | None:
+    """按通道名取规则：先精确命中，再按 `:` 分段做**最长前缀**回落。
+
+    为什么需要（2026-11-02）：采集器写进 `health` 的键带参数后缀
+    （`indicator:close_50_sma`、`macro:10y_treasury`、`prediction:fed_rate_cut`、
+    `index:indicator:rsi`），而 RULES 只能按语义族登记一份。原实现 `RULES.get(name)`
+    精确查表 ⇒ 这些键**全部落空**、被记成 `cls="?" / decisive=False`。
+    """
+    if name in RULES:
+        return RULES[name]
+    parts = name.split(":")
+    while parts:
+        parts.pop()
+        cand = ":".join(parts)
+        if cand in RULES:
+            return RULES[cand]
+    return None
+
+
 BODY_NOTE = {"stale": "报价陈旧（超过新鲜度闸门）", "unavailable": "通道不可用", "missing": "无数据",
              "empty": "返回为空", "N/A": "上游未提供"}
-
-
 _VALID_REMEDY_STATUS = {"verified", "calibrated", "verified_exempt", "resolved"}
 
 
@@ -733,10 +888,14 @@ def build(ticker: str, date: str) -> dict:
         except OSError:
             pass
     for name, status in info["channels"]:
-        rule = RULES.get(name)
+        # ★ 2026-11-02：改用 `_rule_for`（精确 + 前缀回落），且 `decisive` 缺省 **True**。
+        #   原实现 `RULES.get(name)` 精确查表 + `decisive` 缺省 False ⇒ fail-open：
+        #   未登记的通道（当时有 14 个，含 `macro:*` 与 `index:get_stock_data`）
+        #   整段丢失却因「非决定性」而不被门禁要求写进简报。
+        rule = _rule_for(name)
         g = {"channel": name, "status": status,
              "cls": (rule or {}).get("cls", "?"),
-             "decisive": bool((rule or {}).get("decisive", False)),
+             "decisive": bool((rule or {}).get("decisive", True)),
              "blocks": (rule or {}).get("blocks", "**未归类：请把该通道登记进 _gap_ledger.py 的 RULES 表**"),
              "remedy": (rule or {}).get("remedy", "人工归类"),
              "fallback": (rule or {}).get("fallback", "—"),

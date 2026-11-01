@@ -263,6 +263,21 @@ def _render_valuation_block(val: dict, holdings: list, display: str, index_key: 
         )
 
 
+def _render_excluded_line(excluded: list | None) -> str:
+    """把「被剔除的成分股 + 原因」渲染成一行，紧跟在覆盖率之后。
+
+    ★ 2026-11-02 新增。此前只报 `n_valid / n_universe`，不报是**哪几只**，
+    导致 NDX_2026-11-01 的「98/101」无法归因：查证后才发现 `WBD` 是收购交割后
+    停止交易（`stock_pools` 名单滞后），另 2 只是历史不足的新成分股 ——
+    **两种成因的处置完全不同，混在同一个百分比里等于把名单维护问题
+    伪装成数据缺口**。
+    """
+    if not excluded:
+        return ""
+    items = "、".join(f"`{e['ticker']}`（{e['reason']}）" for e in excluded)
+    return f"- **⚠️ 剔除明细（{len(excluded)} 只）**: {items}\n"
+
+
 def _render_breadth_block(breadth: dict) -> str:
     """§4 市场广度（纯渲染：只依赖 compute_breadth 的返回值，不做任何 IO）。"""
     if breadth.get("error"):
@@ -287,7 +302,8 @@ def _render_breadth_block(breadth: dict) -> str:
             f"- 有效样本: {breadth['n_valid']} 只"
             f"（成分股池 {breadth.get('n_universe', '?')} 只，覆盖率 "
             f"{round(breadth['n_valid'] / breadth['n_universe'] * 100, 1) if breadth.get('n_universe') else '?'}%）\n"
-            f"- **站上 200SMA 比例: {breadth['pct_above_200sma']}%**\n"
+            + _render_excluded_line(breadth.get("excluded"))
+            + f"- **站上 200SMA 比例: {breadth['pct_above_200sma']}%**\n"
             f"- **站上 50SMA 比例: {breadth['pct_above_50sma']}%**\n"
             f"- 20 日收涨家数占比: {breadth['pct_up_20d']}%\n"
             f"- 60 日收涨家数占比: {breadth['pct_up_60d']}%\n"
