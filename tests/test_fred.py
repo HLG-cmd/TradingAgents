@@ -278,16 +278,16 @@ class FredRetryTests(unittest.TestCase):
     def test_does_not_retry_4xx(self):
         # 403/404 属参数或鉴权错，重试只会把错误拖长，必须立刻上抛
         err = requests.HTTPError("403 Client Error: Forbidden for url: ***")
-        with mock.patch.object(fred, "get_scrubbed", side_effect=err) as called:
-            with self.assertRaises(requests.HTTPError):
-                fred._request("series", {"series_id": "DGS10"})
+        with mock.patch.object(fred, "get_scrubbed", side_effect=err) as called, \
+                self.assertRaises(requests.HTTPError):
+            fred._request("series", {"series_id": "DGS10"})
         self.assertEqual(called.call_count, 1)
 
     def test_gives_up_after_budget(self):
         err = requests.HTTPError("500 Server Error: Internal Server Error for url: ***")
-        with mock.patch.object(fred, "get_scrubbed", side_effect=err) as called:
-            with self.assertRaises(requests.HTTPError):
-                fred._request("series", {"series_id": "DGS10"})
+        with mock.patch.object(fred, "get_scrubbed", side_effect=err) as called, \
+                self.assertRaises(requests.HTTPError):
+            fred._request("series", {"series_id": "DGS10"})
         self.assertEqual(called.call_count, fred.RETRYABLE_ATTEMPTS)
 
 

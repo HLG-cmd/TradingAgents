@@ -559,7 +559,11 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1312
+BASELINE_PASSED = 1316
+# ★ 2026-11-01 上调：1312 → 1316。依据＝实测「1316 passed」。
+#   增量 4 项：`tests/test_fred.py::FredRetryTests`（4 项，锁定 FRED 请求层
+#   5xx/连接错误重试、4xx 不重试、预算耗尽后上抛 —— 对应 2026-11-01 的
+#   「FRED 5xx 风暴 + 路由层降级成字符串 ⇒ 外层重试永不触发」事故）。
 # ★ 2026-10-30 上调：1303 → 1312。依据＝实测「1312 passed」。
 #   增量 9 项：`test_gate_false_green.py::TestVerificationSidecarDiscriminative`（8 项，
 #   锁定 `_gap_ledger` 补救文件状态校验及 `_verify_ttm`/`_verify_currency`/`_verify_insider`/`_calibrate_options` 判别力）
