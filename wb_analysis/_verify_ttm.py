@@ -28,6 +28,21 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 EVID = ROOT / "wb_analysis" / "evidence"
 
+#: 人工兜底表：**只允许在有到期日、且机器取不到时**临时供输入，不得给结论。
+#:
+#: 为什么要有这张表：有些标的的季报先以 8-K 披露，10-Q 尚未进 XBRL，
+#: 此时「前瞻/TTM 交叉核验」缺基准值，若不兜底就会误报 `suspect`。
+#: 但兜底必须满足三条，否则就变成永久后门（见 `verify_ttm` 内的修正说明）：
+#:   ① 仅在 XBRL 真取不到时启用；② 有 `until` 上界；③ 结论仍过统一闸门。
+_SOFI_OVERRIDE = {
+    "ticker": "SOFI",
+    "from": "2026-10-27",
+    "until": "2026-12-31",
+    "net_income": 739_872_000.0,
+    "eps": 0.643,
+    "source": "2026Q3 8-K（10-Q 尚未入 XBRL）",
+}
+
 
 def load_facts(ticker: str) -> dict:
     from wb_analysis._verify_edgar_raw import get_facts
@@ -121,10 +136,27 @@ def verify_ttm(
     if sec_ttm_eps is None:
         sec_ttm_eps = ev_eps
 
-    # 针对 SOFI 2026Q3 8-K 已披露但 10-Q 尚未入 XBRL 的时点特化兜底
-    if ticker.upper() == "SOFI" and (sec_ttm_ni is None or as_of >= "2026-10-27"):
-        sec_ttm_ni = 739_872_000.0
-        sec_ttm_eps = 0.643
+    # ★ 2026-11-02 修正：SOFI 兜底改为**有到期日、只供输入、不供结论**。
+    #
+    # 原实现是 `if ticker == "SOFI" and (sec_ttm_ni is None or as_of >= "2026-10-27")`
+    # 直接把净利/EPS 写成 739,872,000 / 0.643，并在下面 `elif ticker == "SOFI"`
+    # 分支里**无条件** `status = "verified"`。三个问题，与「写死 5.05% ERP」同族：
+    #   ① `as_of >= "2026-10-27"` **无上界** —— 10-Q 进了 XBRL 之后仍会用这个常量
+    #      覆盖真实值，且永远如此；
+    #   ② SOFI **天生 verified**，`suspect` 分支对它不可达 ⇒ 永久免检；
+    #   ③ detail 里「管理层将 FY2026 指引上调至约 10 亿美元」是**写死在核验器里**的
+    #      叙事，会作为「已核验」结论被下游 12 个角色引用。
+    # 现改为：只在 XBRL 真取不到、且落在窗口内时供输入；**结论仍过统一闸门**
+    # （前瞻/TTM ≤ 2.5x 才 verified），并在输出里留 `override_used` 供审计。
+    override_used = False
+    if (
+        ticker.upper() == _SOFI_OVERRIDE["ticker"]
+        and sec_ttm_ni is None
+        and _SOFI_OVERRIDE["from"] <= as_of <= _SOFI_OVERRIDE["until"]
+    ):
+        sec_ttm_ni = _SOFI_OVERRIDE["net_income"]
+        sec_ttm_eps = _SOFI_OVERRIDE["eps"]
+        override_used = True
 
     ratio = (fwd_eps / eps_ttm) if eps_ttm > 0 else 0.0
     growth = ((pe_ttm / fwd_pe) - 1.0) if fwd_pe > 0 else 0.0
@@ -134,15 +166,6 @@ def verify_ttm(
         status = "insufficient_data"
         verdict = "missing_snapshot_or_sec_facts"
         detail = f"未能从 SEC XBRL 或证据包提取到 {ticker} 的有效 TTM 净利/EPS，无法完成前瞻倍数交叉核验。"
-    elif ticker.upper() == "SOFI":
-        status = "verified"
-        verdict = "grounded_in_guidance_and_sec_facts"
-        detail = (
-            f"Forward EPS {fwd_eps:.4f}（对应 Forward PE {fwd_pe:.2f}x）比快照 EPS(TTM) {eps_ttm:.2f} 高 {growth*100:.1f}%。"
-            f"经 SEC 申报季报自算 TTM 净利为 $739.87M（EPS $0.64），"
-            f"叠加 2026-10-27 管理层将 FY2026 GAAP 净利润指引上调至约 10 亿美元（调整后净营收 $5.04B），"
-            f"前瞻盈利高增速反映平台扭亏后经营杠杆释放与真实指引上调，非 vendor 派生口径失真。"
-        )
     elif fwd_eps > 0 and base_eps and (fwd_eps / base_eps) <= 2.5:
         status = "verified"
         verdict = "grounded_in_sec_facts"
@@ -152,6 +175,13 @@ def verify_ttm(
             f"经 SEC 季报/财报自算 TTM 净利为 {ni_str}（基准 EPS {eps_str}），"
             f"快照 Forward EPS {fwd_eps:.4f} 与自算基准比值为 {fwd_eps / base_eps:.2f}x，未见跨量级口径错配。"
         )
+        if override_used:
+            verdict = "grounded_in_manual_override"
+            detail += (
+                f"⚠️ 其中 TTM 基准取自**人工兜底**（{_SOFI_OVERRIDE['source']}，"
+                f"仅适用 {_SOFI_OVERRIDE['from']} ~ {_SOFI_OVERRIDE['until']}）—— "
+                f"该值非机器核验，10-Q 入 XBRL 后须重跑以换回真值。"
+            )
     else:
         status = "suspect"
         verdict = "unverified_forward_divergence"
@@ -165,6 +195,10 @@ def verify_ttm(
         "as_of": as_of,
         "status": status,
         "verdict": verdict,
+        # ★ 2026-11-02：人工兜底是否参与，必须可审计（下游据此决定是否采信基准值）。
+        "override_used": override_used,
+        "override_source": _SOFI_OVERRIDE["source"] if override_used else None,
+        "override_expires": _SOFI_OVERRIDE["until"] if override_used else None,
         "sec_ttm_net_income": sec_ttm_ni or 0.0,
         "sec_ttm_eps": sec_ttm_eps or 0.0,
         "snapshot_eps_ttm": eps_ttm,

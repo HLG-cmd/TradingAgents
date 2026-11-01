@@ -384,3 +384,93 @@ class TestGapLedgerCoversEveryChannel:
         decisive_default = True
         assert bool((None or {}).get("decisive", decisive_default)) is True
 
+@pytest.mark.unit
+class TestTtmOverrideIsBoundedAndAuditable:
+    """SOFI 的人工兜底必须**有到期日、只供输入、不供结论**。
+
+    ★ 2026-11-02 修正前：`if ticker == "SOFI" and (sec_ttm_ni is None or as_of >= "2026-10-27")`
+    直接写入净利 739,872,000 / EPS 0.643，并在 `elif ticker == "SOFI"` 分支
+    **无条件** `status = "verified"`。三个后果：
+      ① `as_of >= "2026-10-27"` 无上界 ⇒ 10-Q 进 XBRL 后仍覆盖真值，永远如此；
+      ② SOFI 天生 verified，`suspect` 分支对它不可达 ⇒ 永久免检；
+      ③ 「管理层上调指引至约 10 亿美元」是写死在核验器里的叙事，会被当成已核验结论引用。
+    与「写死 5.05% ERP」同族，故一并修正并锁死。
+    """
+
+    @staticmethod
+    def _ev(tmp_path: Path, name: str) -> Path:
+        p = tmp_path / f"{name}_2026-10-28.md"
+        p.write_text(
+            "## 3. 基本面快照\n```\nEPS (TTM): 0.40\nForward EPS: 0.90\n"
+            "PE Ratio (TTM): 25.0\nForward PE: 11.1\n```\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        return p
+
+    def test_override_applies_inside_window_when_xbrl_missing(self, tmp_path: Path):
+        from wb_analysis._verify_ttm import verify_ttm
+
+        res = verify_ttm("SOFI", "2026-11-01", ev_path=self._ev(tmp_path, "SOFI"), facts_doc={})
+        assert res["override_used"] is True
+        assert res["override_source"] and "8-K" in res["override_source"]
+        assert res["override_expires"] == "2026-12-31"
+        # 兜底只供输入：结论仍过统一闸门（0.90 / 0.643 = 1.40x ≤ 2.5x）
+        assert res["status"] == "verified"
+        assert res["verdict"] == "grounded_in_manual_override"
+
+    def test_override_expires(self, tmp_path: Path):
+        """过了到期日不得再用常量。
+
+        注意证据包口径：若 §3 里有 EPS(TTM)，`base_eps` 会正常回落到快照值，
+        此时 `verified` 是**正确**结论（它靠的是快照而非常量）。要验证「到期后
+        不再兜底」，必须用**既无 XBRL、也无快照 EPS** 的证据包 —— 那样才该
+        如实报 `insufficient_data`，而不是被常量填出一个 verified。
+        """
+        from wb_analysis._verify_ttm import verify_ttm
+
+        bare = tmp_path / "SOFI_2027-01-15.md"
+        bare.write_text("# 空证据包\n", encoding="utf-8", newline="\n")
+
+        # 窗口内：兜底生效，即便证据包没有 EPS 也能算出基准
+        inside = verify_ttm("SOFI", "2026-11-01", ev_path=bare, facts_doc={})
+        assert inside["override_used"] is True
+        assert inside["sec_ttm_eps"] == pytest.approx(0.643)
+
+        # 窗口外：兜底失效 ⇒ 无基准 ⇒ 如实报 insufficient_data
+        expired = verify_ttm("SOFI", "2027-01-15", ev_path=bare, facts_doc={})
+        assert expired["override_used"] is False
+        assert expired["status"] == "insufficient_data"
+
+    def test_override_skipped_when_xbrl_present(self, tmp_path: Path):
+        """机器取得到时必须以真值为准，不得被常量覆盖。"""
+        from wb_analysis._verify_ttm import verify_ttm
+
+        facts = {
+            "facts": {
+                "us-gaap": {
+                    "NetIncomeLoss": {"units": {"USD": [
+                        {"start": "2025-10-01", "end": "2025-12-31", "val": 100_000_000, "filed": "2026-02-01", "form": "10-K"},
+                        {"start": "2026-01-01", "end": "2026-03-31", "val": 110_000_000, "filed": "2026-05-01", "form": "10-Q"},
+                        {"start": "2026-04-01", "end": "2026-06-30", "val": 120_000_000, "filed": "2026-08-01", "form": "10-Q"},
+                        {"start": "2026-07-01", "end": "2026-09-30", "val": 130_000_000, "filed": "2026-10-20", "form": "10-Q"},
+                    ]}},
+                    "EarningsPerShareDiluted": {"units": {"USD/shares": [
+                        {"start": "2025-10-01", "end": "2025-12-31", "val": 0.90, "filed": "2026-02-01", "form": "10-K"},
+                        {"start": "2026-01-01", "end": "2026-03-31", "val": 0.95, "filed": "2026-05-01", "form": "10-Q"},
+                        {"start": "2026-04-01", "end": "2026-06-30", "val": 1.05, "filed": "2026-08-01", "form": "10-Q"},
+                        {"start": "2026-07-01", "end": "2026-09-30", "val": 1.10, "filed": "2026-10-20", "form": "10-Q"},
+                    ]}},
+                }
+            }
+        }
+        res = verify_ttm("SOFI", "2026-11-01", ev_path=self._ev(tmp_path, "SOFI"), facts_doc=facts)
+        assert res["override_used"] is False
+        assert res["sec_ttm_net_income"] == 460_000_000
+
+    def test_non_sofi_never_uses_override(self, tmp_path: Path):
+        from wb_analysis._verify_ttm import verify_ttm
+
+        res = verify_ttm("ACME", "2026-11-01", ev_path=self._ev(tmp_path, "ACME"), facts_doc={})
+        assert res["override_used"] is False
+

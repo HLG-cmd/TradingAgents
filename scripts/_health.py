@@ -559,8 +559,11 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1338
-# ★ 2026-11-02 上调：1316 → 1338。依据＝实测「1338 passed」。
+BASELINE_PASSED = 1342
+# ★ 2026-11-02 二调：1338 → 1342。依据＝实测「1342 passed」。
+#   增量 4 项：`test_gate_false_green.py::TestTtmOverrideIsBoundedAndAuditable`
+#   —— 锁住 SOFI 人工兜底的三条约束（有到期日 / XBRL 有值时不被覆盖 / 只供输入不供结论）。
+# ★ 2026-11-02 首调：1316 → 1338。依据＝实测「1338 passed」。
 #   增量 22 项，对应本轮「数据不全」专项治理（三处 fail-open 修补）：
 #   · `test_gate_false_green.py::TestSafeCallTextualisedException`（16 项）——
 #     `_safe_call` 把「文本化异常」`Error retrieving/fetching/Error:` 与**空返回**
