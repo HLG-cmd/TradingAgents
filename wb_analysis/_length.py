@@ -53,6 +53,7 @@ DECISION_ROLE_FILES = frozenset({
     "conservative.md",
     "neutral.md",
     "portfolio_manager.md",
+    "decision.md",
 })
 
 

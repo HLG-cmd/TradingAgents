@@ -111,6 +111,25 @@ def main() -> int:
         if "附：数据缺口与说明" not in cr_text:
             print("  ⚠ complete_report.md 未包含「附：数据缺口与说明」章节")
 
+        # ── 恶性灌水与死循环复读熔断门禁（2026-11-03 挂接）──
+        # 拦截任何在段落内连续循环复读同一句话的灌水垃圾（如持续监控盘中实时动态等）
+        cr_spam = []
+        for p_idx, para in enumerate(cr_text.split("\n\n")):
+            p_clean = para.strip()
+            if not p_clean:
+                continue
+            sents = [s.strip() for s in re.split(r"[。！？\n\r]+", p_clean) if len(s.strip()) >= 8]
+            # 过滤纯表格符号
+            sents = [s for s in sents if not set(s).issubset(set("|-: *#`")) and not s.startswith("#") and not s.startswith("|")]
+            from collections import Counter
+            c = Counter(sents)
+            for s, count in c.items():
+                if count >= 3:
+                    cr_spam.append(f"第 {p_idx+1} 段句子重复 {count} 次：\"{s[:30]}…\"")
+        if cr_spam:
+            fails.append(f"complete_report.md 存在恶性死循环灌水（{len(cr_spam)} 处）：{cr_spam[0]}")
+            print(f"  ✗ complete_report.md 发现恶性死循环灌水：{cr_spam[0]}")
+
     # ── 契约：五档英文词**只允许 6 席、每席恰 1 处**（2026-10-11 / O8 补）──
     #  此前**没有任何门禁检查合成报告**：
     #    · `_lint_drafts.py` 只看**草稿**（渲染之前）；

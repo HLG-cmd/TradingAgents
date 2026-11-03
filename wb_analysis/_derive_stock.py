@@ -281,9 +281,10 @@ def report(ticker: str, date: str) -> None:
     prev = rows[-4][4] if len(rows) >= 4 else None
     for d, _o, h, lo, c, v in rows[-3:]:
         rng = h - lo
-        chg = f"{(c / prev - 1) * 100:+.2f}%" if prev else " n/a"
+        chg = f"{(c / prev - 1) * 100:+.2f}%" if (prev and prev > 0) else " n/a"
+        pos = f"{(c - lo) / rng * 100:>5.1f}%" if rng > 0 else "  0.0%"
         print(f"  {d} 收 {c:>8.2f} 日涨跌 {chg:>7} 振幅 {rng:>6.2f} "
-              f"收盘位于日内 {(c - lo) / rng * 100:>5.1f}%  量 {v / 1e6:>7.2f}M")
+              f"收盘位于日内 {pos}  量 {v / 1e6:>7.2f}M")
         prev = c
     av = stat("avg_vol_20d")
     if av:

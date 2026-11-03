@@ -422,17 +422,43 @@ def main() -> int:
         if _cross:
             issues.append(f"  ⚠ 出现跨轮引用：{'、'.join(_cross)}（本项目禁止引用历史报告）")
 
-        # --- 4d. 重复表述（2026-10-19 新增）---
-        # 「每句都要有对应价值」的可执行版本：同一句（≥20 字、以句末标点收尾）
-        # 在一份稿里出现 ≥2 次，即为凑字数或自我复读。只查中文句子，不查表格与标题。
-        _sents = re.findall(r"[^。！？\n]{20,}[。！？]", text)
-        _cnt: dict[str, int] = {}
-        for _s in _sents:
+        # --- 4d. 重复表述与死循环灌水检测（2026-10-19 新增，2026-11-03 升级防死循环）---
+        # 1. 长句重复：同一句（≥20 字）在全文出现 ≥2 次，即为凑字数或复述；
+        # 2. 短句高频灌水：长度 10-19 字的句子在全文出现 ≥3 次，即为模板化高频复读；
+        # 3. 段落内密集复读：任何 ≥8 字的句子在同一个自然段内出现 ≥2 次，直接判定为恶性死循环灌水！
+        _sents_long = re.findall(r"[^。！？\n]{20,}[。！？]", text)
+        _cnt_long: dict[str, int] = {}
+        for _s in _sents_long:
             _k = re.sub(r"\s+", "", _s)
-            _cnt[_k] = _cnt.get(_k, 0) + 1
-        _dup = [k for k, c in _cnt.items() if c >= 2]
-        if _dup:
-            issues.append(f"  ⚠ 重复表述 {len(_dup)} 处（同一句出现 ≥2 次）：{_dup[0][:40]}…")
+            _cnt_long[_k] = _cnt_long.get(_k, 0) + 1
+        _dup_long = [k for k, c in _cnt_long.items() if c >= 2]
+
+        _sents_short = re.findall(r"[^。！？\n]{10,19}[。！？]", text)
+        _cnt_short: dict[str, int] = {}
+        for _s in _sents_short:
+            _k = re.sub(r"\s+", "", _s)
+            _cnt_short[_k] = _cnt_short.get(_k, 0) + 1
+        _dup_short = [k for k, c in _cnt_short.items() if c >= 3]
+
+        _para_dup: list[str] = []
+        for _para in text.split("\n\n"):
+            _p_clean = _para.strip()
+            if not _p_clean:
+                continue
+            _p_sents = [re.sub(r"\s+", "", s) for s in re.split(r"[。！？]+", _p_clean) if len(s.strip()) >= 8]
+            _p_cnt: dict[str, int] = {}
+            for _ps in _p_sents:
+                _p_cnt[_ps] = _p_cnt.get(_ps, 0) + 1
+            for _ps, _c in _p_cnt.items():
+                if _c >= 2:
+                    _para_dup.append(f"{_ps[:30]}… (段内 {_c} 次)")
+
+        if _dup_long:
+            issues.append(f"  ⚠ 长句重复表述 {len(_dup_long)} 处（同一长句出现 ≥2 次）：{_dup_long[0][:40]}…")
+        if _dup_short:
+            issues.append(f"  ✗ 恶性短句灌水 {len(_dup_short)} 处（同一短句出现 ≥3 次）：{_dup_short[0][:40]}…")
+        if _para_dup:
+            issues.append(f"  ✗ 段落内死循环灌水 {len(_para_dup)} 处：{_para_dup[0]}")
 
         # --- 5. 篇幅（分档）---
         # ★ 2026-10-19：下限 6000 → 4000（6000 对中文稿过高，返工 3–4 轮，补进去的多是复述）。
