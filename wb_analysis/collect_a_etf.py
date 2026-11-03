@@ -83,6 +83,12 @@ KNOWN: dict[str, dict] = {
     "518880": {"wcode": "sh518880", "name": "黄金ETF华安", "mode": "commodity"},
     "518850": {"wcode": "sh518850", "name": "黄金ETF华夏", "mode": "commodity"},
     "sh518850": {"wcode": "sh518850", "name": "黄金ETF华夏", "mode": "commodity"},
+    "512170": {"wcode": "sh512170", "name": "医疗ETF华宝", "mode": "strategy",
+               "track_index": "sz399989", "track_name": "中证医疗"},
+    "512170.SS": {"wcode": "sh512170", "name": "医疗ETF华宝", "mode": "strategy",
+                  "track_index": "sz399989", "track_name": "中证医疗"},
+    "sh512170": {"wcode": "sh512170", "name": "医疗ETF华宝", "mode": "strategy",
+                 "track_index": "sz399989", "track_name": "中证医疗"},
 }
 UNKNOWN_NAME = "[未登记标的]"
 
@@ -519,9 +525,16 @@ def main(argv: list[str] | None = None) -> int:
                  "（标的资产是黄金现货合约，不产生盈利与分红）⇒ 本证据包**不输出**这些字段，"
                  "下游**不得**引用任何权益类估值读数。**其唯一可比较的成本项是费率与跟踪误差**。")
     else:
-        L.append(f"  本证据包以 **ETF 产品档案、跟踪指数（{meta.get('track_name', track_index)}）聚合估值（自带历史分位）、"
-                 "指数成分股与持仓穿透** 作为基本面与估值依据。**红利低波是跨行业策略指数，无对应申万一级行业，"
-                 "行业财务通道不适用**。")
+        # ★ 2026-11-03 修：此处原写死「红利低波是跨行业策略指数，无对应申万一级行业」，
+        #   对 512170（医疗ETF，跟踪中证医疗）是**错的** —— 医疗与申万医药生物高度对应，
+        #   也不是红利低波。改为按实际跟踪指数名生成，并只声明「不套用申万行业通道」这一
+        #   可验证的事实（估值一律以指数自身聚合分位为准）。
+        _tn = meta.get("track_name") or track_index
+        L.append(f"  本证据包以 **ETF 产品档案、跟踪指数（{_tn}）聚合估值（自带历史分位）、"
+                 "指数成分股与持仓穿透** 作为基本面与估值依据。")
+        L.append(f"  ⚠️ 跟踪指数 **{_tn}** 为主题/策略指数，与申万一级行业口径不完全对齐 ⇒ "
+                 "本证据包**不套用申万行业财务通道**，估值一律以该指数自身的聚合分位为准"
+                 "（下游**不得**用申万行业 PE/PB 替代）。")
     L.append("- **期权维度（`option_structure` / `option_iv`）**：A 股目前仅有宽基 ETF 期权（50/300/500/1000/科创50），"
              "**无场内行业 / 策略 / 商品型 ETF 期权**（Class A/S 缺口）。缺失场内期权隐波与偏斜定价，按框架规则**结论降为条件式**；"
              "下行保护成本参考**上证50ETF/沪深300ETF 期权隐含波动率及本标的历史实现波动率（HV）**作为波动率环境代理"
@@ -535,6 +548,47 @@ def main(argv: list[str] | None = None) -> int:
     # ── 1. 行情与价格结构 ──
     close = fnum(quote.get("price"))
     high52, low52 = fnum(quote.get("high_52week")), fnum(quote.get("low_52week"))
+
+    # ★ 2026-11-03：上游 quote 对部分 A 股 ETF 不回传 52 周高低与 YTD（本次 512170 三者为空），
+    #   而证据包自带 260 根日线 —— 这属于「手边数据就能算却报未取到」的假缺口。
+    #   缺失时用 K 线复算，并在输出里标明来源，避免下游把复算值当成上游口径。
+    _kl_hdr, _kl_rows = parse_md_table(raw.get("kline", ""))
+    _ix = {h: i for i, h in enumerate(_kl_hdr)}
+
+    def _cell(row: list[str], col: str) -> str:
+        i = _ix.get(col)
+        return row[i] if (i is not None and i < len(row)) else ""
+
+    _kl_src = ""
+    if _kl_rows and (high52 is None or low52 is None):
+        _win = _kl_rows[:250]                      # 250 个交易日 ≈ 52 周
+        _his = [x for x in (fnum(_cell(r, "high")) for r in _win) if x is not None]
+        _los = [x for x in (fnum(_cell(r, "low")) for r in _win) if x is not None]
+        if _his and _los:
+            high52 = high52 if high52 is not None else max(_his)
+            low52 = low52 if low52 is not None else min(_los)
+            _kl_src = "（**自 K 线 250 根复算**，上游 quote 未回传）"
+
+    # YTD：基准必须是**上一年最后一个交易日收盘**（不是当年第一根）。
+    #   ★ 2026-11-03 实测踩坑：用「2026 年第一根 K 线（01-05 收 0.358）」当基准算出 -6.42%，
+    #   而正确基准是 2025-12-31 收盘 0.340 ⇒ -1.47%，与 etf_overview 完全一致。
+    #   差 5 个百分点的原因是年初首日大涨 5.29%，把首日涨幅算进了「年内」。
+    _ytd = fnum(quote.get("chg_ytd"))
+    _ytd_src = ""
+    if _ytd is None and _kl_rows and close:
+        _year = str(date)[:4]
+        _last_idx = None
+        for _i, _r in enumerate(_kl_rows):          # 列表为降序 ⇒ 越靠后日期越早
+            if _cell(_r, "date").startswith(_year):
+                _last_idx = _i
+        if _last_idx is not None:
+            _base_row = (_kl_rows[_last_idx + 1]
+                         if _last_idx + 1 < len(_kl_rows) else _kl_rows[_last_idx])
+            _base = fnum(_cell(_base_row, "last"))
+            if _base:
+                _ytd = 100 * (close - _base) / _base
+                _ytd_src = f"（基准 {_cell(_base_row, 'date')} 收盘 {_base}）"
+
     high_pct = f"{100*(close-high52)/high52:+.2f}%" if close and high52 else "—"
     low_pct = f"{100*(close-low52)/low52:+.2f}%" if close and low52 else "—"
     L.append("## 1. 行情与价格结构")
@@ -567,15 +621,15 @@ def main(argv: list[str] | None = None) -> int:
     disc_note = ("" if disc is None else
                  (" (溢价)" if disc > 0 else (" (折价)" if disc < 0 else " (平水)")))
     L.append(f"  - ETF折溢价率: {overview.get('etfDisc', '[未取到]')}%{disc_note}")
-    L.append(f"  - 52周最高: {quote.get('high_52week', '[未取到]')}")
-    L.append(f"  - 52周最低: {quote.get('low_52week', '[未取到]')}")
+    L.append(f"  - 52周最高: {high52 if high52 is not None else '[未取到]'}{_kl_src}")
+    L.append(f"  - 52周最低: {low52 if low52 is not None else '[未取到]'}{_kl_src}")
     L.append(f"  - 距52周最高: {high_pct}")
     L.append(f"  - 距52周最低: {low_pct}")
     L.append(f"  - 5日涨跌幅: {quote.get('chg_5d', '[未取到]')}%")
     L.append(f"  - 10日涨跌幅: {quote.get('chg_10d', '[未取到]')}%")
     L.append(f"  - 20日涨跌幅: {quote.get('chg_20d', '[未取到]')}%")
     L.append(f"  - 60日涨跌幅: {quote.get('chg_60d', '[未取到]')}%")
-    L.append(f"  - 年初至今(YTD): {quote.get('chg_ytd', '[未取到]')}%")
+    L.append(f"  - 年初至今(YTD): {_ytd:+.2f}%{_ytd_src}" if _ytd is not None else "  - 年初至今(YTD): [未取到]")
     L.append(f"  - 1年最大回撤: {overview.get('maxDrawdown1Y', '[未取到]')}%")
     L.append(f"  - 年初至今最大回撤: {overview.get('ytdMaxDrawdown', '[未取到]')}%")
     L.append("```")
