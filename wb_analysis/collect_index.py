@@ -86,6 +86,52 @@ from wb_analysis.collect import (  # noqa: E402
 
 EV_DIR = PROJECT_ROOT / "wb_analysis" / "evidence"
 
+
+def _resolve_index_news(st: str, txt: str, fetch_proxy) -> tuple[str, str]:
+    """决定证据包 §7「指数相关新闻」的最终 (status, text)。
+
+    四种分支（均有单测锁定，见 `tests/test_index_news_fallback.py`）：
+
+    1. 主源 ok 且有内容 ⇒ 原样返回，**不**调用代理（省一次网络请求）；
+    2. 主源失败/空态 + 代理 ok ⇒ 返回代理内容并加**口径声明**，status 改 ok；
+    3. 主源失败 + 代理也失败 ⇒ status 保持失败，正文**如实写出两侧错误串**，
+       明确标注「不得当作指数无新闻的证据」；
+    4. 主源为空态 + 代理也空 ⇒ 保持原状（`_safe_call` 已把空态判为 unavailable）。
+
+    ★ 为什么要有这个函数（2026-11-04 NDX 实测事故）：
+      原判据只认 `"No news found" in txt or not txt.strip()`。当天 Yahoo 新闻接口
+      整体故障，主源与代理都返回 `Error fetching news for X: *** YAHOO! FINANCE
+      IS CURRENTLY DOWN! ***` —— 文本非空、又不含 "No news found"，**回退不触发**，
+      §7 只剩一行报错。失败被包装成人类可读字符串，正是铁律 3 那类静默失败的第三个面。
+    """
+    primary_failed = st != "ok"
+    if not (primary_failed or "No news found" in txt or not txt.strip()):
+        return st, txt
+
+    st2, txt2 = fetch_proxy()
+    if st2 == "ok" and "No news found" not in txt2 and txt2.strip():
+        declared = (
+            f"> **口径声明**：以下新闻取自 **ETF 代理 {ETF_PROXY}**"
+            f"（指数 {INDEX_TICKER} 本身无新闻源，上游返回 No news found）。\n"
+            "> 代理与指数的成分高度重合但**不等同**（权重、现金占比、申赎机制均不同）"
+            "⇒ 只作「成分股当期事件」的证据，**不得**当作指数的直接公告。\n\n"
+            f"{txt2}"
+        )
+        return "ok", declared
+
+    if primary_failed:
+        p1 = (txt.strip().splitlines() or ["（空）"])[0][:160]
+        p2 = (txt2.strip().splitlines() or ["（空）"])[0][:160]
+        return st, (
+            "> ⚠️ **本节无内容：新闻通道不可用（主源与 ETF 代理均失败）**\n"
+            f"> - 主源 `{INDEX_TICKER}`：{p1}\n"
+            f"> - 代理 `{ETF_PROXY}`：{p2}\n"
+            "> ⇒ 属 B 类非决定性缺口，已登记台账；**不得**把本节当作"
+            "「指数无新闻」的证据，也不得据此推断情绪。"
+        )
+
+    return st, txt
+
 # ----------------------------------------------------------------------------
 # 多指数配置表（改造核心：把散落的硬编码收拢到这里）
 # ----------------------------------------------------------------------------
@@ -470,18 +516,19 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
         #   真实新闻。社媒通道一直用 ETF_PROXY 代理，新闻却漏了 —— 结果是
         #   §7 整节空、news 分析师只能靠 §8 全球宏观，等于静默关掉一条通道。
         #   故：主源为空时回退 ETF 代理，并在正文声明口径（框架附录第 4 条）。
-        if "No news found" in txt or not txt.strip():
-            st2, txt2 = _safe_call("get_news", router, "get_news", ETF_PROXY, start, as_of)
-            if st2 == "ok" and "No news found" not in txt2 and txt2.strip():
-                txt = (f"> **口径声明**：以下新闻取自 **ETF 代理 {ETF_PROXY}**"
-                       f"（指数 {INDEX_TICKER} 本身无新闻源，上游返回 No news found）。\n"
-                       f"> 代理与指数的成分高度重合但**不等同**（权重、现金占比、申赎机制均不同）"
-                       f"⇒ 只作「成分股当期事件」的证据，**不得**当作指数的直接公告。\n\n{txt2}")
-                # ★ 2026-10-30：**必须把状态改成 ok**。首版只写了这条注释却没赋值，
-                #   结果回退拿到了完整新闻（§7 有 11k 字符 + 口径声明），而
-                #   通道健康度仍报「不可用: index:get_news」⇒ 台账凭空多一条缺口，
-                #   与「社媒走 ETF 代理记 ok」的既有做法也不一致。
-                st = "ok"
+        #
+        # ★ 2026-11-04 修（NDX 实测）：原判据只认「主源返回空态」，
+        #   漏掉了**主源直接报错**这一种。当天 Yahoo 新闻接口整体故障，
+        #   `^NDX` 与 `QQQ` 都返回 `Error fetching news for X: *** YAHOO! FINANCE
+        #   IS CURRENTLY DOWN! ***`：文本非空、又不含 "No news found"
+        #   ⇒ 回退**不触发**，§7 只剩一行报错，通道记 unavailable。
+        #   判据改为「主源非 ok **或** 空态」都触发代理回退；
+        #   代理也失败时**如实声明双源均失败**，绝不伪装成 ok（铁律 3）。
+        #   决策逻辑抽到 `_resolve_index_news()`，便于单测锁定四种分支。
+        st, txt = _resolve_index_news(
+            st, txt,
+            lambda: _safe_call("get_news", router, "get_news", ETF_PROXY, start, as_of),
+        )
         health["index:get_news"] = st
         blocks.append(f"## 7. 指数相关新闻\n\n{txt}")
 
