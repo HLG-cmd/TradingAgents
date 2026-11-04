@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-10-31 03:52
+- 生成时间：2026-11-04 03:40
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -94,12 +94,13 @@
 | 文件 | 用途 | 用法 / 服务于 |
 |---|---|---|
 | `scripts/_diff_evidence_pack.py` | 证据包等价性比对——用于 collect_index.py 拆分子模块前后的行为回归。 | ./.venv/Scripts/python.exe scripts/_diff_evidence_pack.py <before> <after> |
+| `scripts/_execute_prune_plan.py` | 历史低质、残缺与冗余报告清理执行脚本。 | ./.venv/Scripts/python.exe scripts/_execute_prune_plan.py [--plan | --apply] |
 | `scripts/_health.py` | 项目健康检查：**一条命令看整个项目状态**（把散落的各处门禁汇总成一个入口）。 | ./.venv/Scripts/python.exe scripts/_health.py [--quiet] [--ci] |
 | `scripts/_memory_index.py` | 为本地运行痕迹目录（`.workbuddy-ai/memory/`）生成**主题索引**（`_INDEX.md`）。 | ./.venv/Scripts/python.exe scripts/_memory_index.py [--check] |
 | `scripts/_normalize_eol.py` | 把工作区里被误写成 CRLF 的**文本文件**恢复为 LF（.bat/.ps1 例外，规范要求 crlf）。 | ./.venv/Scripts/python.exe scripts/_normalize_eol.py |
 | `scripts/_probe_baseline.py` | 确认任意标的当前美东时间与最近若干根日线，决定本轮分析基线（最新已收盘 bar）。 | ./.venv/Scripts/python.exe scripts/_probe_baseline.py [TICKER] |
 | `scripts/_prune_backup.py` | 清理本地回滚包目录（`.workbuddy-ai/backup/`）：**按前缀各留最新 N 个**。 | ./.venv/Scripts/python.exe scripts/_prune_backup.py [--apply] |
-| `scripts/_prune_cold_reports.py` | 历史旧报告直接清理与磁盘瘦身工具（按策略：直接删除，不进压缩包归档）。 | ./.venv/Scripts/python.exe scripts/_prune_cold_reports.py [--days 30] [--apply] |
+| `scripts/_prune_cold_reports.py` | 历史旧报告清理与磁盘瘦身工具（支持方案B：切片瘦身；以及方案A：整树删除）。 | ./.venv/Scripts/python.exe scripts/_prune_cold_reports.py [--days 30] [--mode slices|tree] [--apply] |
 | `scripts/_scan_project.py` | 只读扫描整个项目的「产物堆积」情况（不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_scan_project.py |
 | `scripts/_scan_reports.py` | 只读扫描 `reports/` 与 `wb_analysis/` 的产物堆积情况，输出分类清单（不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_scan_reports.py |
 | `scripts/_verify_all.py` | 治理落地验收（只读，不修改任何文件）。 | ./.venv/Scripts/python.exe scripts/_verify_all.py [--quick] |
