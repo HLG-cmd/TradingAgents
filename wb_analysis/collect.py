@@ -165,6 +165,17 @@ _PLACEHOLDER_MARKERS = (
     #    ⚠️ 匹配串必须**足够长**以避免误伤真数据（例如真有标题含 "no global news"）。
     "no news found for",
     "no global news found",
+    # ⚠️ 2026-11-05 新增（NVDA 轮实测）：**社媒的「窗口内无消息」空态串也是失败**。
+    #    `fetch_stocktwits_messages` / `fetch_reddit_posts` 都按设计返回人类可读的空态串：
+    #      · `<no StockTwits messages for $NVDA within 2026-10-28..2026-11-04 ...>`
+    #      · `r/stocks: <no posts found mentioning NVDA in the past 7 days>`
+    #    这两串既非空、也不含上面任何标记 ⇒ 通道被记 **ok**。
+    #    实测后果：NVDA 轮 `social:StockTwits` 报 ok，而 §7 只有一行「无消息」，
+    #    情绪分析师若照信通道状态，会把「没采到样本」当成「情绪中性」。
+    #    这是「失败被包装成人类可读字符串」的**第四个面**（前三个：占位串 / 空态串 / 文本化异常）。
+    #    ⚠️ 匹配串保持足够长：`no posts found mentioning` 不会误伤正常帖子正文。
+    "no stocktwits messages",
+    "no posts found mentioning",
 )
 # 注意：正文回填后宏观新闻可能个别条目仍只有标题，这不影响该通道判 ok ——
 # 只要**至少有一条**内容，就该算成功。故这里只匹配「整段为空」的空态串。
@@ -1181,6 +1192,39 @@ def _safe_call(name: str, fn, *args, retries: int = _NET_RETRIES) -> tuple[str, 
     return last
 
 
+def _yahoo_rss_news(ticker: str, limit: int = 15) -> str:
+    """Yahoo RSS 头条流（**仅最新约 1 小时**，不是历史窗口）。
+
+    为什么需要它（2026-11-04/05 NVDA 轮实测）：Yahoo 的历史新闻接口整体故障时，
+    `get_news` 返回 `Error fetching news for NVDA: *** YAHOO! FINANCE IS CURRENTLY DOWN! ***`，
+    §5 只剩一行报错，新闻分析师完全无米下锅。而同一家的 RSS 头条端点仍然可用。
+
+    ⚠️ **口径差异必须写死在返回值里**：RSS 只给「此刻最新」的十几条，
+    不是 `start..end` 窗口内的新闻。调用方**必须**把它标成降级替代，
+    且**不得**把通道状态改 ok（否则就是拿「1 小时头条」冒充「7 天窗口」）。
+    """
+    import xml.etree.ElementTree as ET
+    from urllib.request import Request, urlopen
+
+    url = ("https://feeds.finance.yahoo.com/rss/2.0/headline"
+           f"?s={ticker.upper()}&region=US&lang=en-US")
+    req = Request(url, headers={
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+        "Accept": "application/rss+xml, application/xml, text/xml, */*",
+    })
+    with urlopen(req, timeout=15) as resp:  # noqa: S310 —— 固定 https 域名，非用户输入
+        raw = resp.read()
+    items = ET.fromstring(raw).findall(".//item")[:limit]
+    if not items:
+        raise RuntimeError("RSS 返回 0 条")
+
+    lines = [f"### {it.findtext('title') or '(无标题)'}  "
+             f"[{(it.findtext('pubDate') or '').strip()[:25]}]"
+             for it in items]
+    return "\n".join(lines)
+
+
 def _stocktwits_block(ticker: str, start: str, end: str) -> str:
     """StockTwits cashtag 流（sentiment_analyst 的同款调用）。"""
     from tradingagents.dataflows.stocktwits import fetch_stocktwits_messages
@@ -1331,6 +1375,27 @@ def collect_one(
     # --- 5. 新闻 ---
     if with_news:
         st, txt = _safe_call("get_news", route, "get_news", ticker, start, as_of)
+        # ★ 2026-11-05：窗口新闻查询失败时的降级（NVDA 轮实测 Yahoo 新闻接口整体故障）。
+        #   原则：**能给多少给多少，但绝不改状态**。RSS 只有「最近约 1 小时」，
+        #   若把它记成 ok，就是拿 1 小时头条冒充 7 天窗口 —— 比空着更危险。
+        if st != "ok":
+            _rss_st, _rss = _safe_call("get_news_rss", _yahoo_rss_news, ticker)
+            _p1 = (txt.strip().splitlines() or ["（空）"])[0][:150]
+            if _rss_st == "ok" and _rss.strip():
+                txt = (
+                    "> ⚠️ **本节为降级替代：窗口新闻查询失败，以下只是「最新头条流」**\n"
+                    f"> - 窗口查询（{start} ~ {as_of}）失败：{_p1}\n"
+                    "> - 下列条目取自 Yahoo RSS 头条端点，**仅覆盖最近约 1 小时**，"
+                    "**不是窗口内新闻**；只作当期事件背景，**不得**用于「本周发生了什么」的归纳，"
+                    "也不得据此推断事件对价格的影响。\n\n"
+                    f"{_rss}"
+                )
+            else:
+                txt = (
+                    "> ⚠️ **本节无内容：个股新闻通道不可用（窗口查询与 RSS 兜底均失败）**\n"
+                    f"> - 窗口查询：{_p1}\n"
+                    "> ⇒ 属 B 类非决定性缺口，已登记台账；**不得**据此推断「公司无新闻」。"
+                )
         health["get_news"] = st
         blocks.append(f"## 5. 个股新闻\n\n{txt}")
 
