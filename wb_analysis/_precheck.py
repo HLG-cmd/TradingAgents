@@ -691,10 +691,10 @@ def main() -> int:
         else:
             add("证据包只读", "PASS", _why)
 
-    # ---- 4c. 辩论独立性（2026-10-24 新增）----
-    #   依据 AGENT_PROTOCOL §4：牛熊两稿引用的证据集合重合率 >70% ⇒ 判本轮拆分失败。
+    # ---- 4c. 辩论独立性（2026-10-24 新增，2026-11-05 门禁收紧至 35%）----
+    #   依据 AGENT_PROTOCOL §4：牛熊两稿引用的证据集合重合率 >35% ⇒ 判本轮拆分失败。
     #   此前该判据只写在文档里、靠人眼判断；这里把它变成可计算的数（数字 token 的 Jaccard）。
-    #   ⚠️ 只报 WARN：同一份证据包天然共享一部分数字（实测健康轮 45.4%），FAIL 会误伤。
+    #   ⚠️ 只报 WARN：同一份证据包天然共享一部分数字，FAIL 会误伤。
     _bull, _bear = draft / "2_research" / "bull.md", draft / "2_research" / "bear.md"
     if not (_bull.exists() and _bear.exists()):
         add("辩论独立性", "WARN", "缺 bull.md 或 bear.md，跳过")
@@ -702,11 +702,11 @@ def main() -> int:
         _jb = _num_overlap(_bull, _bear)
         if _jb is None:
             add("辩论独立性", "WARN", "两稿无可提取数字，无法计算重合率")
-        elif _jb > 70.0:
+        elif _jb > 35.0:
             add("辩论独立性", "WARN",
-                f"牛熊数字重合率 {_jb:.1f}%（>70%）⇒ 判本轮 R1 拆分失败，须换独立上下文重跑两稿")
+                f"牛熊数字重合率 {_jb:.1f}%（>35%）⇒ 判本轮 R1 拆分失败，须换独立上下文重跑两稿")
         else:
-            add("辩论独立性", "PASS", f"牛熊数字重合率 {_jb:.1f}%（阈值 70%）")
+            add("辩论独立性", "PASS", f"牛熊数字重合率 {_jb:.1f}%（阈值 35%）")
 
     # ---- 5. 报告树反读（可选）----
     if args.report:

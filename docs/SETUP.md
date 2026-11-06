@@ -97,7 +97,7 @@ python -c "from wb_analysis._westock import WESTOCK; print(WESTOCK, WESTOCK.exis
 
 **为什么要求"独立上下文"**：12 个角色塞进一个上下文时，报告照样能过所有门禁，但牛熊论证会
 高度同质 —— 这是唯一「形式全合规、实质失效」的失败模式。`_precheck.py` 会算牛熊引用数字的
-重合率，>70% 告警（协议见 [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md)）。
+重合率，>35% 告警（协议见 [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md)）。
 
 ---
 

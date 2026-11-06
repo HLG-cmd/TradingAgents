@@ -49,8 +49,13 @@ def _within_window(posts, start_date, end_date):
     """
     if not (start_date and end_date):
         return posts
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+    try:
+        import zoneinfo
+        tz = zoneinfo.ZoneInfo("America/New_York")
+    except Exception:
+        tz = None
+    start_dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=tz)
+    end_dt = datetime.strptime(end_date, "%Y-%m-%d").replace(tzinfo=tz)
     kept = []
     for p in posts:
         ts = p.get("created_utc")

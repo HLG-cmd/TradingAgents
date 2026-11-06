@@ -59,8 +59,13 @@ def _within_window(messages, start_date, end_date):
     """
     if not (start_date and end_date):
         return messages
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+    try:
+        import zoneinfo
+        tz = zoneinfo.ZoneInfo("America/New_York")
+    except Exception:
+        tz = None
+    start_dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=tz)
+    end_dt = datetime.strptime(end_date, "%Y-%m-%d").replace(tzinfo=tz)
     kept = []
     for m in messages:
         created = None
@@ -124,6 +129,24 @@ def fetch_stocktwits_messages(
             if attempt < 2:
                 import time
                 time.sleep(1.0 * (attempt + 1))
+    if data is None and getattr(last_exc, "code", None) == 403:
+        # Cloudflare WAF on api.stocktwits.com intermittently blocks stdlib
+        # urllib TLS fingerprints with HTTP 403; retry via curl_cffi browser TLS.
+        with contextlib.suppress(Exception):
+            from curl_cffi import requests as creq
+
+            resp = creq.get(
+                url,
+                headers={
+                    "User-Agent": _UA,
+                    "Accept": "application/json, text/plain, */*",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+                impersonate="chrome",
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
     if data is None:
         # OSError covers URLError/TimeoutError/connection resets; HTTPException
         # covers chunked-transfer errors (IncompleteRead/BadStatusLine, #1024).

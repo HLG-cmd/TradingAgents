@@ -252,10 +252,19 @@ def get_news_yfinance(
     resolved = "" if canonical == ticker else f" (resolved to {canonical})"
     try:
         stock = yf.Ticker(canonical)
-        news = yf_retry(lambda: stock.get_news(count=article_limit))
+        primary_exc = None
+        try:
+            news = yf_retry(lambda: stock.get_news(count=article_limit))
+        except Exception as exc:  # noqa: BLE001 — 主通道抛错时同样触发 Search() 兜底
+            primary_exc = exc
+            logger.warning(
+                "Ticker.get_news failed for %s (%s: %s) -> falling back to Search()",
+                canonical, type(exc).__name__, exc,
+            )
+            news = []
 
         if not news:
-            # 2026-10-09 修复：主通道（Ticker().news / .get_news()）上游降级归零时，
+            # 2026-10-09 修复：主通道（Ticker().news / .get_news()）上游降级归零或抛错时，
             # 走 `_search_news_fallback()` 的 Search() + 语义专属闸门。
             #
             # 【替换掉的旧兜底为什么必须删】此前这里写的是
@@ -273,6 +282,8 @@ def get_news_yfinance(
             news = _search_news_fallback(canonical)
 
         if not news:
+            if primary_exc is not None:
+                raise primary_exc
             return f"No news found for {ticker}{resolved}"
 
         # Parse date range for filtering
