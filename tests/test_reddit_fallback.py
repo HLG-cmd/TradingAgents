@@ -258,10 +258,24 @@ class TestFailedFetchIsNotSilence:
         "selftext": "", "source": "rss",
     }
 
-    def _run(self, results):
-        """Drive fetch_reddit_posts with a per-subreddit result sequence."""
+    def _run(self, results, retry_results=None):
+        """Drive fetch_reddit_posts with a per-subreddit result sequence.
+
+        ``results[i]`` is the FIRST attempt for subreddit ``s{i}``. A subreddit
+        that fails gets one deferred retry after the loop; ``retry_results``
+        supplies that outcome, defaulting to failing again.
+        """
         subs = tuple(f"s{i}" for i in range(len(results)))
-        with patch.object(reddit, "_fetch_subreddit", side_effect=list(results)):
+        queues = {f"s{i}": [r] for i, r in enumerate(results)}
+        for k, v in (retry_results or {}).items():
+            queues.setdefault(k, []).append(v)
+
+        def fetch(t, sub, limit, timeout, _retry=True):
+            q = queues.get(sub) or []
+            return q.pop(0) if q else None
+
+        with patch.object(reddit, "_fetch_subreddit", side_effect=fetch), \
+             patch.object(reddit.time, "sleep"):
             return reddit.fetch_reddit_posts(
                 "NVDA", subreddits=subs, inter_request_delay=0
             )
@@ -289,16 +303,32 @@ class TestFailedFetchIsNotSilence:
         assert "unavailable" not in out
 
     def test_retry_is_not_spent_again_after_a_failure(self):
-        # The 60s back-off must be paid at most once per run, so subsequent
-        # subreddits are fetched with retry disabled rather than stalling.
+        # The expensive 60s back-off is paid at most once per run, so later
+        # subreddits are fetched with retry disabled. Each failed subreddit
+        # still gets one cheap deferred retry after the loop (a 429 is a burst
+        # limit, not an exhausted budget), and that retry also runs without the
+        # 60s backoff.
         seen = []
 
         def record(t, sub, limit, timeout, _retry=True):
             seen.append(_retry)
             return None
 
-        with patch.object(reddit, "_fetch_subreddit", side_effect=record):
+        with patch.object(reddit, "_fetch_subreddit", side_effect=record), \
+             patch.object(reddit.time, "sleep"):
             reddit.fetch_reddit_posts(
                 "NVDA", subreddits=("a", "b", "c"), inter_request_delay=0
             )
-        assert seen == [True, False, False]
+        assert seen.count(True) == 1, "60 秒退避每次运行最多付一次"
+        assert seen == [True, False, False, False, False, False]
+
+    def test_deferred_retry_recovers_a_burst_limited_subreddit(self):
+        """A single 429 must not blank the remaining subreddits.
+
+        2026-11-09 实测：/r/stocks 连发第 4 次 429、第 5 次即 200 ⇒ 限流是浅的
+        突发上限，不是预算耗尽。旧逻辑「一次失败即放弃剩余全部」把三个子版块里
+        的两个误判成 unavailable（NVDA 2026-11-09 轮实测）。
+        """
+        out = self._run([None, []], retry_results={"s0": [self._POST]})
+        assert "<unavailable" not in out, out
+        assert "NVDA pops" in out

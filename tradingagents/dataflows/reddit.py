@@ -118,6 +118,45 @@ def _strip_html(content: str) -> str:
 # retry in lockstep and re-collide on the limit.
 _RETRY_FALLBACK_SECONDS = 60.0
 
+# Deferred retry, paid at the END of the run to subreddits that failed — not the
+# 60s in-request backoff above. Measured 2026-11-09 against /r/stocks/search.rss:
+# back-to-back requests 429 on the 4th and the 5th returns 200 within ~1s, so a
+# 429 is a *shallow* burst limit, not an exhausted per-IP budget. The previous
+# "one failure ⇒ retry nothing further" rule therefore threw away two of the
+# three subreddits on a single transient 429 (NVDA 2026-11-09: wallstreetbets
+# ok, stocks + investing marked unavailable). A short deferred pass recovers
+# them without spending the expensive 60s backoff twice.
+_DEFERRED_RETRY_SECONDS = 3.0
+
+
+def _render_sub_block(sub: str, ticker: str, posts: list[dict]) -> str:
+    """Format one subreddit's posts as a plaintext block."""
+    via_rss = any(p.get("source") == "rss" for p in posts)
+    header = f"r/{sub} — {len(posts)} recent posts mentioning {ticker.upper()}"
+    header += " (via RSS feed; scores/comments unavailable):" if via_rss else ":"
+    lines = [header]
+    for p in posts:
+        title = (p.get("title") or "").replace("\n", " ").strip()
+        score = p.get("score")
+        comments = p.get("num_comments")
+        created = p.get("created_utc")
+        created_str = (
+            time.strftime("%Y-%m-%d", time.gmtime(created)) if created else "?"
+        )
+        # Score / comment counts are absent on the RSS fallback path —
+        # show them only when present rather than printing fake zeros.
+        meta = created_str
+        if score is not None and comments is not None:
+            meta += f" · {score:>4}↑ · {comments:>3}c"
+        selftext = (p.get("selftext") or "").replace("\n", " ").strip()
+        if len(selftext) > 240:
+            selftext = selftext[:240] + "…"
+        lines.append(
+            f"  [{meta}] {title}"
+            + (f"\n    body excerpt: {selftext}" if selftext else "")
+        )
+    return "\n".join(lines)
+
 
 def _jitter(seconds: float, frac: float = 0.2) -> float:
     """Return ``seconds`` with +/-``frac`` random jitter, to desynchronize
@@ -294,19 +333,24 @@ def fetch_reddit_posts(
     total_posts = 0
     unavailable = []
     allow_retry = True
+    pending: list[tuple[int, str]] = []
     for i, sub in enumerate(subreddits):
         if i > 0 and inter_request_delay:
             time.sleep(_jitter(inter_request_delay))
         fetched = _fetch_subreddit(ticker, sub, limit_per_sub, timeout, _retry=allow_retry)
         if fetched is None:
             # A failed fetch is not an absence of discussion, so it must not be
-            # rendered as "no posts found" (#1295). One failure also means the
-            # per-IP budget is likely gone, so skip the (now 60s) back-off on
-            # the remaining subreddits rather than stalling the run on retries
-            # that cannot succeed; #1286 tracks coordinating this properly.
+            # rendered as "no posts found" (#1295). The 60s in-request backoff
+            # is paid at most once per run (it is expensive and a second one
+            # would stall the whole collection), so later subreddits run with
+            # retry disabled — but they are recorded as *pending* and given a
+            # cheap deferred retry after the loop, because a 429 is a shallow
+            # burst limit rather than an exhausted budget (see
+            # `_DEFERRED_RETRY_SECONDS`).
             allow_retry = False
             unavailable.append(sub)
             blocks.append(f"r/{sub}: <unavailable: fetch failed, not an absence of posts>")
+            pending.append((len(blocks) - 1, sub))
             continue
         posts = _within_window(fetched, start_date, end_date)
         total_posts += len(posts)
@@ -314,31 +358,27 @@ def fetch_reddit_posts(
             blocks.append(f"r/{sub}: <no posts found mentioning {ticker.upper()} in the past 7 days>")
             continue
 
-        via_rss = any(p.get("source") == "rss" for p in posts)
-        header = f"r/{sub} — {len(posts)} recent posts mentioning {ticker.upper()}"
-        header += " (via RSS feed; scores/comments unavailable):" if via_rss else ":"
-        lines = [header]
-        for p in posts:
-            title = (p.get("title") or "").replace("\n", " ").strip()
-            score = p.get("score")
-            comments = p.get("num_comments")
-            created = p.get("created_utc")
-            created_str = (
-                time.strftime("%Y-%m-%d", time.gmtime(created)) if created else "?"
-            )
-            # Score / comment counts are absent on the RSS fallback path —
-            # show them only when present rather than printing fake zeros.
-            meta = created_str
-            if score is not None and comments is not None:
-                meta += f" · {score:>4}↑ · {comments:>3}c"
-            selftext = (p.get("selftext") or "").replace("\n", " ").strip()
-            if len(selftext) > 240:
-                selftext = selftext[:240] + "…"
-            lines.append(
-                f"  [{meta}] {title}"
-                + (f"\n    body excerpt: {selftext}" if selftext else "")
-            )
-        blocks.append("\n".join(lines))
+        blocks.append(_render_sub_block(sub, ticker, posts))
+
+    # Cheap deferred pass: one 429 does not mean the per-IP budget is gone, so
+    # subreddits that already failed get exactly one more attempt here, spaced
+    # past the burst window. No 60s backoff is spent and the "at most once per
+    # run" invariant for it is preserved. Failures that persist stay
+    # `<unavailable>` — a retry that cannot succeed is not evidence of silence.
+    for idx, name in pending:
+        time.sleep(_jitter(_DEFERRED_RETRY_SECONDS))
+        retried = _fetch_subreddit(ticker, name, limit_per_sub, timeout, _retry=False)
+        if retried is None:
+            continue
+        posts = _within_window(retried, start_date, end_date)
+        if name in unavailable:
+            unavailable.remove(name)
+        total_posts += len(posts)
+        blocks[idx] = (
+            _render_sub_block(name, ticker, posts)
+            if posts
+            else f"r/{name}: <no posts found mentioning {ticker.upper()} in the past 7 days>"
+        )
 
     if total_posts == 0:
         searched = [s for s in subreddits if s not in unavailable]

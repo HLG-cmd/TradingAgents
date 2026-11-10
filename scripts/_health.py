@@ -559,7 +559,13 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1355
+BASELINE_PASSED = 1356
+# ★ 2026-11-09 调：1355 → 1356。依据＝实测「1356 passed」。
+#   增量 1 项：`test_reddit_fallback.py::TestFailedFetchIsNotSilence::
+#   test_deferred_retry_recovers_a_burst_limited_subreddit` —— 锁住「一次 429
+#   不得清空剩余子版块」：实测 /r/stocks 连发第 4 次 429、第 5 次即 200，限流是
+#   浅的突发上限而非预算耗尽；同日 NVDA 轮因此把 3 个子版块里的 2 个误判成
+#   unavailable（报告树 NVDA_20261109_100558，台账 1 条非决定性缺口）。
 # ★ 2026-11-02 二调：1338 → 1342。依据＝实测「1342 passed」。
 #   增量 4 项：`test_gate_false_green.py::TestTtmOverrideIsBoundedAndAuditable`
 #   —— 锁住 SOFI 人工兜底的三条约束（有到期日 / XBRL 有值时不被覆盖 / 只供输入不供结论）。

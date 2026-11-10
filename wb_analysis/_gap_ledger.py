@@ -64,7 +64,10 @@ RULES: dict[str, dict] = {
                           "remedy": "换时点/换标签重试；仍无则如实降置信度", "fallback": "Yahoo 新闻语气（口径不同）"},
     "social:Reddit": {"kw": ["Reddit"], "cls": "A", "decisive": False,
                       "blocks": "情绪只剩单一来源 ⇒ 置信度上限压到 Low",
-                      "remedy": "该通道对机房 IP 常返回 403/空；不要为它反复重试",
+                      "remedy": "2026-11-09 实测：失败是**突发限流（429）**而非永久封禁——连发第 4 次 429、"
+                                "第 5 次即 200。`fetch_reddit_posts` 已加「循环后延迟补采一次」"
+                                "（`_DEFERRED_RETRY_SECONDS`），单次 429 不再连坐后续子版块；"
+                                "若仍 unavailable 则按缺失处理，不要手工反复重试",
                       "fallback": "Yahoo 新闻语气（口径不同）"},
     # ★ 2026-10-31 新增：Polymarket 命题级失败此前**没有规则**，且数据层用「返回道歉文案」
     #   代替抛异常 ⇒ 通道被记 ok、台账也无从归类（GOOG 2026-10-31 轮实测：Fed rate cut 403，
