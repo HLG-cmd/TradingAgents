@@ -820,6 +820,21 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
     except Exception as exc:  # noqa: BLE001
         log_gap("collect.intraday_1m", exc)
 
+    # ★ 2026-11-10：`t.info` 整体取数失败时 `regularMarketPrice` 为 None，本节此前
+    #   直接把通道判成 unavailable（`health["realtime_close"]` 只看这一个字段），
+    #   而同一函数里的 1 分钟 bar 已经拿到当日整段盘中数据 ⇒ **有数据却报红**，
+    #   简报与 12 份稿子据此统一写成「本轮无盘中口径 B」（NVDA 2026-11-10 实测：
+    #   info 失败、1 分钟线 150 根、末根 166.81，通道仍被记为 unavailable）。
+    #   修法：分钟线末根作为**降级读数**补位，并显式标注它**不是收盘价**；
+    #   交易日同样可由分钟线所属日期补出（否则 `newer` 判据永远为假）。
+    rt_price_src = "`regularMarketPrice`"
+    rt_price_eff = rt_price
+    if rt_price_eff is None and intraday.get("last_close") is not None:
+        rt_price_eff = intraday["last_close"]
+        rt_price_src = "1 分钟 bar 末根（**非收盘价**，`regularMarketPrice` 本次取数失败）"
+        if not sess_date:
+            sess_date = intraday.get("session")
+
     # --- 未收盘 bar 判据（复用于实时那一日）---
     vol_ratio = None
     try:
@@ -837,6 +852,8 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
         "daily_last_close": daily_close,
         "realtime_session": sess_date,
         "realtime_price": rt_price,
+        "realtime_price_effective": rt_price_eff,
+        "realtime_price_source": rt_price_src,
         "realtime_prev_close": prev_close,
         "realtime_day_high": day_hi,
         "realtime_day_low": day_lo,
@@ -861,7 +878,7 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
                  "（§1 与 §2 的价格/指标口径**止于此日**）")
     if sess_date:
         lines.append(f"- 实时字段所属常规交易时段：**{sess_date}**　"
-                     f"`regularMarketPrice` = **{rt_price}**　"
+                     f"{rt_price_src} = **{rt_price_eff}**　"
                      f"`regularMarketPreviousClose` = {prev_close}")
     else:
         # ★ 2026-10-31 修：实时字段取数失败（实测 curl: (16) HTTP/2 framing error）时，
@@ -876,13 +893,16 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
     rt_kind = "盘中价（**非收盘**）" if sess_in_progress else "收盘"
     if newer:
         lines.append(f"- ⇒ **实时时段比日线末日新 {stats['realtime_lag_days']} 个交易日**："
-                     f"最新价按 **{rt_price}**（{sess_date} {rt_kind}）计，"
+                     f"最新价按 **{rt_price_eff}**（{sess_date} {rt_kind}）计，"
                      f"相对日线末日 {daily_close} 变化 "
-                     f"{(rt_price / daily_close - 1) * 100:+.2f}%。"
+                     f"{(rt_price_eff / daily_close - 1) * 100:+.2f}%。"
                      "**两者口径不同，不可混用**：技术指标必须用日线末日，"
                      "「最新价」用实时字段")
         lines[-1] += ("；且该最新价**不是收盘价，不得用作止损/目标/估值锚点**（铁律 4）。"
                       if sess_in_progress else "。")
+        if rt_price is None:
+            lines.append("  - ⚠️ 上述读数由 **1 分钟 bar 末根**降级替代（`regularMarketPrice` 本次取数失败）；"
+                         "它可作「当日已实现盘中价」引用，但⛔**不是官方实时字段，更不是收盘价**。")
     if intraday:
         lines.append(f"- 1 分钟 bar 复核（{intraday['session']}，"
                      f"{intraday['n_bars']} 根，{intraday['first_ts']}–{intraday['last_ts']} ET）："
@@ -1579,7 +1599,14 @@ def collect_one(
     try:
         rt_md, rt_stats = _retry(_realtime_close_block, ticker, as_of)
         stats["realtime"] = rt_stats
-        health["realtime_close"] = "ok" if rt_stats.get("realtime_price") else "unavailable"
+        # ★ 2026-11-10：判据从「只有 regularMarketPrice」放宽到「实时字段或 1 分钟线任一可用」。
+        #   旧判据在 info 取数失败但分钟线完整时把通道记成 unavailable（假红），
+        #   下游据此声明「无盘中口径 B」，而证据包 §13 里明明有整段盘中读数。
+        health["realtime_close"] = "ok" if (
+            rt_stats.get("realtime_price")
+            or rt_stats.get("realtime_price_effective")
+            or (rt_stats.get("intraday") or {}).get("last_close")
+        ) else "unavailable"
         blocks.append("## 13. 最新交易日实时收盘补充\n\n" + rt_md)
     except Exception as exc:  # noqa: BLE001
         health["realtime_close"] = "fail"
