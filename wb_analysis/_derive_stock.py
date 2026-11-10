@@ -154,14 +154,30 @@ def report(ticker: str, date: str) -> None:
     m_rtd = re.search(r"实时字段所属常规交易时段：\*{0,2}(\d{4}-\d{2}-\d{2})", md)
     rt_px = float(m_rt.group(1)) if m_rt else None
     rt_date = m_rtd.group(1) if m_rtd else None
+    # ★ 2026-11-10 修：§13 在**盘中采集**时给出的是瞬时价，此处原写法无条件叫「收盘」，
+    #   等于把 13:25 ET 的盘中价写成「2026-11-10 收盘」，并建议把它用于「止损」——
+    #   正是铁律 4 要防的双口径混用（实测 NVDA 2026-11-10：13:25 采集，167.47）。
+    #   判据取自 §13 自己的时点结论，不另猜时钟。
+    rt_in_progress = bool(
+        re.search(r"盘中价（\*\*非收盘\*\*）", md)
+        or re.search(r"该 bar \*\*未收盘\*\*", md)
+        or re.search(r"采集时点：.*常规交易时段内", md)
+    )
     print(f"\nA. 价格位置（日线末日收盘 {close} @ {ind_latest_date}；指标最新 {ind_latest_date}）")
     if rt_px is not None and rt_date:
         delta = (rt_px / close - 1) * 100 if close else 0.0
-        print(f"   ★ 最新交易日（§13 实时字段）：{rt_date} 收盘 **{rt_px}**（相对日线末日 {close} 为 {delta:+.2f}%）")
+        rt_kind = "盘中价（**非收盘**）" if rt_in_progress else "收盘"
+        print(f"   ★ 最新交易日（§13 实时字段）：{rt_date} {rt_kind} **{rt_px}**（相对日线末日 {close} 为 {delta:+.2f}%）")
         if rt_date != ind_latest_date:
             print(f"   ⚠️ **口径提示**：日线末日（{ind_latest_date}）比最新交易日（{rt_date}）**旧 1 个交易日**。")
-            print(f"      ⇒ **价格类引用（现价/涨跌/赔率/止损）用 {rt_px}（{rt_date}）**；"
-                  f"**技术指标用日线末日（{ind_latest_date}）口径**。两者**不可混用**（铁律 4）。")
+            if rt_in_progress:
+                print(f"      ⇒ {rt_date} 尚未走完美东 16:00，{rt_px} 只是**盘中读数**："
+                      f"⛔ 不得当作收盘价，**不得用作止损 / 目标 / 估值锚点**（铁律 4）。")
+                print(f"      ⇒ 本轮**唯一**可用于收盘级判断的价格是日线末日 {ind_latest_date} 的 **{close}**；"
+                      f"技术指标同样止于该日。")
+            else:
+                print(f"      ⇒ **价格类引用（现价/涨跌/赔率/止损）用 {rt_px}（{rt_date}）**；"
+                      f"**技术指标用日线末日（{ind_latest_date}）口径**。两者**不可混用**（铁律 4）。")
             print(f"      ⇒ 下表「距现价」一列**按日线末日 {close} 计算**；若要用最新价，请以 ({rt_px} ÷ 指标值 − 1) 自行重算。")
     if ind_latest_date != date:
         print(f"   ⚠️ 日线末日（{ind_latest_date}）≠ 命令行基准日（{date}）：该收盘价属于 **{ind_latest_date}**。")
