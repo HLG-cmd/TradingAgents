@@ -706,7 +706,12 @@ def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
         lines.append(f"| {r['day']} | {r['label']} | {r['open']:.2f} | {r['high']:.2f} | "
                      f"{r['low']:.2f} | **{r['last']:.2f}** | {r['bars']} | {r['volume']:,.0f} | "
                      f"{ref} | **{chg}** |")
-    latest = rows[0]
+    # ⚠️ 2026-11-12 修：原来直接取 rows[0]。rows 按「交易日降序 + 同日盘前后盘后」排列，
+    #    于是有盘后成交的当日，rows[0] 恒为**盘前**行 ⇒ 汇总行会把盘前读数当成「最新扩展时段读数」
+    #    （实测 2026-11-11：盘后 158.78 / -8.61% 被写成盘前 172.77 / +2.30%，方向都反了）。
+    #    改为按「交易日 → 时段（盘后晚于盘前）」显式排序取最新。
+    _SESSION_ORDER = {"盘前": 0, "盘后": 1}
+    latest = max(rows, key=lambda r: (r["day"], _SESSION_ORDER.get(r["label"], -1)))
     lines += ["", f"**最新扩展时段读数**：{latest['day']} {latest['label']}末价 **{latest['last']:.2f}**"
                   + (f"（相对参照收盘 {latest['ref_close']:.2f} 为 **{latest['chg_pct']:+.2f}%**）"
                      if latest["chg_pct"] is not None else "") + "。"]
