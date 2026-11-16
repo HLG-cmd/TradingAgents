@@ -332,3 +332,54 @@ class TestFailedFetchIsNotSilence:
         out = self._run([None, []], retry_results={"s0": [self._POST]})
         assert "<unavailable" not in out, out
         assert "NVDA pops" in out
+
+
+_MULTI_ATOM = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <category term="wallstreetbets" label="r/wallstreetbets"/>
+    <title>$NVDA YOLO call thread</title>
+    <published>2026-11-12T15:00:00+00:00</published>
+    <content type="html">&lt;p&gt;Holding calls into earnings.&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <category term="stocks" label="r/stocks"/>
+    <title>AAPL hardware update</title>
+    <published>2026-11-12T14:00:00+00:00</published>
+    <content type="html">&lt;p&gt;Nothing about chips here.&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <category term="stocks" label="r/stocks"/>
+    <title>Buying NVDA on the CEO transition dip</title>
+    <published>2026-11-12T13:00:00+00:00</published>
+    <content type="html">&lt;p&gt;Watching support levels.&lt;/p&gt;</content>
+  </entry>
+</feed>
+"""
+
+
+@pytest.mark.unit
+class TestNewRssAndMultireddit:
+    def test_x_ratelimit_reset_header_used_when_retry_after_missing(self):
+        err = HTTPError("url", 429, "Too Many Requests", {"x-ratelimit-reset": "15"}, None)
+        with patch.object(reddit, "urlopen", side_effect=[err, _atom_resp()]), \
+             patch.object(reddit.time, "sleep") as slept:
+            posts = reddit._fetch_subreddit_rss("NVDA", "stocks", 5, 5.0)
+        slept.assert_called_once_with(16.0)
+        assert len(posts) == 2
+
+    def test_subreddit_new_rss_filters_unrelated_posts(self):
+        with patch.object(reddit, "urlopen", return_value=_resp(lambda: _MULTI_ATOM.encode())):
+            posts = reddit._fetch_subreddit_rss("NVDA", "stocks", 5, 5.0)
+        assert len(posts) == 2
+        assert all("AAPL" not in p["title"] for p in posts)
+
+    def test_multireddit_new_rss_buckets_by_subreddit_in_one_request(self):
+        with patch.object(reddit, "urlopen", return_value=_resp(lambda: _MULTI_ATOM.encode())) as op:
+            out = reddit.fetch_reddit_posts("NVDA", subreddits=("wallstreetbets", "stocks"))
+        assert op.call_count == 1
+        assert "r/wallstreetbets" in out
+        assert "r/stocks" in out
+        assert "YOLO call thread" in out
+        assert "CEO transition dip" in out
+        assert "AAPL hardware update" not in out

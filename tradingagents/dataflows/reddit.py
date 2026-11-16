@@ -1,14 +1,14 @@
-"""Reddit search fetcher for ticker-specific discussion posts.
+"""Reddit feed fetcher for ticker-specific discussion posts.
 
-Default path is Reddit's public Atom/RSS search feed
-(``reddit.com/r/{sub}/search.rss``). The richer JSON search endpoint
-(``/search.json``) is reliably WAF-blocked (``HTTP 403``) for public clients
-(issue #862), and probing it on every call only doubled our request volume
-against Reddit's per-IP rate limit — tripping ``429`` on the RSS fallback — so
-it is kept (``_fetch_subreddit_json``) but not used by default. On a 429 we back
-off once (honouring ``Retry-After``). RSS lacks score / comment counts, so those
-posts are marked and the formatter omits the metrics rather than printing fake
-zeros.
+Default path uses Reddit's public Atom ``/new.rss`` feed
+(``reddit.com/r/{sub}/new.rss``, or multireddit ``r/s1+s2/new.rss`` to span
+all default subreddits in a single HTTP request) and filters entries client-side
+by standalone ticker token. Both ``/search.json`` (#862) and ``/search.rss``
+now return ``HTTP 403`` for unauthenticated clients while consuming the IP
+rate-limit bucket, so neither is probed by default. On a 429 we back off once
+(honouring ``Retry-After`` or ``x-ratelimit-reset``). RSS lacks score / comment
+counts, so those posts are marked and the formatter omits the metrics rather
+than printing fake zeros.
 
 A fetch that fails is reported as ``<unavailable>``, never as "no posts found":
 the two are different claims, and passing a rate-limited fetch off as silence
@@ -65,13 +65,25 @@ def _within_window(posts, start_date, end_date):
     return kept
 
 _API = "https://www.reddit.com/r/{sub}/search.json?{qs}"
-_RSS = "https://www.reddit.com/r/{sub}/search.rss?{qs}"
+# Reddit now returns HTTP 403 ("reddit.com: forbidden") on unauthenticated
+# /search.rss as well as /search.json, while still burning the per-IP rate-limit
+# budget. Public /new.rss feeds remain open (both per-subreddit and
+# multireddit `+` form), so fetch /new.rss and filter client-side by ticker.
+_NEW_RSS = "https://www.reddit.com/r/{sub}/new.rss?limit={limit}"
+_FEED_LIMIT = 100
 # A descriptive, identified User-Agent (per Reddit's API etiquette). Reddit
 # blocks generic/anonymous tokens like bare "Mozilla/5.0" or "curl/…" but
-# serves this one on both endpoints; the RSS feed accepts it even when the
-# JSON search endpoint 403s, so no browser-spoofing is needed.
+# serves /new.rss cleanly to this identified UA.
 _UA = "tradingagents/0.2 (+https://github.com/TauricResearch/TradingAgents)"
 _ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
+
+
+def _ticker_pattern(ticker: str) -> re.Pattern[str]:
+    """Match ``$TICKER`` or ``TICKER`` as a standalone token (case-insensitive)."""
+    return re.compile(
+        rf"(?<![A-Za-z0-9])\$?{re.escape(ticker)}(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
 
 # Default subreddits ordered roughly by signal density for ticker-specific
 # discussion. wallstreetbets has the most volume but most noise; stocks /
@@ -165,18 +177,23 @@ def _jitter(seconds: float, frac: float = 0.2) -> float:
 
 
 def _retry_after_seconds(exc: HTTPError) -> float | None:
-    """Seconds to wait from a 429's ``Retry-After`` header, capped at 60s.
+    """Seconds to wait from a 429's ``Retry-After`` or ``x-ratelimit-reset``.
 
-    The cap matches ``_RETRY_FALLBACK_SECONDS``: honouring less than we would
-    wait on our own would spend the one retry on a request we already know is
-    too early.
-
-    Returns ``None`` only when the header is absent or unparseable; a valid
-    ``Retry-After: 0`` returns ``0.0`` (retry at once), not ``None``.
+    Capped at 60s to match ``_RETRY_FALLBACK_SECONDS``. Returns ``None`` only
+    when neither header is present and parseable; ``0`` returns ``0.0``.
     """
+    headers = getattr(exc, "headers", None)
+    if not headers:
+        return None
     try:
-        val = exc.headers.get("Retry-After") if getattr(exc, "headers", None) else None
-        return min(float(val), 60.0) if val is not None else None
+        val = headers.get("Retry-After")
+        if val is not None:
+            return min(float(val), 60.0)
+        reset = headers.get("x-ratelimit-reset")
+        if reset is not None:
+            secs = float(reset)
+            return min(secs + 1.0 if secs > 0 else 0.0, 60.0)
+        return None
     except (ValueError, TypeError, AttributeError):
         return None
 
@@ -198,6 +215,59 @@ def _read_capped(resp) -> bytes:
     return data
 
 
+def _extract_entry_post(entry: ET.Element) -> tuple[str, dict]:
+    """Extract normalized ``(subreddit_lower, post_dict)`` from an Atom entry."""
+    cat_el = entry.find("atom:category", _ATOM_NS)
+    sub_name = (cat_el.attrib.get("term", "") if cat_el is not None else "").strip().lower()
+    title_el = entry.find("atom:title", _ATOM_NS)
+    published_el = entry.find("atom:published", _ATOM_NS)
+    content_el = entry.find("atom:content", _ATOM_NS)
+    return sub_name, {
+        "title": (title_el.text if title_el is not None else "") or "",
+        "score": None,
+        "num_comments": None,
+        "created_utc": _iso_to_timestamp(
+            published_el.text if published_el is not None else None
+        ),
+        "selftext": _strip_html(content_el.text if content_el is not None else ""),
+        "source": "rss",
+    }
+
+
+def _fetch_atom_root(
+    url: str,
+    label: str,
+    timeout: float,
+    _retry: bool = True,
+) -> ET.Element | None:
+    """Fetch an Atom feed URL once, retrying 429s with header/fallback backoff."""
+    req = Request(url, headers={"User-Agent": _UA})
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return ET.fromstring(_read_capped(resp))
+    except HTTPError as exc:
+        if exc.code == 429 and _retry:
+            retry_after = _retry_after_seconds(exc)
+            wait = retry_after if retry_after is not None else _jitter(_RETRY_FALLBACK_SECONDS)
+            logger.warning(
+                "Reddit RSS 429 for %s — backing off %.1fs then retrying once",
+                label, wait,
+            )
+            time.sleep(wait)
+            return _fetch_atom_root(url, label, timeout, _retry=False)
+        logger.warning("Reddit RSS fetch failed for %s: %s", label, exc)
+        return None
+    except (OSError, http.client.HTTPException, ET.ParseError) as exc:
+        # OSError covers URLError/TimeoutError/connection resets; HTTPException
+        # covers chunked-transfer errors (IncompleteRead/BadStatusLine, #1024).
+        logger.warning("Reddit RSS fetch failed for %s: %s", label, exc)
+        return None
+
+
+def _post_matches(pattern: re.Pattern[str], post: dict) -> bool:
+    return bool(pattern.search(post["title"]) or pattern.search(post["selftext"]))
+
+
 def _fetch_subreddit_rss(
     ticker: str,
     sub: str,
@@ -205,59 +275,49 @@ def _fetch_subreddit_rss(
     timeout: float,
     _retry: bool = True,
 ) -> list[dict] | None:
-    """Default path: parse the public Atom search feed for a subreddit.
+    """Default path: parse public ``/new.rss`` for a subreddit and filter by ticker.
 
-    Carries no score / comment counts, so those fields are left None and the
-    post is tagged ``source="rss"`` for honest display. On a 429 (Reddit's
-    per-IP rate limit) we back off once — honouring ``Retry-After`` when
-    present — before giving up, so a transient burst doesn't blank the feed.
-
-    Returns ``[]`` when the search ran and matched nothing, and ``None`` when
-    the fetch itself failed. The caller must keep these apart: rendering a
-    failed fetch as "no posts found" hands the sentiment analyst an absence of
-    discussion that was never observed (#1295).
+    Uses ``/r/{sub}/new.rss`` rather than ``/search.rss`` because Reddit now
+    returns ``HTTP 403 Forbidden`` on unauthenticated ``/search.rss`` while
+    still deducting from the per-IP rate-limit quota. Returns ``[]`` on empty
+    match and ``None`` on fetch failure (#1295).
     """
-    url = _RSS.format(sub=sub, qs=_search_qs(ticker, limit))
-    req = Request(url, headers={"User-Agent": _UA})
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            root = ET.fromstring(_read_capped(resp))
-    except HTTPError as exc:
-        if exc.code == 429 and _retry:
-            # Honour a server-supplied Retry-After exactly (including 0); jitter
-            # only our own fallback so concurrent runs don't retry in lockstep.
-            retry_after = _retry_after_seconds(exc)
-            wait = retry_after if retry_after is not None else _jitter(_RETRY_FALLBACK_SECONDS)
-            logger.warning(
-                "Reddit RSS 429 for r/%s · %s — backing off %.1fs then retrying once",
-                sub, ticker, wait,
-            )
-            time.sleep(wait)
-            return _fetch_subreddit_rss(ticker, sub, limit, timeout, _retry=False)
-        logger.warning("Reddit RSS fetch failed for r/%s · %s: %s", sub, ticker, exc)
+    url = _NEW_RSS.format(sub=sub, limit=_FEED_LIMIT)
+    root = _fetch_atom_root(url, f"r/{sub} · {ticker}", timeout, _retry=_retry)
+    if root is None:
         return None
-    except (OSError, http.client.HTTPException, ET.ParseError) as exc:
-        # OSError covers URLError/TimeoutError/connection resets; HTTPException
-        # covers chunked-transfer errors (IncompleteRead/BadStatusLine, #1024).
-        logger.warning("Reddit RSS fetch failed for r/%s · %s: %s", sub, ticker, exc)
-        return None
-
+    pat = _ticker_pattern(ticker)
     posts = []
-    for entry in root.findall("atom:entry", _ATOM_NS)[:limit]:
-        title_el = entry.find("atom:title", _ATOM_NS)
-        published_el = entry.find("atom:published", _ATOM_NS)
-        content_el = entry.find("atom:content", _ATOM_NS)
-        posts.append({
-            "title": (title_el.text if title_el is not None else "") or "",
-            "score": None,
-            "num_comments": None,
-            "created_utc": _iso_to_timestamp(
-                published_el.text if published_el is not None else None
-            ),
-            "selftext": _strip_html(content_el.text if content_el is not None else ""),
-            "source": "rss",
-        })
+    for entry in root.findall("atom:entry", _ATOM_NS):
+        _, post = _extract_entry_post(entry)
+        if _post_matches(pat, post):
+            posts.append(post)
+            if len(posts) >= limit:
+                break
     return posts
+
+
+def _fetch_multireddit_rss(
+    ticker: str,
+    subreddits: list[str],
+    limit_per_sub: int,
+    timeout: float,
+    _retry: bool = True,
+) -> dict[str, list[dict]] | None:
+    """Fetch multiple subreddits in one ``r/s1+s2/new.rss`` Atom request."""
+    joined = "+".join(subreddits)
+    url = _NEW_RSS.format(sub=joined, limit=_FEED_LIMIT)
+    root = _fetch_atom_root(url, f"r/{joined} · {ticker}", timeout, _retry=_retry)
+    if root is None:
+        return None
+    pat = _ticker_pattern(ticker)
+    buckets: dict[str, list[dict]] = {s.lower(): [] for s in subreddits}
+    for entry in root.findall("atom:entry", _ATOM_NS):
+        sub_name, post = _extract_entry_post(entry)
+        bucket = buckets.get(sub_name)
+        if bucket is not None and len(bucket) < limit_per_sub and _post_matches(pat, post):
+            bucket.append(post)
+    return buckets
 
 
 def _fetch_subreddit_json(
@@ -305,6 +365,51 @@ def _fetch_subreddit(
     return _fetch_subreddit_rss(ticker, sub, limit, timeout, _retry=_retry)
 
 
+_DEFAULT_FETCH_SUBREDDIT = _fetch_subreddit
+
+
+def _summarize_empty_total(
+    ticker: str,
+    subreddits: list[str],
+    unavailable: list[str],
+) -> str:
+    """Format the summary when zero posts qualified across all subreddits."""
+    searched = [s for s in subreddits if s not in unavailable]
+    if not searched:
+        return (
+            f"<Reddit unavailable: every source failed to fetch "
+            f"({', '.join(f'r/{s}' for s in unavailable)}); this is not an "
+            f"absence of discussion>"
+        )
+    summary = (
+        f"<no Reddit posts found mentioning {ticker.upper()} across "
+        f"{', '.join(f'r/{s}' for s in searched)} in the past 7 days>"
+    )
+    if unavailable:
+        summary += (
+            f"\n<unavailable (fetch failed): "
+            f"{', '.join(f'r/{s}' for s in unavailable)}>"
+        )
+    return summary
+
+
+def _render_sub_entries(
+    sub: str,
+    ticker: str,
+    fetched: list[dict],
+    start_date: str | None,
+    end_date: str | None,
+) -> tuple[str, int]:
+    """Window-filter and render one subreddit's fetched posts."""
+    posts = _within_window(fetched, start_date, end_date)
+    block = (
+        _render_sub_block(sub, ticker, posts)
+        if posts
+        else f"r/{sub}: <no posts found mentioning {ticker.upper()} in the past 7 days>"
+    )
+    return block, len(posts)
+
+
 def fetch_reddit_posts(
     ticker: str,
     subreddits: Iterable[str] = DEFAULT_SUBREDDITS,
@@ -329,6 +434,22 @@ def fetch_reddit_posts(
     # ("BTC") so the query actually matches discussion instead of near-nothing.
     ticker = crypto_base(ticker) or ticker
     subreddits = list(subreddits)
+
+    if len(subreddits) > 1 and _fetch_subreddit is _DEFAULT_FETCH_SUBREDDIT:
+        multi = _fetch_multireddit_rss(ticker, subreddits, limit_per_sub, timeout, _retry=True)
+        if multi is not None:
+            blocks = []
+            total_posts = 0
+            for sub in subreddits:
+                block, count = _render_sub_entries(
+                    sub, ticker, multi.get(sub.lower(), []), start_date, end_date
+                )
+                blocks.append(block)
+                total_posts += count
+            if total_posts == 0:
+                return _summarize_empty_total(ticker, subreddits, [])
+            return "\n\n".join(blocks)
+
     blocks = []
     total_posts = 0
     unavailable = []
@@ -339,65 +460,26 @@ def fetch_reddit_posts(
             time.sleep(_jitter(inter_request_delay))
         fetched = _fetch_subreddit(ticker, sub, limit_per_sub, timeout, _retry=allow_retry)
         if fetched is None:
-            # A failed fetch is not an absence of discussion, so it must not be
-            # rendered as "no posts found" (#1295). The 60s in-request backoff
-            # is paid at most once per run (it is expensive and a second one
-            # would stall the whole collection), so later subreddits run with
-            # retry disabled — but they are recorded as *pending* and given a
-            # cheap deferred retry after the loop, because a 429 is a shallow
-            # burst limit rather than an exhausted budget (see
-            # `_DEFERRED_RETRY_SECONDS`).
             allow_retry = False
             unavailable.append(sub)
             blocks.append(f"r/{sub}: <unavailable: fetch failed, not an absence of posts>")
             pending.append((len(blocks) - 1, sub))
             continue
-        posts = _within_window(fetched, start_date, end_date)
-        total_posts += len(posts)
-        if not posts:
-            blocks.append(f"r/{sub}: <no posts found mentioning {ticker.upper()} in the past 7 days>")
-            continue
+        block, count = _render_sub_entries(sub, ticker, fetched, start_date, end_date)
+        total_posts += count
+        blocks.append(block)
 
-        blocks.append(_render_sub_block(sub, ticker, posts))
-
-    # Cheap deferred pass: one 429 does not mean the per-IP budget is gone, so
-    # subreddits that already failed get exactly one more attempt here, spaced
-    # past the burst window. No 60s backoff is spent and the "at most once per
-    # run" invariant for it is preserved. Failures that persist stay
-    # `<unavailable>` — a retry that cannot succeed is not evidence of silence.
     for idx, name in pending:
         time.sleep(_jitter(_DEFERRED_RETRY_SECONDS))
         retried = _fetch_subreddit(ticker, name, limit_per_sub, timeout, _retry=False)
         if retried is None:
             continue
-        posts = _within_window(retried, start_date, end_date)
         if name in unavailable:
             unavailable.remove(name)
-        total_posts += len(posts)
-        blocks[idx] = (
-            _render_sub_block(name, ticker, posts)
-            if posts
-            else f"r/{name}: <no posts found mentioning {ticker.upper()} in the past 7 days>"
-        )
+        block, count = _render_sub_entries(name, ticker, retried, start_date, end_date)
+        total_posts += count
+        blocks[idx] = block
 
     if total_posts == 0:
-        searched = [s for s in subreddits if s not in unavailable]
-        if not searched:
-            # Every source failed: claiming "no posts" here would assert a
-            # silence we never observed.
-            return (
-                f"<Reddit unavailable: every source failed to fetch "
-                f"({', '.join(f'r/{s}' for s in unavailable)}); this is not an "
-                f"absence of discussion>"
-            )
-        summary = (
-            f"<no Reddit posts found mentioning {ticker.upper()} across "
-            f"{', '.join(f'r/{s}' for s in searched)} in the past 7 days>"
-        )
-        if unavailable:
-            summary += (
-                f"\n<unavailable (fetch failed): "
-                f"{', '.join(f'r/{s}' for s in unavailable)}>"
-            )
-        return summary
+        return _summarize_empty_total(ticker, subreddits, unavailable)
     return "\n\n".join(blocks)

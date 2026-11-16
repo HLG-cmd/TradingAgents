@@ -1100,7 +1100,6 @@ def _append_flow_and_news(L, fund_flow, raw, date, start: int = 5, news_prefix: 
     jumbo = fnum(fund_flow.get("JumboNetFlow"))
     retail_in, retail_out = fnum(fund_flow.get("RetailInFlow")), fnum(fund_flow.get("RetailOutFlow"))
     retail_net = (retail_in - retail_out) if (retail_in is not None and retail_out is not None) else None
-    sec = 5
     L.append(f"## {start}. 资金流向与市场博弈")
     L.append("")
     L.append("```")

@@ -45,6 +45,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from dotenv import load_dotenv
 
+# 交易所日历的唯一事实源（收盘时刻 / 时区 / 时段标签）。
+# ★ 2026-11-12：此前本文件三处各写一份 (tz, 收盘时刻)，与 nan_daily_fix 的那份
+#   已经分叉（韩/日/港写成了 15:00）⇒ 收敛到 session_calendar，见该模块 docstring。
+from tradingagents.dataflows.session_calendar import session_of
 from wb_analysis import _clock
 from wb_analysis._fmt import compact_series
 from wb_analysis._integrity import write_manifest
@@ -211,14 +215,21 @@ def _get_router():
     return route_to_vendor
 
 
-def _compact_series(raw: object, keep: int = 5) -> str:
+def _compact_series(raw: object, keep: int = 5, *, ticker: str = "") -> str:
     """压成「最近 keep 个有效值」并剔除未收盘 bar。
 
     实现与口径已收敛到 `wb_analysis/_fmt.compact_series`（唯一定义源）——
     那里保留了「顺序陷阱」与「未收盘 bar」两段完整事故记录，勿在此处再写一份。
-    本包装只固定**美股**口径（16:00 ET），保持证据包输出逐字不变。
+    若传入非美股标的（如 .KS/.KQ/.T/.HK 等），自动切换至该交易所时区与收盘时间。
     """
-    return compact_series(raw, keep, tz=_clock.MARKET_TZ, close_hour=16.0, tz_label="美东")
+    tz = _clock.MARKET_TZ
+    close_hour = 16.0
+    tz_label = "美东"
+    sess = session_of(ticker)
+    if sess.key != "US":
+        tz, close_hour, tz_label = sess.tz, sess.close_hour, sess.label
+
+    return compact_series(raw, keep, tz=tz, close_hour=close_hour, tz_label=tz_label)
 
 
 
@@ -331,7 +342,7 @@ def _fundamentals_sanity(text: object) -> str:
         m = re.search(rf"^{re.escape(label)}:\s*(\S+)", str(text), re.M)
         return m.group(1) if m else None
 
-    rev, ni = num("Revenue (TTM)"), num("Net Income")
+    rev = num("Revenue (TTM)")
     net_margin, roe = num("Profit Margin"), num("Return on Equity")
     mcap, pb = num("Market Cap"), num("Price to Book")
     pe, fpe = num("PE Ratio (TTM)"), num("Forward PE")
@@ -451,8 +462,8 @@ def _compact_macro(raw: object, keep_obs: int = 26, max_chars: int = 2200) -> st
     return out if len(out) <= max_chars else out[:max_chars] + "\n…(已截断)"
 
 
-def _session_in_progress(bar_date: object) -> bool:
-    """该 bar 所在交易日的**美东常规时段**是否仍在进行中（在 ⇒ 才需要按未收盘剔除）。
+def _session_in_progress(bar_date: object, canonical: str = "") -> bool:
+    """该 bar 所在交易日的**常规时段**是否仍在进行中（在 ⇒ 才需要按未收盘剔除）。
 
     ★ 2026-09-22 新增，修「量能闸门对指数误伤」：
     yfinance 对 **^NDX 等指数**的**当日 Volume 字段不完整**（实测 2026-09-21 仅
@@ -461,23 +472,34 @@ def _session_in_progress(bar_date: object) -> bool:
     导致「最新收盘价」缺失、且 §1 与 §2 的口径互相矛盾
     （§2 的技术指标其实**包含**该 bar —— 已用 250 日序列重算 50SMA/200SMA 逐位核对）。
 
-    ⇒ 判据改为「时点」优先：**交易日已过完美东 16:00 ⇒ 该 bar 视为已收盘，不剔除**；
-    只有在同一交易日的 16:00 之前，才回退到原有的量能判据。
-    解析不出日期时返回 True（保守：维持旧行为）。
+    ⇒ 判据改为「时点」优先：**交易日已过完该交易所常规收盘时点 ⇒ 该 bar 视为已收盘，不剔除**；
+    只有在同一交易日的收盘之前，才回退到原有的量能判据。
+    若传入非美股代码（.KS/.KQ/.T/.HK 等），按该交易所本地时区判定；解析不出日期时返回 True。
     """
     try:
         d = dt.date.fromisoformat(str(bar_date).strip()[:10])
     except Exception:  # noqa: BLE001
         return True
-    now = _clock.now()
-    if d > now.date():
+
+    sess = session_of(canonical)
+    now_m = _clock.now(sess.tz)
+    if d > now_m.date():
         return True
-    if d < now.date():
+    if d < now_m.date():
         return False
-    return (now.hour, now.minute) < (16, 0)
+    return (now_m.hour, now_m.minute) < sess.close_hm
 
 
-def _price_summary(csv_text: object) -> tuple[str, dict]:
+# ★ 2026-11-12 删：此处原本有个 `_is_session_in_progress()` 兼容壳，用
+#   `try: f(bar_date, canonical) except TypeError: f(bar_date)` 兼容测试里
+#   `lambda bar_date: ...` 的单参数打桩。那是个**双向**的坏设计：
+#   ① 它包住整个调用，函数内部任何真实 TypeError 都会被接住并按「无 canonical」
+#      重跑 ⇒ 韩/日/港标的静默回落到美股 16:00 口径，判据错得毫无痕迹；
+#   ② 生产代码被测试的偷懒签名反向塑形（测试该改，代码不该迁就）。
+#   现统一：调用方一律传 canonical，测试打桩一律 `lambda *a, **kw: ...`。
+
+
+def _price_summary(csv_text: object, ticker: str = "") -> tuple[str, dict]:
     """把 OHLCV CSV 压成「关键统计 + 最近 20 根 K 线」，并回传结构化统计。
 
     **★★ 2026-09-17 新增：未收盘 bar 剔除**
@@ -548,7 +570,7 @@ def _price_summary(csv_text: object) -> tuple[str, dict]:
             _last_date = (
                 df["Date"].iloc[-1] if "Date" in df.columns else df.index[-1]
             )
-            if _session_in_progress(_last_date):
+            if _session_in_progress(_last_date, ticker):
                 # 时点优先：交易日未走完 ⇒ 无条件剔除，不看量比
                 dropped = df.tail(1)
                 d0 = dropped.iloc[0]
@@ -626,19 +648,90 @@ def _price_summary(csv_text: object) -> tuple[str, dict]:
     return "\n".join(lines), stats
 
 
-def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
-    """盘前 / 盘后（扩展时段）分钟级汇总 —— 补 §13 未覆盖的 04:00–09:30 与 16:00–20:00 ET。
+def _fetch_us_live_extended_quote(ticker: str, now_et: dt.datetime, closes: dict[dt.date, float]) -> dict | None:
+    """读取美股盘前 (`04:00–09:30 ET`) 或隔夜夜盘 (`20:00–04:00 ET`) 实时盘口价。
 
-    ★ 2026-10-21 新增（用户要求：盘前盘后数据必须收集）：
-      事件驱动的价格发现大量发生在扩展时段（尤其**盘后**），而 §13 只覆盖
-      常规时段 09:30–16:00 ⇒ 事件的第一反应被整段漏掉。实测 NFLX 10-20：
-      常规收盘 68.69，盘后成交仍继续，若只报常规收盘，读者会误以为「当天就此定格」。
+    yfinance 的 `1m` (`prepost=True`) 只包含 `04:00–20:00 ET` 且刚开盘前常有数分钟滞后，
+    完全不含 `20:00–04:00 ET` 隔夜夜盘（BOATS）。此处用 Yahoo `v8/finance/chart` meta 的
+    实时 `fulldayPrice`（及正式盘前 `info.preMarketPrice`）补齐，零新增依赖。
+    """
+    if session_of(ticker).key != "US":
+        return None
+    wd, t = now_et.weekday(), now_et.time()
+    is_pre = wd < 5 and dt.time(4, 0) <= t < dt.time(9, 30)
+    is_overnight = (wd < 5 and t < dt.time(4, 0)) or (wd in (0, 1, 2, 3, 6) and t >= dt.time(20, 0))
+    if not (is_pre or is_overnight):
+        return None
+
+    import json
+    import urllib.parse
+    import urllib.request
+
+    et = _clock.MARKET_TZ
+    url = (
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}"
+        "?interval=1m&range=1d&includePrePost=true"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            meta = json.loads(resp.read().decode("utf-8"))["chart"]["result"][0]["meta"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        log_gap("collect.extended_hours_live_quote", exc)
+        return None
+
+    if meta.get("exchangeTimezoneName") != "America/New_York":
+        return None
+    live_px = meta.get("preMarketPrice") if is_pre else None
+    if live_px is None:
+        live_px = meta.get("fulldayPrice")
+    reg_px = meta.get("regularMarketPrice")
+    if live_px is None or float(live_px) <= 0:
+        return None
+    live_f = float(live_px)
+    if reg_px is not None and abs(live_f - float(reg_px)) <= 1e-4 and is_overnight:
+        return None
+
+    reg_start_ts = meta.get("currentTradingPeriod", {}).get("regular", {}).get("start")
+    target_day = now_et.date()
+    if reg_start_ts:
+        target_day = dt.datetime.fromtimestamp(int(reg_start_ts), tz=dt.timezone.utc).astimezone(et).date()
+    if t >= dt.time(20, 0) and target_day <= now_et.date():
+        target_day = now_et.date() + dt.timedelta(days=1)
+        while target_day.weekday() >= 5:
+            target_day += dt.timedelta(days=1)
+
+    prev_days = sorted(d for d in closes if d < target_day)
+    ref = closes.get(prev_days[-1]) if prev_days else (float(reg_px) if reg_px else None)
+    chg = (live_f / ref - 1.0) * 100.0 if ref else None
+    return {
+        "day": target_day.isoformat(),
+        "label": "盘前" if is_pre else "夜盘",
+        "open": live_f,
+        "high": live_f,
+        "low": live_f,
+        "last": live_f,
+        "volume": 0.0,
+        "bars": 0,
+        "ref_close": ref,
+        "chg_pct": chg,
+        "source": "Yahoo fulldayPrice 实时盘口" if is_overnight else "Yahoo 盘前实时盘口",
+    }
+
+
+def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
+    """盘前 / 盘后 / 隔夜夜盘（扩展时段）汇总 —— 覆盖 20:00–09:30 与 16:00–20:00 ET。
+
+    ★ 2026-10-21 新增：补 §13 未覆盖的扩展时段价格发现；
+    ★ 2026-11-16 升级：接入美股隔夜夜盘 (20:00–04:00 ET / BOATS 口径) 与盘前实时 `fulldayPrice`
+      探针，避免亚洲白天采集美股时丢失最新夜盘跳空反应。
 
     口径（必须声明，写进证据包）：
-      - 数据源 = yfinance 1 分钟 bar（``prepost=True``），美东时区；
-      - 盘前 = 04:00–09:30 ET，盘后 = 16:00–20:00 ET；
+      - 数据源 = yfinance 1 分钟 bar（`prepost=True`）+ Yahoo `v8/chart` 实时盘口（夜盘/盘前补充）；
+      - 夜盘 = 20:00–04:00 ET（参照前一常规收盘）；盘前 = 04:00–09:30 ET（参照前一常规收盘）；
+        盘后 = 16:00–20:00 ET（参照当日常规收盘）；
       - **扩展时段流动性低、点差宽，成交价不代表常规时段可成交价** ⇒
-        只能作「事件反应 / 情绪」证据，**不得用于止损 / 目标 / 估值锚定**。
+        只能作「事件反应 / 情绪 / 开盘跳空」证据，**不得用于止损 / 目标 / 估值锚定**。
     """
     import pandas as pd
     import yfinance as yf
@@ -646,9 +739,9 @@ def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
     et = _clock.MARKET_TZ
     now_et = pd.Timestamp.now(tz=et)
     df = yf.Ticker(ticker).history(interval="1m", period="5d", prepost=True)
-    if df is None or df.empty:
-        return ("(不可用: 1 分钟 bar 为空 —— 该标的可能无扩展时段成交)", {"sessions": 0})
-    df = df.tz_convert(et)
+    has_1m = df is not None and not df.empty
+    if has_1m:
+        df = df.tz_convert(et)
 
     # 常规收盘（扩展时段变动的参照）：取日线序列，避免与 1 分钟 bar 的口径混用
     closes: dict[dt.date, float] = {}
@@ -665,35 +758,47 @@ def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
         log_gap("collect.extended_hours_daily_closes", exc)
 
     rows: list[dict] = []
-    for day in sorted(set(df.index.date), reverse=True)[:4]:
-        g = df[df.index.date == day]
-        segs = (
-            ("盘前", g[(g.index.time >= dt.time(4, 0)) & (g.index.time < dt.time(9, 30))]),
-            ("盘后", g[(g.index.time >= dt.time(16, 0)) & (g.index.time < dt.time(20, 0))]),
-        )
-        prev_days = sorted(d for d in closes if d < day)
-        for label, seg in segs:
-            if seg.empty:
-                continue
-            o, h, lo, c = (float(seg["Open"].iloc[0]), float(seg["High"].max()),
-                           float(seg["Low"].min()), float(seg["Close"].iloc[-1]))
-            vol = float(seg["Volume"].sum()) if "Volume" in seg else 0.0
-            ref = closes.get(day) if label == "盘后" else (closes.get(prev_days[-1]) if prev_days else None)
-            chg = (c / ref - 1.0) * 100.0 if ref else None
-            rows.append({"day": day.isoformat(), "label": label, "open": o, "high": h,
-                         "low": lo, "last": c, "volume": vol, "bars": int(len(seg)),
-                         "ref_close": ref, "chg_pct": chg})
+    if has_1m:
+        for day in sorted(set(df.index.date), reverse=True)[:4]:
+            g = df[df.index.date == day]
+            segs = (
+                ("盘前", g[(g.index.time >= dt.time(4, 0)) & (g.index.time < dt.time(9, 30))]),
+                ("盘后", g[(g.index.time >= dt.time(16, 0)) & (g.index.time < dt.time(20, 0))]),
+            )
+            prev_days = sorted(d for d in closes if d < day)
+            for label, seg in segs:
+                if seg.empty:
+                    continue
+                o, h, lo, c = (float(seg["Open"].iloc[0]), float(seg["High"].max()),
+                               float(seg["Low"].min()), float(seg["Close"].iloc[-1]))
+                vol = float(seg["Volume"].sum()) if "Volume" in seg else 0.0
+                ref = closes.get(day) if label == "盘后" else (closes.get(prev_days[-1]) if prev_days else None)
+                chg = (c / ref - 1.0) * 100.0 if ref else None
+                rows.append({"day": day.isoformat(), "label": label, "open": o, "high": h,
+                             "low": lo, "last": c, "volume": vol, "bars": int(len(seg)),
+                             "ref_close": ref, "chg_pct": chg})
+
+    live_ext = _fetch_us_live_extended_quote(ticker, now_et.to_pydatetime(), closes)
+    if live_ext is not None:
+        matched = next((r for r in rows if r["day"] == live_ext["day"] and r["label"] == live_ext["label"]), None)
+        if matched is not None:
+            matched["last"] = live_ext["last"]
+            matched["high"] = max(matched["high"], live_ext["last"])
+            matched["low"] = min(matched["low"], live_ext["last"])
+            if matched["ref_close"]:
+                matched["chg_pct"] = (matched["last"] / matched["ref_close"] - 1.0) * 100.0
+            matched["source"] = live_ext["source"]
+        else:
+            rows.insert(0, live_ext)
 
     if not rows:
-        return ("(不可用: 窗口内无盘前/盘后成交)", {"sessions": 0})
+        return ("(不可用: 窗口内无盘前/盘后/夜盘成交)", {"sessions": 0})
 
     lines = [
-        # ⚠️ 2026-10-31 修：原判据只看时分、不看星期 ⇒ 周六 10:35 ET 会被判成「常规交易时段内」。
-        #    与第 822 行的判据（weekday<5 且 9.5≤h+m/60<16）统一，避免两处口径打架。
         f"- 采集时点：{now_et:%Y-%m-%d %H:%M} 美东"
         f"（{'常规交易时段内' if (now_et.weekday() < 5 and dt.time(9, 30) <= now_et.time() < dt.time(16, 0)) else '非交易时段'}）",
-        "- 数据源：yfinance **1 分钟 bar**（`prepost=True`），美东时区",
-        "- 时段定义：**盘前 = 04:00–09:30 ET**；**盘后 = 16:00–20:00 ET**（盘前参照**前一交易日收盘**，盘后参照**当日常规收盘**）",
+        "- 数据源：yfinance **1 分钟 bar**（`prepost=True`）+ Yahoo `v8/chart` 实时盘口（夜盘/盘前补充），美东时区",
+        "- 时段定义：**夜盘 = 20:00–04:00 ET**；**盘前 = 04:00–09:30 ET**；**盘后 = 16:00–20:00 ET**（夜盘/盘前参照**前一交易日收盘**，盘后参照**当日常规收盘**）",
         "- ⚠️ **口径限制**：扩展时段流动性低、点差宽，成交价**不代表常规时段可成交价** ⇒ 只作「事件反应 / 情绪」证据，"
         "**不得用于止损 / 目标 / 估值锚定**。",
         "",
@@ -706,15 +811,12 @@ def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
         lines.append(f"| {r['day']} | {r['label']} | {r['open']:.2f} | {r['high']:.2f} | "
                      f"{r['low']:.2f} | **{r['last']:.2f}** | {r['bars']} | {r['volume']:,.0f} | "
                      f"{ref} | **{chg}** |")
-    # ⚠️ 2026-11-12 修：原来直接取 rows[0]。rows 按「交易日降序 + 同日盘前后盘后」排列，
-    #    于是有盘后成交的当日，rows[0] 恒为**盘前**行 ⇒ 汇总行会把盘前读数当成「最新扩展时段读数」
-    #    （实测 2026-11-11：盘后 158.78 / -8.61% 被写成盘前 172.77 / +2.30%，方向都反了）。
-    #    改为按「交易日 → 时段（盘后晚于盘前）」显式排序取最新。
-    _SESSION_ORDER = {"盘前": 0, "盘后": 1}
+    _SESSION_ORDER = {"夜盘": 0, "盘前": 1, "盘后": 2}
     latest = max(rows, key=lambda r: (r["day"], _SESSION_ORDER.get(r["label"], -1)))
+    src_note = f"（来源：{latest['source']}）" if latest.get("source") else ""
     lines += ["", f"**最新扩展时段读数**：{latest['day']} {latest['label']}末价 **{latest['last']:.2f}**"
                   + (f"（相对参照收盘 {latest['ref_close']:.2f} 为 **{latest['chg_pct']:+.2f}%**）"
-                     if latest["chg_pct"] is not None else "") + "。"]
+                     if latest["chg_pct"] is not None else "") + f"{src_note}。"]
     stats_out = {"sessions": len(rows), "latest": latest, "rows": rows[:8],
                  "collected_at_et": f"{now_et:%Y-%m-%d %H:%M}"}
     return "\n".join(lines), stats_out
@@ -763,8 +865,15 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
     try:
         rt = info.get("regularMarketTime")
         if rt:
-            sess_ny = dt.datetime.fromtimestamp(int(rt), tz=dt.timezone.utc).astimezone(ny)
-            sess_date = sess_ny.strftime("%Y-%m-%d")
+            tk = str(ticker or "").strip().upper()
+            target_tz = ny
+            if tk:
+                # 收盘/时区口径统一问 session_calendar；不认识的后缀仍按美股（ny）
+                sess_rt = session_of(tk)
+                if sess_rt.key != "US":
+                    target_tz = sess_rt.tz
+            sess_dt = dt.datetime.fromtimestamp(int(rt), tz=dt.timezone.utc).astimezone(target_tz)
+            sess_date = sess_dt.strftime("%Y-%m-%d")
     except Exception as exc:  # noqa: BLE001
         log_gap("collect.regular_market_time", exc)
 
@@ -789,7 +898,7 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
         # 美东 16:00」的交易日，它在定义上不是完整交易日的观测 ⇒ 无论量比多少都剔除。
         # 不剔除的后果（2026-09-30 事故）：本节会把盘中价写成「9-30 收盘 346.72」，
         # 而 §1/§2 已正确回退到 9-29 的 337.32 —— 同一份证据包前后自相矛盾。
-        if len(h) and _session_in_progress(h.index[-1].strftime("%Y-%m-%d")):
+        if len(h) and _session_in_progress(h.index[-1].strftime("%Y-%m-%d"), ticker):
             h = h.iloc[:-1]
         if len(h):
             daily_last = h.index[-1].strftime("%Y-%m-%d")
@@ -894,7 +1003,7 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
     # ★ 时点优先（铁律 2）：盘中 ⇒ 实时价是「盘中价」，**不是**收盘价。
     # 旧文案无条件写「{sess_date} 收盘」，在盘中采集时等于把一个未收盘的瞬时价
     # 冒充收盘价（2026-09-30 事故：13:42 ET 写「9-30 收盘 346.72」）。
-    sess_in_progress = _session_in_progress(sess_date) if sess_date else False
+    sess_in_progress = _session_in_progress(sess_date, ticker) if sess_date else False
     rt_kind = "盘中价（**非收盘**）" if sess_in_progress else "收盘"
     if newer:
         lines.append(f"- ⇒ **实时时段比日线末日新 {stats['realtime_lag_days']} 个交易日**："
@@ -1326,14 +1435,14 @@ def collect_one(
 
     # --- 1. 行情 ---
     status, text = _safe_call("get_stock_data", route, "get_stock_data", ticker, start, as_of)
-    price_block, stats = _price_summary(text)
+    price_block, stats = _price_summary(text, ticker)
     health["get_stock_data"] = status
     blocks.append(f"## 1. 行情与价格结构\n\n```\n{price_block}\n```")
 
     # --- 2. 技术指标（线程池并发加速，严格保持输入顺序）---
     def _fetch_ind(ind: str):
         st, txt = _safe_call("get_indicators", route, "get_indicators", ticker, ind, as_of, _INDICATOR_LOOKBACK)
-        compact = _compact_series(txt)
+        compact = _compact_series(txt, ticker=ticker)
         raw_st = st
         st = _indicator_health(st, compact)
         if raw_st == "ok" and st == "unavailable":

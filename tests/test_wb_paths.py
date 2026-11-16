@@ -84,3 +84,11 @@ def test_is_archived_path_and_any_archived():
     ]
     assert P.any_archived(paths)
     assert not P.any_archived([paths[0]])
+
+
+def test_role_slice_layout_constants():
+    assert P.SLICE_DIRS == ("1_analysts", "2_research", "3_trading", "4_risk", "5_portfolio")
+    assert len(P.ROLE_DRAFT_TO_TREE) == 12
+    assert P.ROLE_DRAFT_TO_TREE["4_risk/portfolio_manager.md"] == "5_portfolio/decision.md"
+    assert len(P.ROLE_FILES) == 12
+    assert all(p.split("/")[0] in P.SLICE_DIRS for p in P.ROLE_FILES)

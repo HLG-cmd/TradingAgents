@@ -46,9 +46,7 @@ if str(ROOT) not in sys.path:
 REPORTS_DIR = ROOT / "reports"
 
 from wb_analysis import _clock
-from wb_analysis._paths import TREE_RE, iter_report_trees
-
-SLICE_DIRS = ("1_analysts", "2_research", "3_trading", "4_risk", "5_portfolio")
+from wb_analysis._paths import SLICE_DIRS, TREE_RE, iter_report_trees
 
 
 def parse_tree_date(tree: Path) -> dt.date | None:

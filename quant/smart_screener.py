@@ -115,11 +115,9 @@ def main():
     if isinstance(res, dict):
         top_10 = res["top_df"]
         failed_records = res.get("failed_records", [])
-        metadata = res.get("metadata", {})
     else:
         top_10 = res.head(10)
         failed_records = getattr(res, "failed_records", getattr(res, "attrs", {}).get("failed_records", []))
-        metadata = getattr(res, "metadata", getattr(res, "attrs", {}).get("metadata", {}))
 
     if top_10.empty:
         console.print("[red]未能获取到有效的量化行情数据，请检查网络或代理后重试。[/red]")

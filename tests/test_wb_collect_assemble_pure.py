@@ -259,3 +259,35 @@ class TestSealReadsCodeRevision:
         assert _run_code(tmp_path) is None                    # 损坏
         (tmp_path / "RUN.json").write_text('{"ticker": "X"}', encoding="utf-8")
         assert _run_code(tmp_path) is None                    # 旧树没有 code 字段
+
+
+@pytest.mark.unit
+class TestReportHtmlNavigation:
+    """HTML 报告渲染器的锚点一致性与吸顶侧栏/定位防退化回归。"""
+
+    def test_nav_anchors_match_unique_targets_and_sticky_sidebar(self):
+        import re
+
+        from wb_analysis._report_html import render_html_report
+
+        sample = {
+            "ticker": "NFLX",
+            "as_of": "2026-11-12",
+            "ratings": {"portfolio_manager": "Hold", "trader_action": "Hold", "research_manager": "Hold"},
+            "analysts": {"market": "# M\nbody", "sentiment": "S", "news": "N", "fundamentals": "F"},
+            "research": {"bull": "Bu", "bear": "Be", "manager": "RM"},
+            "trading": {"trader": "Tr"},
+            "risk": {"aggressive": "Ag", "conservative": "Co", "neutral": "Ne", "portfolio_manager": "PM"},
+        }
+        doc = render_html_report(sample)
+        hrefs = re.findall(r'href="#([^"]+)"', doc)
+        ids = re.findall(r'\bid="([^"]+)"', doc)
+        assert len(ids) == len(set(ids))
+        missing = [h for h in hrefs if h not in ids]
+        assert missing == []
+        for expected in ("top", "group-1", "group-4", "sec-1-1", "sec-1-4", "sec-4-4"):
+            assert expected in ids
+        assert "position: sticky;" in doc
+        assert "scroll-margin-top:" in doc
+        assert ":target" in doc
+        assert "default-src 'none'" in doc

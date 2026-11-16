@@ -31,6 +31,8 @@ import datetime as dt
 
 import pandas as pd
 
+from .session_calendar import is_us_listing, session_by_tz
+
 __all__ = ["agg_1m_daily", "patch_nan_ohlcv", "patch_download_nan", "REGULAR_SESSION",
            "settled_close"]
 
@@ -81,11 +83,25 @@ def settled_close(
         t_raw, price = meta.get("regularMarketTime"), meta.get("regularMarketPrice")
         if t_raw is None or price is None:
             return None, "meta 缺 regularMarketTime / regularMarketPrice"
-        ts = dt.datetime.fromtimestamp(int(t_raw), dt.timezone.utc).astimezone(
-            _NY_TZ)
+
+        tz_name = meta.get("exchangeTimezoneName")
+        # ★ 2026-11-12：收盘时刻一律问 `session_calendar`（唯一定义源）。
+        #   此处原本自己写了一份本地判断，把韩/日/港统一写成 15:00 ——
+        #   港股 15:00–16:00、韩日 15:00–15:30 的 regularMarketPrice 是**盘中价**，
+        #   却会被下面的 `>= close_cutoff` 当成官方收盘价补进日线
+        #   （即 2026-10-26 A 股「半根 bar 冒充完整 bar」的亚洲版）。
+        sess = session_by_tz(tz_name)
+        close_cutoff = sess.close_hm
+        tz_suffix = str(tz_name) if tz_name else "ET"
+        try:
+            ex_tz = sess.tz
+        except Exception:  # noqa: BLE001 — 时区库异常不得让整条补救链失败
+            ex_tz, close_cutoff = _NY_TZ, (16, 0)
+
+        ts = dt.datetime.fromtimestamp(int(t_raw), dt.timezone.utc).astimezone(ex_tz)
         if ts.strftime("%Y-%m-%d") != date_str:
             return None, f"meta 时间戳 {ts:%Y-%m-%d %H:%M} 不在目标日 {date_str}"
-        if (ts.hour, ts.minute) < (16, 0):
+        if (ts.hour, ts.minute) < close_cutoff:
             # 盘中：meta 价是「此刻价」，不是收盘价 —— 绝不拿它填日线
             return None, f"目标日尚未收盘（meta 时间 {ts:%H:%M}）"
 
@@ -101,7 +117,7 @@ def settled_close(
                               f"{factor:.3f}，超 ±5%）⇒ 放弃补救")
         return float(price) * factor, (
             f"meta 官方收盘价 {float(price) * factor:.4f}"
-            f"（regularMarketTime {ts:%Y-%m-%d %H:%M} ET"
+            f"（regularMarketTime {ts:%Y-%m-%d %H:%M} {tz_suffix}"
             + (f"，复权因子 {factor:.4f}" if abs(factor - 1) > 1e-9 else "")
             + "）")
     return None, "chart 主机均不可达"
@@ -132,9 +148,14 @@ def agg_1m_daily(canonical: str, date_str: str) -> dict | None:
     idx = h.index
     if getattr(idx, "tz", None) is not None:
         h = h.copy()
-        h.index = h.index.tz_convert("America/New_York")
-        if not _is_futures(canonical):
+        # ★ 2026-11-12：后缀表收敛到 `session_calendar.is_us_listing`（唯一事实源）。
+        #   此前这里另写一份 `.KS/.KQ/.T/.HK/.L/.DE/.SS/.SZ`，与注册表迟早分叉。
+        is_us = is_us_listing(canonical, str(idx.tz))
+        if is_us and not _is_futures(canonical):
+            h.index = h.index.tz_convert("America/New_York")
             h = h.between_time(*REGULAR_SESSION)
+        else:
+            h = h[h.index.strftime("%Y-%m-%d") == date_str]
     if h.empty:
         return None
     try:

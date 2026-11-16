@@ -22,6 +22,7 @@
 """
 import argparse
 import ast
+import concurrent.futures
 import os
 import re
 import subprocess
@@ -559,7 +560,20 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-BASELINE_PASSED = 1356
+# 2026-11-16：1418 → 1449。依据＝实测「1449 passed」。
+#   增量 31 项：`test_extended_hours_live_quote.py`（19 项，此前夜盘/盘前探针**零覆盖**）
+#   + `test_session_calendar.py::TestIsUsListing`（11 项，后缀/时区联合判据）
+#   + `test_session_calendar.py::TestNoSecondCopy::test_nan_daily_fix_uses_shared_listing_judge`
+#   （1 项，防后缀表再次分叉）。
+# 2026-11-13：1415 → 1417。依据＝实测「1417 passed」（新增 2 项：`test_extended_hours_gap.py`
+#   补齐「同日盘前不得当收盘后缺口」「次日盘前缺口必须登记」—— 前者是 11-13 实测到的**假阳性**）。
+BASELINE_PASSED = 1449
+# ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
+#   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
+#   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
+# ★ 2026-11-12 调：1356 → 1404。依据＝实测「1404 passed」。
+#   增量 48 项：`tests/test_session_calendar.py` —— 锁定交易所日历的唯一事实源，
+#   以及 `settled_close` 在韩/日/港的「接受/拒绝」边界（事故详见该文件 docstring）。
 # ★ 2026-11-09 调：1355 → 1356。依据＝实测「1356 passed」。
 #   增量 1 项：`test_reddit_fallback.py::TestFailedFetchIsNotSilence::
 #   test_deferred_retry_recovers_a_burst_limited_subreddit` —— 锁住「一次 429
@@ -1026,7 +1040,19 @@ def main() -> int:
     args = ap.parse_args()
 
     checks = [(n, f) for n, f in CHECKS if (n in CI_CHECKS if args.ci else True)]
-    rows = [(name, *fn()) for name, fn in checks]
+    # 除 chk_tests 外其余检查均为只读（test_health_checkers 会临时改写 _reports_index.py/.gitignore，
+    # 故不能与其它检查并发，须单独串行执行）。
+    parallel = [(n, f) for n, f in checks if f is not chk_tests]
+    results: dict[str, tuple[str, str]] = {}
+    if parallel:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(parallel))) as pool:
+            futs = {pool.submit(fn): name for name, fn in parallel}
+            for fut in concurrent.futures.as_completed(futs):
+                results[futs[fut]] = fut.result()
+    for name, fn in checks:
+        if fn is chk_tests:
+            results[name] = fn()
+    rows = [(name, *results[name]) for name, _fn in checks]
     icon = {"PASS": "✓", "WARN": "△", "FAIL": "✗"}
     print("=" * 88)
     print("TradingAgents 项目健康检查" + ("（--ci：仅仓库内生项）" if args.ci else ""))

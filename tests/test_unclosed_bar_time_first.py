@@ -52,8 +52,11 @@ def patch_session(monkeypatch):
     """把 _session_in_progress 打桩成固定返回值，使测试与真实时钟解耦。"""
 
     def _install(in_progress: bool):
+        # 签名必须与真实函数一致（`bar_date, canonical`）：用 `*a, **kw` 而不是
+        # 单参数的 `lambda bar_date: ...`。旧写法曾逼生产代码长出一个
+        # `except TypeError` 兼容壳，那个壳会吞掉函数内部真实的 TypeError。
         monkeypatch.setattr(
-            collect, "_session_in_progress", lambda bar_date: in_progress
+            collect, "_session_in_progress", lambda *a, **kw: in_progress
         )
 
     return _install
@@ -107,7 +110,7 @@ def test_in_session_drop_is_independent_of_volume(monkeypatch):
     """时点优先的核心：盘中时，剔除决策不得随量比变化而翻转。"""
     outcomes = set()
     for vol in (100_000, 400_000, 590_000, 610_000, 900_000, 1_500_000):
-        monkeypatch.setattr(collect, "_session_in_progress", lambda d: True)
+        monkeypatch.setattr(collect, "_session_in_progress", lambda *a, **kw: True)
         _, stats = collect._price_summary(_csv(last_volume=vol))
         outcomes.add(bool(stats.get("unclosed_bar_dropped")))
 

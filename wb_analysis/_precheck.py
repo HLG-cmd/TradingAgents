@@ -64,6 +64,9 @@ PY = sys.executable
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from tradingagents.dataflows.session_calendar import MARKETS as _MARKETS, session_of as _session_of  # noqa: E402
+from wb_analysis._clock import CN_TZ as _CN_TZ, MARKET_TZ as _MARKET_TZ  # noqa: E402
+
 
 def run(cmd: list[str]) -> tuple[int, str]:
     """在**项目根**下运行子工具。
@@ -119,11 +122,15 @@ _CALIBER_FIELDS: dict[str, tuple[str, ...]] = {
 EVIDENCE_SKIP_MARKS = (".brief.", ".supplement.", ".hk.", ".derived.", ".gaps.")
 
 #: 各市场收盘时刻（时:分）。时区词取自证据包自身声明，不猜市场。
+#: ★ 2026-11-12：数值一律取自 `session_calendar`（唯一事实源）。
+#:   此前 KST 是手写 (15,30)，而 `nan_daily_fix` 的同一件事写成 15:00 ⇒ 两处判据打架，
+#:   港股/韩日盘中价会被 `settled_close` 当成收盘价。**不要再在此处写第二份数值**。
 CLOSE_BY_ZONE = {
-    "CST": (15, 0),     # A 股
-    "HKT": (16, 0),     # 港股
-    "ET": (16, 0),      # 美股
-    "美东": (16, 0),     # 美股（中文写法）
+    "CST": _MARKETS["CN"].close_hm,     # A 股
+    "HKT": _MARKETS["HK"].close_hm,     # 港股
+    "ET": _MARKETS["US"].close_hm,      # 美股
+    "美东": _MARKETS["US"].close_hm,     # 美股（中文写法）
+    "KST": _MARKETS["KR"].close_hm,     # 韩股
 }
 
 
@@ -231,7 +238,7 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
         #   ⚠️ 实测写法带粗体标记：`采集时点**：2026-10-26 20:47 美东（盘后）`，
         #   且位于第 60,950 字符（§13）⇒ 正则须容忍 `**`，且必须搜全文而非 head。
         _TS_RE = (r"采集时点\*{0,2}[:：]\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s*"
-                  r"(CST|HKT|ET|美东)")
+                  r"(CST|HKT|ET|美东|KST)")
         # ★ 2026-10-30：指数采集器把时点写在 §13 的句式里
         #   （`2026-10-29 21:08 美东（盘后）⇒ 切 CBOE 官方延迟报价`），没有
         #   `采集时点：` 前缀 ⇒ 只认前缀会把「写了时点」误判成「没写时点」
@@ -239,11 +246,11 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
         #   完整日期时刻**，仍要求时区词，避免把普通日期误当采集时刻。
         #   ⚠️ 时区必须是**捕获组**（第 4 组）：调用方用 m_ts.group(4) 取时区，
         #   首版写成非捕获组 (?:...) 直接 IndexError —— 门禁跑一次就暴露了。
-        _TS_ALT = (r"(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s*(CST|HKT|ET|美东)"
+        _TS_ALT = (r"(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s*(CST|HKT|ET|美东|KST)"
                    r"\s*[（(](?:盘后|盘中|盘前)")
         m_ts = (_re.search(_TS_RE, head) or _re.search(_TS_RE, txt)
                 or _re.search(_TS_ALT, txt))
-        m_hm = _re.search(r"采集日期:[^\n]*?(\d{2}):(\d{2})\s*(?:CST|HKT|ET|美东)", head)
+        m_hm = _re.search(r"采集日期:[^\n]*?(\d{2}):(\d{2})\s*(?:CST|HKT|ET|美东|KST)", head)
         if m_ts:
             ts_date = m_ts.group(1)
             ts_hm = (int(m_ts.group(2)), int(m_ts.group(3)))
@@ -287,17 +294,38 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
                 out.append({"file": ev.name, "level": "PASS",
                             "detail": f"盘中采集：基准日 {base} → 指标基准 {rolled}，日线末根 {bar} 一致"})
         else:
-            # ★ 收盘时刻**按市场区分**：A 股 15:00 CST、港股 16:00 HKT、美股 16:00 ET。
-            #   上一版一律按 15:00 判，把美股盘中包（实测 GOOG 12:18 美东）全判成违规。
-            close_hm = CLOSE_BY_ZONE.get(ts_zone or "", (15, 0))
-            backfilled = ts_date is not None and ts_date != base
-            in_session = (ts_hm is not None and not backfilled and ts_hm < close_hm)
+            # ★ 收盘时刻按标的所属市场区分（A 股 15:00 CST、港股 16:00 HKT、美股 16:00 ET）。
+            # 若采集时点记录为美东时间，但标的属于亚洲市场（如 .SS/.SZ A 股），换算为标的本地时区后再比对。
+            _m_tk = _re.match(r"^([A-Za-z0-9.]+?)_\d{4}-\d{2}-\d{2}", ev.name)
+            sess = _session_of(_m_tk.group(1) if _m_tk else None)
+            check_hm = ts_hm
+            check_date = ts_date
+            check_zone = ts_zone
+            close_hm = sess.close_hm
+            if ts_hm is not None and ts_date is not None and ts_zone in ("美东", "ET", "EDT", "EST") and sess.key != "US":
+                try:
+                    import datetime as _dt
+                    import zoneinfo
+                    tz_target = _CN_TZ if sess.key in ("CN", "HK") else zoneinfo.ZoneInfo(sess.tz_name)
+                    dt_src = _dt.datetime(int(ts_date[:4]), int(ts_date[5:7]), int(ts_date[8:10]),
+                                          ts_hm[0], ts_hm[1], tzinfo=_MARKET_TZ)
+                    dt_loc = dt_src.astimezone(tz_target)
+                    check_hm = (dt_loc.hour, dt_loc.minute)
+                    check_date = dt_loc.date().isoformat()
+                    check_zone = "CST" if sess.key == "CN" else sess.key
+                except (ValueError, KeyError, AttributeError):
+                    close_hm = CLOSE_BY_ZONE.get(ts_zone or "", sess.close_hm)
+            else:
+                close_hm = CLOSE_BY_ZONE.get(ts_zone or "", sess.close_hm)
+
+            backfilled = check_date is not None and check_date != base
+            in_session = (check_hm is not None and not backfilled and check_hm < close_hm)
 
             # ① 「末根 == 基准日」⇒ 当日 bar 已并入指标，此时采集时刻必须晚于收盘
             if bar is not None and bar == base and in_session:
                 out.append({"file": ev.name, "level": "FAIL",
                             "detail": f"日线末根 {bar} 已并入指标，但采集时刻 "
-                                      f"{ts_hm[0]:02d}:{ts_hm[1]:02d} {ts_zone or 'CST'} "
+                                      f"{check_hm[0]:02d}:{check_hm[1]:02d} {check_zone or 'CST'} "
                                       f"早于收盘 {close_hm[0]:02d}:{close_hm[1]:02d}"
                                       "（未收盘 bar 被当作收盘 bar）"})
                 continue
@@ -309,8 +337,8 @@ def intraday_caliber_check(evidence: list[Path]) -> list[dict]:
             if bar is not None and bar != base:
                 if in_session:
                     out.append({"file": ev.name, "level": "PASS",
-                                "detail": f"盘中采集（{ts_hm[0]:02d}:{ts_hm[1]:02d} "
-                                          f"{ts_zone or 'CST'}）：未收盘 bar 已按设计剔除，"
+                                "detail": f"盘中采集（{check_hm[0]:02d}:{check_hm[1]:02d} "
+                                          f"{check_zone or 'CST'}）：未收盘 bar 已按设计剔除，"
                                           f"指标止于 {bar}（基准日 {base}）"})
                 else:
                     out.append({"file": ev.name, "level": "FAIL",

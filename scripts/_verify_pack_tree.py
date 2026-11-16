@@ -29,21 +29,11 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-# 草稿名 → 交付树名（组合经理在渲染时改名为 decision.md）
-MAP: dict[str, str] = {
-    "1_analysts/market.md": "1_analysts/market.md",
-    "1_analysts/fundamentals.md": "1_analysts/fundamentals.md",
-    "1_analysts/news.md": "1_analysts/news.md",
-    "1_analysts/sentiment.md": "1_analysts/sentiment.md",
-    "2_research/bull.md": "2_research/bull.md",
-    "2_research/bear.md": "2_research/bear.md",
-    "2_research/manager.md": "2_research/manager.md",
-    "3_trading/trader.md": "3_trading/trader.md",
-    "4_risk/aggressive.md": "4_risk/aggressive.md",
-    "4_risk/conservative.md": "4_risk/conservative.md",
-    "4_risk/neutral.md": "4_risk/neutral.md",
-    "4_risk/portfolio_manager.md": "5_portfolio/decision.md",
-}
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from wb_analysis._paths import ROLE_DRAFT_TO_TREE as MAP  # noqa: E402
 
 
 def norm(b: bytes) -> str:

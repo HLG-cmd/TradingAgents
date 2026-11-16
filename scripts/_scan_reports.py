@@ -25,19 +25,10 @@ if hasattr(sys.stderr, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from wb_analysis._paths import FUNC_DIRS, TREE_RE, iter_report_trees  # noqa: E402
+from wb_analysis._paths import FUNC_DIRS, ROLE_FILES, TREE_RE, iter_report_trees  # noqa: E402
 
 REPORTS = ROOT / "reports"
 
-# assemble.py 的 12 角色必需文件（相对报告树）
-ROLE_FILES = [
-    "1_analysts/market.md", "1_analysts/sentiment.md", "1_analysts/news.md",
-    "1_analysts/fundamentals.md",
-    "2_research/bull.md", "2_research/bear.md", "2_research/manager.md",
-    "3_trading/trader.md",
-    "4_risk/aggressive.md", "4_risk/conservative.md", "4_risk/neutral.md",
-    "5_portfolio/decision.md",
-]
 # 旧版报告可能用的路径
 ALT = {
     "5_portfolio/decision.md": ["5_portfolio/decision.md", "4_risk/portfolio_manager.md"],

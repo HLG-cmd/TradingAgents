@@ -104,6 +104,16 @@ def bn(x, unit="B"):
     return "n/a" if x is None else f"{x / 1e9:,.1f}{unit}"
 
 
+def _extract_latest_extended(md: str) -> str | None:
+    """从 §14 抽取最新盘前/夜盘/盘后读数，供派生层首屏展示。"""
+    sec14 = md.find("## 14.")
+    if sec14 < 0:
+        return None
+    sub = md[sec14:]
+    m = re.search(r"^\*\*最新扩展时段读数\*\*[:：]\s*(.+)$", sub, re.M)
+    return m.group(1).strip() if m else None
+
+
 def report(ticker: str, date: str) -> None:
     p = EV / f"{ticker}_{date}.md"
     if not p.exists():
@@ -181,6 +191,9 @@ def report(ticker: str, date: str) -> None:
             print(f"      ⇒ 下表「距现价」一列**按日线末日 {close} 计算**；若要用最新价，请以 ({rt_px} ÷ 指标值 − 1) 自行重算。")
     if ind_latest_date != date:
         print(f"   ⚠️ 日线末日（{ind_latest_date}）≠ 命令行基准日（{date}）：该收盘价属于 **{ind_latest_date}**。")
+    ext_latest = _extract_latest_extended(md)
+    if ext_latest:
+        print(f"   ★ 最新盘前/夜盘/盘后（§14 扩展时段，仅作事件反应与跳空参照）：{ext_latest}")
     IND = {k: (series(k)[0][1] if series(k) else None) for k in
            ("close_50_sma", "close_200_sma", "close_10_ema", "vwma", "boll", "boll_ub", "boll_lb")}
     for k, v in IND.items():

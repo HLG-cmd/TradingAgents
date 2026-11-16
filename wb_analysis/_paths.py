@@ -99,11 +99,41 @@ def any_archived(paths: Iterable[object]) -> bool:
     return any(is_archived_path(p) for p in paths)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. 报告树 12 角色切片布局（唯一常量来源）
+# ─────────────────────────────────────────────────────────────────────────────
+
+#: 报告树内的 5 个角色层级目录。
+SLICE_DIRS: tuple[str, ...] = ("1_analysts", "2_research", "3_trading", "4_risk", "5_portfolio")
+
+#: 草稿相对路径 → 报告树相对路径（组合经理在渲染时从 4_risk/portfolio_manager.md 落到 5_portfolio/decision.md）。
+ROLE_DRAFT_TO_TREE: dict[str, str] = {
+    "1_analysts/market.md": "1_analysts/market.md",
+    "1_analysts/sentiment.md": "1_analysts/sentiment.md",
+    "1_analysts/news.md": "1_analysts/news.md",
+    "1_analysts/fundamentals.md": "1_analysts/fundamentals.md",
+    "2_research/bull.md": "2_research/bull.md",
+    "2_research/bear.md": "2_research/bear.md",
+    "2_research/manager.md": "2_research/manager.md",
+    "3_trading/trader.md": "3_trading/trader.md",
+    "4_risk/aggressive.md": "4_risk/aggressive.md",
+    "4_risk/conservative.md": "4_risk/conservative.md",
+    "4_risk/neutral.md": "4_risk/neutral.md",
+    "4_risk/portfolio_manager.md": "5_portfolio/decision.md",
+}
+
+#: 渲染后报告树中必须存在的 12 个角色切片文件（顺序与 assemble.py 一致）。
+ROLE_FILES: tuple[str, ...] = tuple(ROLE_DRAFT_TO_TREE.values())
+
+
 __all__ = [
     "TREE_RE",
     "FUNC_DIRS",
     "ALLOWED_TOP",
     "SKIP_ARCHIVE_DIRS",
+    "SLICE_DIRS",
+    "ROLE_DRAFT_TO_TREE",
+    "ROLE_FILES",
     "iter_report_trees",
     "is_archived_path",
     "any_archived",

@@ -45,7 +45,6 @@ def main() -> int:
     buckets: dict[str, dict[str, float]] = {}
     window = []
     for r in reader:
-        txn = (r.get("Transaction") or "").strip()
         text_f = (r.get("Text") or "").strip()
         d = (r.get("Start Date") or "").strip()
         shares = int(float(r.get("Shares") or 0))

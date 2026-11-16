@@ -799,7 +799,7 @@ def detect_extended_hours_gap(text: str, ticker: str = "", date: str = "") -> li
     import re as _re
     # | 交易日 | 时段 | 开 | 高 | 低 | 末 | 分钟数 | 成交量 | 参照收盘 | 相对变动 |
     row_re = _re.compile(
-        r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(盘前|盘后)\s*\|\s*([\d.,]+)\s*\|\s*([\d.,]+)\s*\|"
+        r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(盘前|盘后|夜盘)\s*\|\s*([\d.,]+)\s*\|\s*([\d.,]+)\s*\|"
         r"\s*([\d.,]+)\s*\|\s*\**([\d.,]+)\**\s*\|",
         _re.M,
     )
@@ -810,10 +810,24 @@ def detect_extended_hours_gap(text: str, ticker: str = "", date: str = "") -> li
     def _f(x: str) -> float:
         return float(x.replace(",", ""))
 
-    # 只看「与日线末根同一交易日」的扩展时段读数：更早的盘后已被次日的日线吸收
+    # 语义判据：**只有「发生在日线末根收盘之后」的读数**才算「收盘后的跳空」。
+    #   · 盘后（D）：D 收盘之后的成交 ⇒ 要求 D ≥ last_bar（更早的盘后已被次日日线吸收）
+    #   · 盘前（D）：D 开盘之前的成交，参照的是 D-1 收盘 ⇒ 只有当 D > last_bar
+    #     （即末根已是 D-1）时它才在收盘之后；D == last_bar 的盘前发生在**当日收盘之前**，跳过。
+    #
+    # ★ 2026-11-12 修①：原判据 `d != last_bar → skip` 把**比末根更新**的读数也跳过 ——
+    #   盘前采集时 数据基准日 = D、日线末根 = D-1，当日盘前恰恰是最新且最决定性的一条
+    #   （实测 NVDA 2026-11-12 盘前 153.50 / -11.64% 被整条漏检）。
+    # ★ 2026-11-13 修②：只放开成 `d >= last_bar` 又造出**假阳性** ——
+    #   11-12 自己的盘前 151.00（参照 11-11 收盘 173.73，-13.08%）被拿去和 11-12 收盘
+    #   166.19 相比，得出「收盘 166.19 之后盘前跌到 151.00（-9.14%）」这种时序倒置的
+    #   决定性缺口。盘前与盘后的参照系不同，必须分开判。
     for d, sess, _o, _h, lo_s, lastp in rows:
-        if last_bar and d != last_bar:
-            continue
+        if last_bar:
+            if sess == "盘后" and d < last_bar:
+                continue
+            if sess in ("盘前", "夜盘") and d <= last_bar:
+                continue
         if close is None or close <= 0:
             continue
         p = _f(lastp)
@@ -821,13 +835,23 @@ def detect_extended_hours_gap(text: str, ticker: str = "", date: str = "") -> li
         if abs(mv) < 5.0:
             continue
         lo = _f(lo_s)
+        # 参照收盘的归属要按**时段**说清楚：盘后相对「当日」收盘，盘前相对「前一交易日」收盘。
+        # ★ 2026-11-12：原句恒写「{d} 常规收盘 {close} 之后」，盘前采集时会说成
+        #   「2026-11-12 常规收盘 173.73」—— 而 11-12 根本没有收盘（bar 还没生成），
+        #   173.73 是 11-11 的。决定性缺口里的事实句必须能逐字站住。
+        ref_desc = (
+            f"{d} 常规收盘 **{close:.2f}** 之后，{sess}价格已到 **{p:.2f}**"
+            if sess == "盘后" else
+            f"前一交易日（{last_bar or '日线末根'}）常规收盘 **{close:.2f}** 之后，"
+            f"{d} {sess}价格已到 **{p:.2f}**"
+        )
         out.append({
             "channel": f"extended_hours_gap:{d}",
             "status": "used",
             "cls": "S",  # 时点不对：常规时段已收盘，价格发生在扩展时段
             "decisive": True,
             "blocks": (
-                f"{d} 常规收盘 **{close:.2f}** 之后，{sess}价格已到 **{p:.2f}**"
+                f"{ref_desc}"
                 f"（{mv:+.2f}%，{sess}最低 {lo:.2f}）⇒ **常规收盘价与全部技术指标"
                 f"（MA / MACD / RSI / BOLL / ATR 均以 {close:.2f} 计算）已不代表可成交价位**；"
                 f"任何以该收盘价推导的触发价 / 止损 / 目标都不再可执行"

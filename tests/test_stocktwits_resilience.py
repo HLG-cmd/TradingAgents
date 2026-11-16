@@ -16,6 +16,12 @@ import pytest
 from tradingagents.dataflows import stocktwits
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(monkeypatch):
+    """Avoid real backoff sleeps during unit tests while preserving retry calls."""
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+
+
 def _raise(exc):
     class _Resp:
         def __enter__(self_inner):

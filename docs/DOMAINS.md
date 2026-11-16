@@ -88,6 +88,18 @@
   ⚠️ 韩股技术指标块**没有**「已剔除未收盘 bar」的标注 —— **不是遗漏，不要误判为 bug**。
 - 韩股日线数据本身完整，滞后一日是**交易日历与发布时点差异，不是数据质量问题**。
 
+### ★ 各市场收盘时刻：唯一事实源是 `session_calendar`
+「某标的所属交易所今天收盘了没有」**只查** `tradingagents/dataflows/session_calendar.py` 的 `MARKETS`：
+`session_of(ticker)` 按代码后缀判（`.KS/.KQ → KR`、`.T → JP`、`.HK → HK`、`.SS/.SZ → CN`，其余按美股），
+`session_by_tz(name)` 按上游 `exchangeTimezoneName` 判（供只有 meta 的 `settled_close()` 用）。
+
+现行取值：**美股 16:00 ET ｜ 韩国 15:30 KST ｜ 日本 15:30 JST ｜ 香港 16:00 HKT ｜ 沪深 15:00 CST ｜ 欧洲 16:30（仅 LSE 口径）**。
+
+⛔ **不要在采集器 / 门禁里再写第二份「收盘时刻」**。2026-11-12 实测：`nan_daily_fix` 那份把韩/日/港
+统一写成 `15:00`，而 `collect.py` 写 15:30 / 15:30 / 16:00 ⇒ 港股 15:00–16:00、韩日 15:00–15:30 的
+`regularMarketPrice` 是**盘中价**，却被 `settled_close()` 当成官方收盘价补进日线（半根 bar 冒充完整 bar）。
+回归测试 `tests/test_session_calendar.py` 双向锁定「接受/拒绝边界」与「消费方不得硬编码时区字面量」。
+
 ### ★ 金额单位风险
 - 韩股所有金额为**原始 KRW**（市值 1318 万亿、营收 97 万亿）。
 - ✅ **必做自洽校验**：`sharesOutstanding × price == marketCap`（实测差 −0.000%）。
