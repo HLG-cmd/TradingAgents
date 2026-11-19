@@ -104,21 +104,21 @@ python -c "from wb_analysis._westock import WESTOCK; print(WESTOCK, WESTOCK.exis
 ## 5. 验证安装
 
 ```bash
-python scripts/_health.py --ci     # 8 项「仓库内生」检查，新机器上应全绿
-python scripts/_health.py          # 16 项完整检查
+python scripts/_health.py --ci     # 9 项「仓库内生」检查，新机器上应全绿
+python scripts/_health.py          # 17 项完整检查
 ```
 
 **新机器上完整模式会看到什么**（2026-10-25 在干净克隆上实测）：
 
 | 检查项 | 实测结果 | 说明 |
 |---|---|---|
-| 门禁自检 / 代码规范 / 脚本生命周期 / 版本库忽略 / 根目录整洁 / 换行归一化 / 长函数预算 / 文档漂移 | ✓ PASS | 只看仓库内容，装好依赖就绿 |
+| 门禁自检 / 代码规范 / 脚本生命周期 / 版本库忽略 / 根目录整洁 / 工具私有目录 / 换行归一化 / 长函数预算 / 文档漂移 | ✓ PASS | 只看仓库内容，装好依赖就绿 |
 | 报告卫生 / 堆积预算 / 质量记分卡 / 待封存产物 / **回归基线** | ✓ PASS | 空仓库返回「0 棵 / 0 轮」；回归基线与本地一致（相关用例已自带夹具，不依赖本机报告树） |
 | **自建包与凭证** | ✗ **FAIL** | **预期，且是唯一一个**：`SEC_USER_AGENT` 还是 `.env.example` 里的占位符。填成 `名字 邮箱` 后转 PASS |
 
 > 也就是说：**刚 clone 下来跑 `_health.py` 只会看到 1 个 FAIL** —— 它在提醒你配凭证，不是装坏了。
-> 配好后应为 **16 PASS · 0 FAIL**。
-> `--ci` 模式（CI 用）不看这两项，所以干净克隆上 `_health.py --ci` 一定是 **8 PASS**。
+> 配好后应为 **17 PASS · 0 FAIL**。
+> `--ci` 模式（CI 用）不看这两项，所以干净克隆上 `_health.py --ci` 一定是 **9 PASS**。
 
 ## 6. 跑一轮（命令顺序）
 

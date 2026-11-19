@@ -28,10 +28,14 @@ AAPL / MSFT / SPY / ^GSPC / ^NDX / QQQ 全部中招，且 `Ticker.history` 与
 from __future__ import annotations
 
 import datetime as dt
+import logging
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from .session_calendar import is_us_listing, session_by_tz
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["agg_1m_daily", "patch_nan_ohlcv", "patch_download_nan", "REGULAR_SESSION",
            "settled_close"]
@@ -39,7 +43,7 @@ __all__ = ["agg_1m_daily", "patch_nan_ohlcv", "patch_download_nan", "REGULAR_SES
 #: 美东常规交易时段（美股股票 / 指数 / 收益率指数的日线口径）
 REGULAR_SESSION = ("09:30", "16:00")
 
-_NY_TZ = dt.timezone(dt.timedelta(hours=-4))   # 美东夏令时；仅用于日期/时刻判定
+_NY_TZ = ZoneInfo("America/New_York")   # 使用 IANA 时区自动处理夏令时/冬令时切换
 
 #: 单次补救最多回溯几天（防止上游大面积 NaN 时请求风暴）
 MAX_PATCH_DAYS = 3
@@ -77,7 +81,8 @@ def settled_close(
             if not res:
                 continue
             meta = res[0].get("meta") or {}
-        except Exception:  # noqa: BLE001 — 网络异常一律「补不动」，不编造
+        except Exception as exc:  # noqa: BLE001 — 网络异常一律「补不动」，不编造
+            logger.debug("settled_close chart host %s failed for %s: %s", host, canonical, exc)
             continue
 
         t_raw, price = meta.get("regularMarketTime"), meta.get("regularMarketPrice")
@@ -140,7 +145,8 @@ def agg_1m_daily(canonical: str, date_str: str) -> dict | None:
         h = yf.Ticker(canonical).history(
             start=date_str, end=(d + dt.timedelta(days=1)).isoformat(),
             interval="1m", auto_adjust=False)
-    except Exception:  # noqa: BLE001 — 限流/网络异常都按「补不动」处理
+    except Exception as exc:  # noqa: BLE001 — 限流/网络异常都按「补不动」处理
+        logger.debug("agg_1m_daily history failed for %s %s: %s", canonical, date_str, exc)
         return None
     if h is None or getattr(h, "empty", True):
         return None
@@ -168,7 +174,8 @@ def agg_1m_daily(canonical: str, date_str: str) -> dict | None:
         if "Volume" in h.columns:
             v = pd.to_numeric(h["Volume"], errors="coerce").fillna(0).sum()
             row["Volume"] = int(v) if v == v else None
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("agg_1m_daily row extraction failed for %s %s: %s", canonical, date_str, exc)
         return None
     return row
 
@@ -400,7 +407,8 @@ def _agg_multi_1m(tickers: list[str], date_str: str) -> dict[str, dict]:
                          end=(d + dt.timedelta(days=1)).isoformat(),
                          interval="1m", progress=False, threads=False,
                          auto_adjust=False)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("_agg_multi_1m download failed for %s (%d tickers): %s", date_str, len(tickers), exc)
         return out
     if df is None or getattr(df, "empty", True) or "Close" not in df.columns:
         return out
@@ -417,7 +425,8 @@ def _agg_multi_1m(tickers: list[str], date_str: str) -> dict[str, dict]:
             lo = float(sub["Low"].min())
             cl = float(sub["Close"].iloc[-1])
             vol = sub["Volume"].sum() if "Volume" in sub.columns else None
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("_agg_multi_1m parse failed for %s %s: %s", tkr, date_str, exc)
             continue
         if any(v != v for v in (o, hi, lo, cl)):
             continue

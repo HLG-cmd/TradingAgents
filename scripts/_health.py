@@ -278,8 +278,8 @@ def chk_gitignore() -> tuple[str, str]:
         s = line.split("#", 1)[0].strip()
         if s:
             active.add(s)
-    need = ["wb_analysis/evidence/", "wb_analysis/drafts/", "wb_analysis/analysis/",
-            ".workbuddy-ai/backup/"]
+    # ★ 2026-11-17：`.workbuddy-ai/backup/` 已随目录删除，不再作为忽略项要求
+    need = ["wb_analysis/evidence/", "wb_analysis/drafts/", "wb_analysis/analysis/"]
     miss = [n for n in need if not _gitignore_dir_covered(n, active)]
     if miss:
         return "WARN", f"未忽略（注释掉的不算）：{', '.join(miss)}"
@@ -332,6 +332,36 @@ def chk_root_clean() -> tuple[str, str]:
         return "PASS", "根目录无散件（仅白名单文件）"
     head = ", ".join(stray[:5]) + (f" 等 {len(stray)} 个" if len(stray) > 5 else "")
     return "WARN", f"根目录有 {len(stray)} 个散件：{head}"
+
+
+# 铁律 52：这些前缀的目录是第三方 AI 工具私有目录，项目内**绝对禁止**出现。
+# `.workbuddy*` 覆盖 `.workbuddy/`、`.workbuddy-ai/` 以及任何同族变体。
+FORBIDDEN_TOOL_DIR_PREFIXES = (".workbuddy", ".codebuddy")
+
+#: 遍历时跳过的生成/重型目录（不是业务目录，扫描它们既慢又无意义）。
+_WALK_SKIP = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache", "_cache"}
+
+
+def chk_no_ai_tool_dirs() -> tuple[str, str]:
+    """铁律 52：项目内禁止出现 `.workbuddy*` / `.codebuddy*` 等 AI 工具私有目录。
+
+    ★ 2026-11-17 增：`.workbuddy/`（本地记忆）与 `.workbuddy-ai/`（报告冷备份 zip）
+      曾在项目内真实存在，合计约 18 MB，把仓库目录架构打乱。
+      仅靠 `.gitignore` 忽略等于「让它隐形」—— 忽略规则已随目录删除一并移除，
+      此检查负责**主动扫描**：一旦它们重新出现（无论是否被忽略）当场 FAIL，
+      而不是等下一轮采集互相污染或冷备份悄悄堆积。
+    """
+    found: list[str] = []
+    for dirpath, dirnames, _files in os.walk(ROOT):
+        dirnames[:] = [d for d in dirnames if d not in _WALK_SKIP]
+        for d in dirnames:
+            if d.lower().startswith(FORBIDDEN_TOOL_DIR_PREFIXES):
+                found.append((Path(dirpath) / d).relative_to(ROOT).as_posix())
+    if found:
+        shown = ", ".join(sorted(found)[:5])
+        more = f" 等 {len(found)} 个" if len(found) > 5 else ""
+        return "FAIL", f"发现禁止的 AI 工具私有目录：{shown}{more} ⇒ 立即删除（铁律 52）"
+    return "PASS", "无 .workbuddy* / .codebuddy* 等工具私有目录（铁律 52）"
 
 
 def chk_quant() -> tuple[str, str]:
@@ -560,14 +590,24 @@ BASELINE_K = "not DeepSeekLive"
 #   · 新增 `tests/test_wb_collect_assemble_pure.py`（10 项）：锁定 `collect`/`assemble`/`_derive_stock` 纯函数；
 #   · `tests/quant/test_factor_backtest.py`（+1 项）：锁定 `stats_utils` 统计函数单一来源；
 #   · `tests/test_no_naive_clock.py`（+1 项）：禁止 `_clock.py` 外硬编码 `ZoneInfo` 时区字面量。
-# 2026-11-16：1418 → 1449。依据＝实测「1449 passed」。
-#   增量 31 项：`test_extended_hours_live_quote.py`（19 项，此前夜盘/盘前探针**零覆盖**）
+# 2026-11-17：1454 → 1458。依据＝实测「1458 passed」（新增 4 项：
+#   `test_health_checkers.py::TestChkNoAiToolDirs`，锁定铁律 52「工具私有目录」探针 ——
+#   `.workbuddy/` 与 `.workbuddy-ai/` 已从项目内完整删除，该检查防其复发）。
+# 2026-11-16：1418 → 1449 → 1454。依据＝实测「1454 passed」。
+#   第一批 +31（1449）：`test_extended_hours_live_quote.py`（19 项，此前夜盘/盘前探针**零覆盖**）
 #   + `test_session_calendar.py::TestIsUsListing`（11 项，后缀/时区联合判据）
 #   + `test_session_calendar.py::TestNoSecondCopy::test_nan_daily_fix_uses_shared_listing_judge`
 #   （1 项，防后缀表再次分叉）。
+#   第二批 +5（1454）：`test_wb_collect_assemble_pure.py`（3 项，§13「交易日间隔」不得写成
+#   日历天数：周五→周一 = 1 个交易日，不是 3 个）+ `test_gate_false_green.py`（2 项：
+#   ADR 估值必须用 SEC F-6 的 10:1 比例；本地价缺失时溢价必须留空，不得反推成 0%）。
 # 2026-11-13：1415 → 1417。依据＝实测「1417 passed」（新增 2 项：`test_extended_hours_gap.py`
 #   补齐「同日盘前不得当收盘后缺口」「次日盘前缺口必须登记」—— 前者是 11-13 实测到的**假阳性**）。
-BASELINE_PASSED = 1449
+# 2026-11-18：1458 → 1463。依据＝实测新增 5 项 `test_wb_collect_assemble_pure.py::TestSecFilingsAndFullStatements`
+#   （覆盖 §4 全量报表无静默截断、`wb_analysis/_sec_filings.py` HTML 清洗、无前视申报筛选、8-K 附件与 FilingSummary 解析）。
+# 2026-11-19：1463 → 1483。依据＝新增 20 项 `tests/test_reliability_optimizations.py`（锁定 HTTP 429/5xx 重试区分、
+#   StockTwits 403 快速切 curl_cffi、共享窗口过滤、DST 美东时区、并发保序与单遍期权链扫描及 zip 句柄关闭）。
+BASELINE_PASSED = 1483
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
@@ -886,7 +926,7 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 36  # 2026-10-30：_reports_index.scan 提炼 _sealed_with 后降至 <120 行，预算 37 -> 36
+LONG_FUNC_BUDGET = 29  # 2026-11-19：拆分 collect / collect_index / index_options / _seal_run 7 个长函数，预算 36 -> 29
 
 
 def _iter_repo_py():
@@ -1006,6 +1046,7 @@ CHECKS = [
     ("自建包与凭证", chk_quant),
     ("版本库忽略", chk_gitignore),
     ("根目录整洁", chk_root_clean),
+    ("工具私有目录", chk_no_ai_tool_dirs),
     ("堆积预算", chk_disk_budget),
     ("换行归一化", chk_eol),
     ("长函数预算", chk_long_functions),
@@ -1024,8 +1065,9 @@ CI_CHECKS = {
     "门禁自检",        # _selftest 的 41 项判据
     "代码规范",        # ruff check . 与 CI lint 同口径
     "脚本生命周期",     # 每个脚本必须有 lifecycle 头 + 索引覆盖
-    "版本库忽略",       # 4 个瞬态目录确实被 git 忽略
+    "版本库忽略",       # 3 个瞬态目录确实被 git 忽略
     "根目录整洁",       # 仓库根只允许白名单文件
+    "工具私有目录",     # 铁律 52：不得出现 .workbuddy* / .codebuddy*
     "换行归一化",       # 文本文件必须 LF（含未跟踪）
     "长函数预算",       # ≥120 行函数只减不增
     "文档漂移",         # 19 份文档无硬编码计数 / 旧路径 / 行号

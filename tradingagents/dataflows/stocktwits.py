@@ -21,7 +21,7 @@ import logging
 from datetime import datetime
 from urllib.request import Request, urlopen
 
-from .date_window import in_window
+from .date_window import filter_by_date_window
 from .symbol_utils import crypto_base
 
 logger = logging.getLogger(__name__)
@@ -50,6 +50,15 @@ _UA = (
 )
 
 
+def _parse_created_at(message: dict) -> datetime | None:
+    raw = message.get("created_at")
+    if not raw:
+        return None
+    with contextlib.suppress(ValueError, TypeError):
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    return None
+
+
 def _within_window(messages, start_date, end_date):
     """Keep only messages published in [start_date, end_date] (look-ahead safe).
 
@@ -57,25 +66,7 @@ def _within_window(messages, start_date, end_date):
     whose ``created_at`` (ISO 8601) is unparseable is dropped in a historical
     window, since we can't prove it isn't from after the as-of date (#1220).
     """
-    if not (start_date and end_date):
-        return messages
-    try:
-        import zoneinfo
-        tz = zoneinfo.ZoneInfo("America/New_York")
-    except Exception:
-        tz = None
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=tz)
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d").replace(tzinfo=tz)
-    kept = []
-    for m in messages:
-        created = None
-        raw = m.get("created_at")
-        if raw:
-            with contextlib.suppress(ValueError, TypeError):
-                created = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-        if in_window(created, start_dt, end_dt):
-            kept.append(m)
-    return kept
+    return filter_by_date_window(messages, start_date, end_date, _parse_created_at)
 
 
 def _stocktwits_symbol(ticker: str) -> str:
@@ -126,6 +117,11 @@ def fetch_stocktwits_messages(
             break
         except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             last_exc = exc
+            code = getattr(exc, "code", None)
+            # Non-retryable 4xx (notably Cloudflare WAF 403) should not burn 3s
+            # retrying stdlib urllib; fall straight through to curl_cffi fallback.
+            if isinstance(code, int) and 400 <= code < 500 and code != 429:
+                break
             if attempt < 2:
                 import time
                 time.sleep(1.0 * (attempt + 1))

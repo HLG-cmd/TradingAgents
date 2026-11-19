@@ -60,6 +60,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
+from wb_analysis._net import is_retryable, retry
+
 #: CBOE 官方延迟报价端点（免密钥）。robots.txt 仅禁止 /book/ 与 volume_reports/。
 CBOE_URL = "https://cdn.cboe.com/api/global/delayed_quotes/options/{sym}.json"
 
@@ -74,27 +76,41 @@ class OptionSourceError(RuntimeError):
     """取数失败（含重试耗尽）。调用方应据此走「登记缺口」路径，而不是当成功。"""
 
 
+def _fetch_cboe_once(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:  # noqa: S310
+        if r.status != 200:
+            raise OptionSourceError(f"HTTP {r.status}")
+        return json.loads(r.read().decode("utf-8"))
+
+
 def _get_json(sym: str) -> dict:
     """带重试地取一次 JSON。失败抛 OptionSourceError（**不返回空 dict**）。"""
     url = CBOE_URL.format(sym=sym.upper())
-    last: Exception | None = None
-    for attempt in range(1, MAX_TRIES + 1):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:
-                if r.status != 200:
-                    raise OptionSourceError(f"HTTP {r.status}")
-                return json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            # 4xx 多为「该标的无期权」⇒ 不值得重试
-            if 400 <= e.code < 500:
-                raise OptionSourceError(f"HTTP {e.code}（该标的无可用期权数据）") from e
-            last = e
-        except Exception as e:  # noqa: BLE001 （网络/超时/JSON 均重试）
-            last = e
-        if attempt < MAX_TRIES:
-            time.sleep(BACKOFF_BASE * attempt)
-    raise OptionSourceError(f"重试 {MAX_TRIES} 次仍失败：{type(last).__name__}: {last}")
+
+    def _can_retry(exc: BaseException) -> bool:
+        if isinstance(exc, urllib.error.HTTPError):
+            return exc.code == 429 or exc.code >= 500
+        return is_retryable(exc) or isinstance(exc, (OptionSourceError, json.JSONDecodeError))
+
+    try:
+        return retry(
+            _fetch_cboe_once,
+            url,
+            retries=MAX_TRIES,
+            delay=BACKOFF_BASE,
+            what=f"cboe:{sym.upper()}",
+            retryable=_can_retry,
+            sleep_fn=time.sleep,
+        )
+    except urllib.error.HTTPError as e:
+        if 400 <= e.code < 500:
+            raise OptionSourceError(f"HTTP {e.code}（该标的无可用期权数据）") from e
+        raise OptionSourceError(f"重试 {MAX_TRIES} 次仍失败：{type(e).__name__}: {e}") from e
+    except OptionSourceError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise OptionSourceError(f"重试 {MAX_TRIES} 次仍失败：{type(e).__name__}: {e}") from e
 
 
 #: CBOE option 符号：<ROOT><YYMMDD><C|P><strike*1000 补零 8 位>，如 NFLX261030C00072000

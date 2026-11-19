@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-11-04 03:40
+- 生成时间：2026-11-17 22:41
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -57,14 +57,16 @@
 | `wb_analysis/_probe_brief_facts.py` | 把证据包里「写简报所需的全部事实」压成一份短摘要（避免整包 60KB 进上下文）。 | ./.venv/Scripts/python.exe wb_analysis/_probe_brief_facts.py <TICKER> <DATE> [小节...] |
 | `wb_analysis/_probe_option_dual_quote.py` | 判定期权链「有双边报价」与「新鲜成交」两个集合的交集（决定期权维度能否使用）。 | ./.venv/Scripts/python.exe wb_analysis/_probe_option_dual_quote.py |
 | `wb_analysis/_probe_option_freshness.py` | 独立复核 GOOG 期权链的「快照新鲜度」。 | ./.venv/Scripts/python.exe wb_analysis/_probe_option_freshness.py |
-| `wb_analysis/_report_html.py` | 单页自包含 HTML 报告渲染器（吸收上游 v0.6.0 设计） | from wb_analysis._report_html import render_html_report |
+| `wb_analysis/_report_html.py` | 单页自包含 HTML 报告渲染器（对齐上游 v0.6.0 双栏吸顶目录与离线规范） | from wb_analysis._report_html import render_html_report |
 | `wb_analysis/_role_prompt.py` | 生成单个角色的**完整提示词** —— 用于跨平台、跨会话的子智能体拆分。 | ./.venv/Scripts/python.exe wb_analysis/_role_prompt.py 0700.HK 2026-10-16 bull [--out prompt.md] |
 | `wb_analysis/_rv_and_adjust_probe.py` | GOOG 已实现波动率（RV）与「复权价 vs 未调整价」诊断。 | ./.venv/Scripts/python.exe wb_analysis/_rv_and_adjust_probe.py |
 | `wb_analysis/_screen_pool.py` | 任意股票池的四维量化筛选 + 「高成长 x 低估值」交叉筛选。 | ./.venv/Scripts/python.exe wb_analysis/_screen_pool.py |
 | `wb_analysis/_screen_sp500_full.py` | SP500 全量（503）四维量化筛选 + 「高成长 x 低估值」交叉筛选。 | ./.venv/Scripts/python.exe wb_analysis/_screen_sp500_full.py |
+| `wb_analysis/_sec_filings.py` | SEC EDGAR 最新官方财报与业绩公告抓取器（`8-K Item 2.02` / `10-Q` / `10-K` / `8-K It | ./.venv/Scripts/python.exe wb_analysis/_sec_filings.py NVDA 2026-11-17 |
 | `wb_analysis/_selfcalc_valuation.py` | 自算 point-in-time 估值 —— 独立于 vendor 实时快照的第二条估值通道。 | from wb_analysis import _selfcalc_valuation as sv; sv.selfcalc("AVGO", "2026-09-25") |
 | `wb_analysis/_strip_stray_ratings.py` | 渲染前的契约清扫：把 manager.md 正文里的裸五档英文词改成中文表述。 | ./.venv/Scripts/python.exe wb_analysis/_strip_stray_ratings.py |
 | `wb_analysis/_thresholds.py` | 跨工具共用的**判据常量**（数值阈值、市场时钟）—— 定义一次，多处引用。 | from wb_analysis._thresholds import MAX_QUOTE_AGE_DAYS   （库；被采集器/审计器/探针 import，不单独运行） |
+| `wb_analysis/_verify_adr_fundamentals.py` | 外国发行人 ADR 的币种统一、ADS 比例核验与 TTM 自算。 | ./.venv/Scripts/python.exe wb_analysis/_verify_adr_fundamentals.py SKHY 2026-11-16 |
 | `wb_analysis/_verify_currency.py` | 外国发行人（ADR / FPI）币种不一致与估值自算交叉核验。 | python wb_analysis/_verify_currency.py SKHY 2026-10-28 |
 | `wb_analysis/_verify_earnings_quality.py` | 收益质量验证器 —— 挡掉「报表净利被一次性项目抬高」这一类失真。 | ./.venv/Scripts/python.exe wb_analysis/_verify_earnings_quality.py |
 | `wb_analysis/_verify_edgar_raw.py` | 直接从 SEC data.sec.gov 拉**完整** companyfacts（不走项目内的 slim 缓存），复核 FY2025  | ./.venv/Scripts/python.exe wb_analysis/_verify_edgar_raw.py |

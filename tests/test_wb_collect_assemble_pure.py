@@ -68,6 +68,28 @@ class TestCollectPureFunctions:
         )
         assert collect._session_in_progress("2026-10-22") is False
 
+    def test_trading_day_lag_counts_sessions_not_calendar_days(self):
+        """周五→周一 是 1 个交易日，不是 3 个日历日（2026-11-16 事故）。"""
+        idx = [
+            dt.datetime(2026, 11, 12),
+            dt.datetime(2026, 11, 13),
+            dt.datetime(2026, 11, 16),   # 当日未收盘 bar 仍在原始索引里
+        ]
+        assert collect._trading_day_lag(idx, "2026-11-13", "2026-11-16") == 1
+        assert collect._trading_day_lag(idx, "2026-11-12", "2026-11-16") == 2
+
+    def test_trading_day_lag_counts_holiday_gap_from_actual_index(self):
+        # 11-16 有交易、11-17 是目标日 ⇒ 从 11-13 起算隔 2 个交易日
+        idx = [dt.datetime(2026, 11, 13), dt.datetime(2026, 11, 16), dt.datetime(2026, 11, 17)]
+        assert collect._trading_day_lag(idx, "2026-11-13", "2026-11-17") == 2
+        # 目标日与日线末日相同/更早 ⇒ 0（§13 的 newer 文案此时不会出现）
+        assert collect._trading_day_lag(idx, "2026-11-13", "2026-11-13") == 0
+        assert collect._trading_day_lag(idx, "2026-11-16", "2026-11-13") == 0
+
+    def test_trading_day_lag_tolerates_string_index(self):
+        idx = ["2026-11-12", "2026-11-13", "2026-11-16"]
+        assert collect._trading_day_lag(idx, "2026-11-12", "2026-11-16") == 2
+
     def test_fundamentals_sanity_flags_currency_mismatch_and_de_unit(self):
         snap = (
             "Currency: USD\n"
@@ -291,3 +313,79 @@ class TestReportHtmlNavigation:
         assert "scroll-margin-top:" in doc
         assert ":target" in doc
         assert "default-src 'none'" in doc
+
+
+@pytest.mark.unit
+class TestSecFilingsAndFullStatements:
+    """§4 全量报表（无静默截断）与 SEC EDGAR 8-K/10-Q 解析纯函数测试（零网络）。"""
+
+    def test_compact_statement_full_mode_keeps_all_rows_without_truncation(self):
+        rows = ["# Income Statement", ""] + [f"Row_{i},{i}" for i in range(50)]
+        raw = "\n".join(rows)
+        out = collect._compact_statement(raw, "income", max_rows=None)
+        assert "Row_49,49" in out
+        assert "TRUNCATED" not in out
+
+    def test_html_to_clean_markdown_preserves_words_and_merges_currency_pct(self):
+        from wb_analysis._sec_filings import html_to_clean_markdown
+
+        raw = (
+            "<style>.x{color:red}</style>"
+            "<div><span>CORP</span><span>ORATION</span></div>"
+            "<table><tr><td>Revenue</td><td>$</td><td>115.8</td><td>74.8</td><td>%</td></tr></table>"
+        )
+        out = html_to_clean_markdown(raw)
+        assert "color:red" not in out
+        assert "CORPORATION" in out
+        assert "| Revenue | $115.8 | 74.8% |" in out
+
+    def test_select_recent_filings_respects_as_of_and_detects_unfiled_10q(self):
+        from wb_analysis._sec_filings import select_recent_filings
+
+        sub = {
+            "filings": {
+                "recent": {
+                    "form": ["8-K", "8-K", "10-Q", "8-K"],
+                    "filingDate": ["2026-11-25", "2026-11-17", "2026-08-26", "2026-11-12"],
+                    "reportDate": ["2026-11-25", "2026-11-17", "2026-07-26", "2026-11-11"],
+                    "items": ["8.01", "2.02,9.01", "", "5.02,9.01"],
+                    "accessionNumber": ["acc-fut", "acc-202", "acc-10q", "acc-502"],
+                    "primaryDocument": ["fut.htm", "pr.htm", "q2.htm", "ceo.htm"],
+                    "primaryDocDescription": ["8-K", "8-K", "10-Q", "8-K"],
+                }
+            }
+        }
+        sel = select_recent_filings(sub, "2026-11-17")
+        accs = [r["accessionNumber"] for r in sel["recent_list"]]
+        assert "acc-fut" not in accs
+        assert sel["latest_8k_202"]["accessionNumber"] == "acc-202"
+        assert sel["recent_8k_502"]["accessionNumber"] == "acc-502"
+        assert sel["has_unfiled_10q"] is True
+
+    def test_parse_index_exhibits_filters_to_8k_and_ex99(self):
+        from wb_analysis._sec_filings import parse_index_exhibits
+
+        idx = (
+            "<table>"
+            "<tr><th>Seq</th><th>Description</th><th>Document</th><th>Type</th></tr>"
+            "<tr><td>1</td><td>8-K</td><td>nvda.htm iXBRL</td><td>8-K</td></tr>"
+            "<tr><td>2</td><td>EX-99.1</td><td>q3pr.htm</td><td>EX-99.1</td></tr>"
+            "<tr><td>3</td><td>LOGO</td><td>logo.jpg</td><td>GRAPHIC</td></tr>"
+            "<tr><td>4</td><td>XBRL</td><td>nvda.xsd</td><td>EX-101.SCH</td></tr>"
+            "</table>"
+        )
+        ex = parse_index_exhibits(idx)
+        assert [x["doc"] for x in ex] == ["nvda.htm", "q3pr.htm"]
+
+    def test_parse_filing_summary_reports_picks_statements_only(self):
+        from wb_analysis._sec_filings import parse_filing_summary_reports
+
+        xml = (
+            "<FilingSummary><MyReports>"
+            "<Report><MenuCategory>Cover</MenuCategory><ShortName>Cover</ShortName><HtmlFileName>R1.htm</HtmlFileName></Report>"
+            "<Report><MenuCategory>Statements</MenuCategory><ShortName>Statements of Income</ShortName><HtmlFileName>R2.htm</HtmlFileName></Report>"
+            "<Report><MenuCategory>Statements</MenuCategory><ShortName>Equity (Parenthetical)</ShortName><HtmlFileName>R6.htm</HtmlFileName></Report>"
+            "<Report><MenuCategory>Notes</MenuCategory><ShortName>Policies</ShortName><HtmlFileName>R8.htm</HtmlFileName></Report>"
+            "</MyReports></FilingSummary>"
+        )
+        assert parse_filing_summary_reports(xml) == [("Statements of Income", "R2.htm")]

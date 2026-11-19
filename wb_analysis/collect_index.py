@@ -51,6 +51,7 @@ import re
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -362,244 +363,148 @@ def _render_breadth_block(breadth: dict) -> str:
         )
 
 
-def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: bool,
-                  top_insiders: int, index_key: str = DEFAULT_INDEX) -> dict:
-    cfg = _select_index(index_key)
-
-    # ★ 2026-10-31 修：**切指数必须重绑本模块的 INDEX_TICKER / ETF_PROXY**。
-    #   本文件顶部用 `from wb_analysis.index_valuation import (... INDEX_TICKER ...)`
-    #   把名字**在导入时绑死**成默认值；而 `_select_index()` 改的是 index_valuation
-    #   **自己模块**的全局量。于是 `--index SPX` 时：成分股池正确换成标普 500
-    #   （503 只），但指数点位/指标/新闻仍取 `^NDX`。
-    #   实测后果（2026-10-31 首采 SPX）：证据包头部写「指数代码: ^NDX（ETF 代理: QQQ）」、
-    #   latest_close 28384.85、52 周高 31361.37 —— 全是纳指 100 的数，而估值/广度
-    #   是标普 500 成分股的聚合 ⇒ 一份报告里两套标的混算，且**没有任何报错**。
-    #   修法：选指后立刻从 index_valuation 取回最新值覆盖本模块同名全局量。
-    global INDEX_TICKER, ETF_PROXY, _CURRENT
-    import wb_analysis.index_valuation as _iv_mod
-    INDEX_TICKER = _iv_mod.INDEX_TICKER
-    ETF_PROXY = _iv_mod.ETF_PROXY
-    _CURRENT = dict(_iv_mod._CURRENT)
-    if (INDEX_TICKER, ETF_PROXY) != (cfg["index_ticker"], cfg["etf_proxy"]):
-        raise RuntimeError(
-            f"指数配置未同步：cfg={cfg['index_ticker']}/{cfg['etf_proxy']}，"
-            f"实际={INDEX_TICKER}/{ETF_PROXY}")
-
-    display = cfg["display"]
-    pool_label = cfg["pool_label"]
-    router = _get_router()
-    start = (dt.date.fromisoformat(as_of) - dt.timedelta(days=lookback_days)).isoformat()
-
-    raw_pool = cfg["pool_fn"]()
-    universe = _clean_universe(raw_pool)
-    health: dict[str, str] = {}
-    blocks: list[str] = []
-
-    blocks.append(f"# 证据包：{display}（{index_key}）")
-    blocks.append(
-        # ★ 2026-10-30：**必须写采集时刻**。门禁第 11 项要据此判定「声明已收盘 vs 实际采集时点」，
-        #   此前指数证据包只有「采集日期」，实测 NDX 因此被判 WARN
-        #   「声明已收盘但未记录采集时刻，无法验证是否盘中」。美股收盘 16:00 ET，
-        #   时区词写「美东」以复用门禁的 ET 分支（收盘 16:00）。
-        f"- 采集日期: {as_of}\n"
-        f"- 采集时点: {dt.datetime.now(MARKET_TZ).strftime('%Y-%m-%d %H:%M')} 美东\n"
-        f"- 指数代码: {INDEX_TICKER}（ETF 代理: {ETF_PROXY}）\n"
-        f"- 行情窗口: {start} ~ {as_of}（{lookback_days} 自然日）\n"
-        f"- 成分股池: {pool_label}（{len(raw_pool)} 项，去重后 {len(universe)} 只）\n"
-        f"- 说明: 本文件不含任何 LLM 输出，纯原始证据。指数无财报，估值/盈利/广度均由成分股聚合得出。"
-    )
-
-    # --- 1. 指数行情 ---
-    status, text = _safe_call("get_stock_data", router, "get_stock_data", INDEX_TICKER, start, as_of)
-    price_block, price_stats = _price_summary(text)
-    health["index:get_stock_data"] = status
-    blocks.append(f"## 1. 指数行情与价格结构\n\n```\n{price_block}\n```")
-
-    # 指数自身最后一根**已收盘** bar 的日期 = 跨资产通道的新鲜度基准（ref_date）。
-    # 盘中/盘前采集时 as_of 当日尚未收盘，§12/§14 的日线只能到上一交易日；
-    # 直接用 as_of 当基准会把「正常的最新已完成交易日」误判成陈旧。
-    # ★ 2026-10-22 修：旧实现对 §1 全文做日期正则取 max，把采集头里的
-    #   as_of 也算进去 ⇒ ref=as_of（未收盘当天）。改为直接取 _price_summary
-    #   回传的末根已收盘 bar 日期（该函数已按「时点优先」剔除未收盘 bar）。
-    ref_date = str(price_stats.get("last_bar_date") or "")[:10]
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ref_date):
-        ref_date = as_of
-
-    # --- 2. 指数技术指标 ---
-    ind_lines = []
-    for ind in TECH_INDICATORS:
-        st, txt = _safe_call("get_indicators", router, "get_indicators", INDEX_TICKER, ind, as_of, _INDICATOR_LOOKBACK)
+def _collect_index_indicators(router, index_ticker: str, as_of: str) -> tuple[dict[str, str], str]:
+    def _fetch(ind: str):
+        st, txt = _safe_call("get_indicators", router, "get_indicators", index_ticker, ind, as_of, _INDICATOR_LOOKBACK)
         compact = _compact_series(txt)
         raw_st = st
-        st = _indicator_health(st, compact)   # 空序列不得记 ok（铁律 3 假绿，判据同 collect.py）
+        st = _indicator_health(st, compact)
         if raw_st == "ok" and st == "unavailable":
-            log_gap(f"collect_index.indicator_empty:{ind}",
-                    f"{ind} 通道返回正文但无有效数据行（已降级 unavailable）")
-        health[f"index:indicator:{ind}"] = st
+            log_gap(f"collect_index.indicator_empty:{ind}", f"{ind} 通道返回正文但无有效数据行（已降级 unavailable）")
+        return ind, st, compact
+
+    with ThreadPoolExecutor(max_workers=min(len(TECH_INDICATORS), 6)) as ex:
+        results = list(ex.map(_fetch, TECH_INDICATORS))
+
+    sec_health: dict[str, str] = {}
+    ind_lines: list[str] = []
+    for ind, st, compact in results:
+        sec_health[f"index:indicator:{ind}"] = st
         ind_lines.append(f"### {ind}\n```\n{compact}\n```")
-    blocks.append("## 2. 指数技术指标\n\n" + "\n\n".join(ind_lines))
-
-    # --- 3. ETF 代理估值 ---
-    st, txt = _safe_call("get_fundamentals", router, "get_fundamentals", ETF_PROXY, as_of)
-    health["etf:get_fundamentals"] = st
-    blocks.append(f"## 3. {ETF_PROXY}（ETF 代理）基本面快照\n\n```\n{txt}\n```")
-
-    # --- 4. 市场广度 ---
-    print("  [1/6] 计算市场广度 ...", flush=True)
-    try:
-        breadth = compute_breadth(universe)
-        health["breadth"] = "error" if breadth.get("error") else "ok"
-    except Exception as exc:  # noqa: BLE001
-        breadth = {"error": f"{type(exc).__name__}: {exc}"}
-        health["breadth"] = "fail"
-
-    blocks.append(_render_breadth_block(breadth))
+    return sec_health, "## 2. 指数技术指标\n\n" + "\n\n".join(ind_lines)
 
 
-    # --- 5. 成分结构与聚合估值 ---
-    print(f"  [2/6] 拉取 {len(universe)} 只成分股基本面（约 20s）...", flush=True)
-    infos = fetch_universe_infos(universe)
-    ok_cnt = sum(1 for v in infos.values() if not v.get("_error"))
-    health["constituents:info"] = "ok" if ok_cnt > len(universe) * 0.8 else "partial"
+def _render_index_insiders_block(insiders: list[dict]) -> str | None:
+    if not insiders:
+        return None
+    ib = sum(r["buy_value"] for r in insiders)
+    isv = sum(r["sell_value"] for r in insiders)
+    bs = sum(r["buy_shares"] for r in insiders)
+    ss = sum(r["sell_shares"] for r in insiders)
+    det = "\n".join(
+        f"  {r['ticker']:<6} 买入 {r['buy_shares']:>9,} 股 / {r['buy_value']:>14,.0f} 美元   "
+        f"卖出 {r['sell_shares']:>9,} 股 / {r['sell_value']:>15,.0f} 美元"
+        for r in insiders
+    )
+    return (
+        "## 6. 成分股内部人交易聚合（指数级内部人态度代理）\n\n"
+        f"- 覆盖: 前 {len(insiders)} 大权重股（指数本身无内部人交易）\n"
+        f"- **买入合计: {bs:,} 股 / {ib:,.0f} 美元**\n"
+        f"- **卖出合计: {ss:,} 股 / {isv:,.0f} 美元**\n"
+        f"- **买卖金额比（卖/买）: {(isv / ib) if ib > 0 else float('inf'):.1f}x**\n\n"
+        f"```\n{det}\n```"
+    )
 
-    val = aggregate_valuation(infos, universe)
-    health["aggregate_valuation"] = "error" if val.get("error") else "ok"
 
-    holdings = fetch_top_holdings()
-    health["etf:top_holdings"] = "ok" if holdings else "unavailable"
+def _collect_index_news_and_social(
+    router, index_ticker: str, etf_proxy: str, start: str, as_of: str, with_news: bool, with_social: bool
+) -> tuple[dict[str, str], list[str]]:
+    sec_health: dict[str, str] = {}
+    sec_blocks: list[str] = []
 
-    blocks.append(_render_valuation_block(val, holdings, display, index_key))
-
-
-    # --- 6. 成分股内部人聚合 ---
-    print(f"  [3/6] 聚合前 {top_insiders} 大权重股内部人交易 ...", flush=True)
-    insiders: list[dict] = []
-    if val.get("top10_by_weight") and top_insiders > 0:
-        top_syms = [r["ticker"] for r in val["top10_by_weight"]][:top_insiders]
-        # 前十大不足时用广度里的候选补齐
-        if len(top_syms) < top_insiders and breadth.get("candidates"):
-            extra = [c["ticker"] for c in sorted(breadth["candidates"], key=lambda c: -c["last"])]
-            for t in extra:
-                if len(top_syms) >= top_insiders:
-                    break
-                if t not in top_syms:
-                    top_syms.append(t)
-        insiders = fetch_insiders(top_syms, router)
-        health["constituents:insiders"] = "ok" if insiders else "unavailable"
-    else:
-        health["constituents:insiders"] = "skipped"
-
-    if insiders:
-        ib = sum(r["buy_value"] for r in insiders)
-        isv = sum(r["sell_value"] for r in insiders)
-        bs = sum(r["buy_shares"] for r in insiders)
-        ss = sum(r["sell_shares"] for r in insiders)
-        det = "\n".join(
-            f"  {r['ticker']:<6} 买入 {r['buy_shares']:>9,} 股 / {r['buy_value']:>14,.0f} 美元   "
-            f"卖出 {r['sell_shares']:>9,} 股 / {r['sell_value']:>15,.0f} 美元"
-            for r in insiders
-        )
-        blocks.append(
-            "## 6. 成分股内部人交易聚合（指数级内部人态度代理）\n\n"
-            f"- 覆盖: 前 {len(insiders)} 大权重股（指数本身无内部人交易）\n"
-            f"- **买入合计: {bs:,} 股 / {ib:,.0f} 美元**\n"
-            f"- **卖出合计: {ss:,} 股 / {isv:,.0f} 美元**\n"
-            f"- **买卖金额比（卖/买）: {(isv / ib) if ib > 0 else float('inf'):.1f}x**\n\n"
-            f"```\n{det}\n```"
-        )
-
-    # --- 7. 新闻 ---
     if with_news:
-        st, txt = _safe_call("get_news", router, "get_news", INDEX_TICKER, start, as_of)
-        # ★ 2026-10-30：**指数代码在 Yahoo 没有新闻源**。实测 ^NDX 返回
-        #   "No news found"（正文 0 条），而 ETF 代理 QQQ 同一窗口有 11,330 字符
-        #   真实新闻。社媒通道一直用 ETF_PROXY 代理，新闻却漏了 —— 结果是
-        #   §7 整节空、news 分析师只能靠 §8 全球宏观，等于静默关掉一条通道。
-        #   故：主源为空时回退 ETF 代理，并在正文声明口径（框架附录第 4 条）。
-        #
-        # ★ 2026-11-04 修（NDX 实测）：原判据只认「主源返回空态」，
-        #   漏掉了**主源直接报错**这一种。当天 Yahoo 新闻接口整体故障，
-        #   `^NDX` 与 `QQQ` 都返回 `Error fetching news for X: *** YAHOO! FINANCE
-        #   IS CURRENTLY DOWN! ***`：文本非空、又不含 "No news found"
-        #   ⇒ 回退**不触发**，§7 只剩一行报错，通道记 unavailable。
-        #   判据改为「主源非 ok **或** 空态」都触发代理回退；
-        #   代理也失败时**如实声明双源均失败**，绝不伪装成 ok（铁律 3）。
-        #   决策逻辑抽到 `_resolve_index_news()`，便于单测锁定四种分支。
-        st, txt = _resolve_index_news(
-            st, txt,
-            lambda: _safe_call("get_news", router, "get_news", ETF_PROXY, start, as_of),
-        )
-        health["index:get_news"] = st
-        blocks.append(f"## 7. 指数相关新闻\n\n{txt}")
+        def _fetch_idx_news():
+            st, txt = _safe_call("get_news", router, "get_news", index_ticker, start, as_of)
+            return _resolve_index_news(st, txt, lambda: _safe_call("get_news", router, "get_news", etf_proxy, start, as_of))
 
-        st, txt = _safe_call("get_global_news", router, "get_global_news", as_of, 7, 10)
-        health["get_global_news"] = st
-        blocks.append(f"## 8. 全球宏观新闻\n\n{txt}")
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f_idx = ex.submit(_fetch_idx_news)
+            f_glb = ex.submit(_safe_call, "get_global_news", router, "get_global_news", as_of, 7, 10)
+            st_i, txt_i = f_idx.result()
+            st_g, txt_g = f_glb.result()
+        sec_health["index:get_news"] = st_i
+        sec_health["get_global_news"] = st_g
+        sec_blocks.extend([f"## 7. 指数相关新闻\n\n{txt_i}", f"## 8. 全球宏观新闻\n\n{txt_g}"])
     else:
-        health["index:get_news"] = health["get_global_news"] = "skipped"
+        sec_health["index:get_news"] = sec_health["get_global_news"] = "skipped"
 
-    # --- 8. 社媒（ETF 代理）---
     if with_social:
         social_start = (dt.date.fromisoformat(as_of) - dt.timedelta(days=7)).isoformat()
-        social_lines = []
-        for label, fn in (("StockTwits", _stocktwits_block), ("Reddit", _reddit_block)):
-            st, txt = _safe_call(label, fn, ETF_PROXY, social_start, as_of)
-            health[f"social:{label}"] = st
-            social_lines.append(f"### {label}（${ETF_PROXY}）\n{txt}")
-        blocks.append(
-            f"## 9. 社媒情绪（{ETF_PROXY} 代理，窗口 {social_start} ~ {as_of}）\n\n"
-            + "\n\n".join(social_lines)
+        targets = (("StockTwits", _stocktwits_block), ("Reddit", _reddit_block))
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            soc_results = list(ex.map(lambda it: (it[0], *_safe_call(it[0], it[1], etf_proxy, social_start, as_of)), targets))
+        social_lines: list[str] = []
+        for label, st, txt in soc_results:
+            sec_health[f"social:{label}"] = st
+            social_lines.append(f"### {label}（${etf_proxy}）\n{txt}")
+        sec_blocks.append(
+            f"## 9. 社媒情绪（{etf_proxy} 代理，窗口 {social_start} ~ {as_of}）\n\n" + "\n\n".join(social_lines)
         )
     else:
-        health["social:StockTwits"] = health["social:Reddit"] = "skipped"
+        sec_health["social:StockTwits"] = sec_health["social:Reddit"] = "skipped"
 
-    # --- 9. 预测市场 ---
-    pm_lines = []
-    for topic in PREDICTION_TOPICS:
+    return sec_health, sec_blocks
+
+
+def _collect_index_prediction_and_macro(router, as_of: str) -> tuple[dict[str, str], list[str]]:
+    def _fetch_pred(topic: str):
         st, txt = _safe_call("get_prediction_markets", router, "get_prediction_markets", topic)
-        health[f"prediction:{topic}"] = st
+        if "<polymarket unavailable" in (txt or ""):
+            st = "unavailable"
+            log_gap(f"collect_index.prediction:{topic}", f"Polymarket 命题「{topic}」取数失败")
+        return topic, st, txt
+
+    def _fetch_macro(alias: str):
+        st, txt = _safe_call("get_macro_indicators", router, "get_macro_indicators", alias, as_of, 365)
+        return alias, st, _compact_macro(txt)
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        pred_futs = [ex.submit(_fetch_pred, t) for t in PREDICTION_TOPICS]
+        macro_futs = [ex.submit(_fetch_macro, a) for a in MACRO_ALIASES]
+        pred_res = [f.result() for f in pred_futs]
+        macro_res = [f.result() for f in macro_futs]
+
+    sec_health: dict[str, str] = {}
+    pm_lines: list[str] = []
+    for topic, st, txt in pred_res:
+        sec_health[f"prediction:{topic}"] = st
         pm_lines.append(f"### {topic}\n{txt}")
-    blocks.append("## 10. 预测市场（Polymarket 隐含概率）\n\n" + "\n\n".join(pm_lines))
+    macro_lines: list[str] = []
+    for alias, st, compact in macro_res:
+        sec_health[f"macro:{alias}"] = st
+        macro_lines.append(f"### {alias}\n```\n{compact}\n```")
+    return sec_health, [
+        "## 10. 预测市场（Polymarket 隐含概率）\n\n" + "\n\n".join(pm_lines),
+        "## 11. 宏观经济指标（FRED）\n\n" + "\n\n".join(macro_lines),
+    ]
 
-    # --- 10. 宏观 ---
-    macro_lines = []
-    for alias in MACRO_ALIASES:
-        # FRED 是瞬时故障最多的通道（TLS 握手 / 连接重置），给 2 次重试
-        st, txt = _safe_call("get_macro_indicators", router, "get_macro_indicators",
-                             alias, as_of, 365, retries=2)
-        health[f"macro:{alias}"] = st
-        macro_lines.append(f"### {alias}\n```\n{_compact_macro(txt)}\n```")
-    blocks.append("## 11. 宏观经济指标（FRED）\n\n" + "\n\n".join(macro_lines))
 
-    # --- 12. 决议日波动率 / 债券代理（弥补 FRED 的 T+2 lag） ---
-    print("  [4/6] 采集波动率与债券代理通道（弥补 FRED 发布滞后）...", flush=True)
+def _collect_index_vol_proxies_section(as_of: str, ref_date: str) -> tuple[dict[str, str], str]:
     try:
         vp = fetch_volatility_proxies(as_of, ref_date=ref_date)
-        health["vol_proxies"] = "ok" if vp.get("proxies") else "unavailable"
-        vl = []
+        st = "ok" if vp.get("proxies") else "unavailable"
+        vl: list[str] = []
         for p in vp.get("proxies", []):
             rows = [b for b in p["bars"] if b.get("close") is not None]
             if not rows:
                 continue
-            vl.append(f"### {p['ticker']}（最近 {len(rows)} 个交易日）")
-            vl.append("```")
-            vl.append("  日期        开      高      低      收            成交量   日振幅%  收盘距高点%")
+            vl.extend([f"### {p['ticker']}（最近 {len(rows)} 个交易日）", "```", "  日期        开      高      低      收            成交量   日振幅%  收盘距高点%"])
             for b in rows:
                 rg = f"{b.get('intraday_range_pct'):>7.2f}" if b.get("intraday_range_pct") is not None else "      -"
                 cv = f"{b.get('close_vs_high_pct'):>11.2f}" if b.get("close_vs_high_pct") is not None else "          -"
                 vol = f"{b['volume']:>15,}" if b.get("volume") else f"{'无成交量数据':>15}"
-                vl.append(f"  {b['date']}  {b['open']:>7} {b['high']:>7} {b['low']:>7} "
-                          f"{b['close']:>7} {vol} {rg} {cv}")
+                vl.append(f"  {b['date']}  {b['open']:>7} {b['high']:>7} {b['low']:>7} {b['close']:>7} {vol} {rg} {cv}")
             if p["ticker"] == "^TNX":
                 vl.append("")
-                vl.append("  （^TNX 为单位=百分数的收益率，日振幅另按基点计："
-                          + "  ".join(f"{b['date'][5:]}={b.get('range_bp')}bp"
-                                      for b in rows if b.get("range_bp") is not None) + "）")
-            vl.append("```")
-            vl.append("")
+                vl.append(
+                    "  （^TNX 为单位=百分数的收益率，日振幅另按基点计："
+                    + "  ".join(f"{b['date'][5:]}={b.get('range_bp')}bp" for b in rows if b.get("range_bp") is not None)
+                    + "）"
+                )
+            vl.extend(["```", ""])
         if vp.get("notes"):
             vl.append("**通道说明**：" + "；".join(vp["notes"]))
-        blocks.append(
+        block = (
             "## 12. 决议日波动率与债券代理通道\n\n"
             "- **为什么单独列一节**：FRED 的 VIXCLS / DGS10 属 H.15 系列，有约一个工作日发布滞后，"
             "最新观测往往停在决议日的**前一天**。本节用 yfinance 的当日日线 OHLC 补上"
@@ -610,283 +515,364 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
             "债券 ETF（TLT/IEF/SHY）同理，只能定性说明久期端的资金流向。\n\n"
             + "\n".join(vl)
         )
+        return {"vol_proxies": st}, block
     except Exception as exc:  # noqa: BLE001
-        health["vol_proxies"] = "error"
-        blocks.append(f"## 12. 决议日波动率与债券代理通道\n\n(不可用: {type(exc).__name__}: {exc})")
+        return {"vol_proxies": "error"}, f"## 12. 决议日波动率与债券代理通道\n\n(不可用: {type(exc).__name__}: {exc})"
 
-    # --- 13. 期权市场内部结构 ---
-    print(f"  [5/6] 采集期权市场内部结构（{ETF_PROXY} 代理，全到期日扫描 + BSM 自解 IV）...",
-          flush=True)
-    _known_q = (float(val["agg_div_yield_pct"]) / 100.0) if (val and val.get("agg_div_yield_pct")) else None
-    opts = fetch_option_structure(ETF_PROXY, known_div_yield=_known_q)
-    if opts.get("error"):
-        health["etf:option_structure"] = "error"
-        blocks.append(f"## 13. 期权市场内部结构\n\n(不可用: {opts['error']})")
+
+def _build_index_option_notes(opts: dict, fresh: dict, grade: str) -> list[str]:
+    notes: list[str] = []
+    if fresh.get("stale"):
+        notes.append(
+            "- \U0001f6a8 **本次期权快照整体陈旧，全部 IV / 偏斜 / P/C 结论不可用。**\n"
+            f"  扫描 {fresh.get('expiries_checked')} 个未来到期日，共 {fresh.get('n_quoted')} 个有双边报价的合约，"
+            f"**最新一笔成交距今仍有 {fresh.get('min_age_days')} 天**，合格（≤{opts.get('quote_age_filter_days')} 天）样本数 = {fresh.get('n_fresh')}。\n"
+            "  **根因是采集时点，不是数据源缺陷**：期权链只在美东 09:30–16:00 实时刷新，盘前/盘后/休市采集拿到的是上一交易日的残留挂单。\n"
+            f"  {fresh.get('session_note') or ''}\n"
+            "  **处置：改到美东盘中重采，而不是把「该源坏了」写成结论。**"
+        )
+    elif grade == "FULL":
+        notes.append("- ✅ **IV / ATM / 25Δ 偏斜全部可用**（两侧都能配到 25-delta 样本）。")
+    elif grade == "SKEW_ONLY":
+        notes.append("- ⚠️ **可给 25Δ 偏斜，但 ATM 两侧样本不齐** → ATM IV 不可得，偏斜可用。")
+    elif grade == "ATM_ONLY":
+        notes.append("- ⚠️ **只有 ATM IV 可用，无法构造偏斜**。")
+    elif grade in ("PARTIAL_2SIDE", "PARTIAL"):
+        notes.append(
+            "- ⚠️ **降级读数：报价覆盖不足，无法构造 25Δ 偏斜。**\n"
+            "  有效报价落在远离现价的行权价上（深度实值区），无法找到 |Δ| 接近 0.25 的双边样本。\n"
+            "  **这不是闸门设错**，是上游报价的真实分布。"
+        )
     else:
-        grade = opts.get("iv_grade", "NONE")
-        fresh = opts.get("freshness") or {}
-        health["etf:option_structure"] = "ok"
-        # 健康度按粒度登记，避免下游把「只有单边 put IV」当成「偏斜可用」
-        if grade == "FULL":
-            health["etf:option_iv"] = "ok"
-        elif grade in ("SKEW_ONLY", "ATM_ONLY", "PARTIAL_2SIDE", "PARTIAL"):
-            health["etf:option_iv"] = f"partial({grade})"
-        else:
-            health["etf:option_iv"] = "unavailable"
-        if opts.get("skew_available"):
-            health["etf:option_skew"] = "ok"
-        if opts.get("oi_note"):
-            health["etf:option_oi"] = "unavailable"
-        # 新鲜度单独登记：这是区分「上游陈旧」与「闸门正常拒绝」的关键标记
-        if fresh.get("stale"):
-            health["etf:option_quote_freshness"] = "stale"
-        elif fresh.get("n_fresh"):
-            health["etf:option_quote_freshness"] = "ok"
+        notes.append(f"- ⛔ **IV 与偏斜本次不可用**：{opts.get('iv_note') or ''}IV 相关结论**不得基于本证据包得出**。")
 
-        def o_iv(r: dict) -> str:
-            """每个到期日一行的 IV 摘要。按实际可得字段动态拼接。"""
-            parts = []
-            if r["atm_call_iv"] is not None and r["atm_put_iv"] is not None:
-                parts.append(f"ATM_C {r['atm_call_iv']:>6}  ATM_P {r['atm_put_iv']:>6}")
-            if r["skew_25d_pp"] is not None:
-                parts.append(
-                    f"25Δ偏斜 {r['skew_25d_pp']:>6}pp"
-                    f"(put {r['skew_25d_mn']}% / call {r['skew_25d_call_mn']}%, "
-                    f"n={r['n_skew_put']}/{r['n_skew_call']})")
-            elif r["otm_put_iv"] is not None:
-                parts.append(f"单边OTM_PutIV {r['otm_put_iv']:>6}(n={r['n_otm_put']})")
-            if r["skew_10pct_pp"] is not None:
-                parts.append(f"±10%口径 {r['skew_10pct_pp']:>6}pp")
-            return ("   " + "  ".join(parts)) if parts else "   【无有效 IV】"
-
-        olines = "\n".join(
-            f"  {r['expiry']}（{r['days']:>4}天） 有效 C{r['n_quoted_call']:>3}/P{r['n_quoted_put']:>3}"
-            f"  P/C(Vol) {str(r['pc_volume']):>6}" + o_iv(r)
-            for r in opts["by_expiry"]
-        ) or "  （无任何到期日有新鲜报价）"
-
-        # 全部到期日扫描表 —— 证明「不是没取，是真的没有」
-        scan = opts.get("all_expiry_scan") or []
-        if scan:
-            slines = "\n".join(
-                f"  {x['expiry']}（{x['days']:>4}天） 有效 C{x['n_quoted_call']:>3}/P{x['n_quoted_put']:>3}"
-                f"  等级 {x['grade'] or '—'}"
-                for x in scan
+    staleness_ok = not fresh.get("stale")
+    if staleness_ok:
+        for r in opts["by_expiry"]:
+            if r["pc_volume"] is not None:
+                notes.append(f"- 📊 **P/C(成交量)**：{r['expiry']} = **{r['pc_volume']}**。>1 说明认沽成交占比高。")
+                break
+    if opts.get("put_skew_ratio"):
+        notes.append(
+            f"- 📐 **风险中性偏度替代指标**：OTM put IV ÷ ATM put IV = **{opts['put_skew_ratio']}**。>1 表示虚值 put 贵于平价。"
+            "**该比值不依赖 call 侧样本**，在无法配对时是偏斜方向性的稳健替代。"
+        )
+    ts = opts.get("term_structure")
+    if ts:
+        shape = "正向（contango，近低远高）" if ts["contango"] else "倒挂（backwardation，近高远低）"
+        notes.append(
+            f"- 📈 **期限结构**：{ts['near_expiry']}（{ts['near_days']}天）ATM IV {ts['near_atm_iv']} vs "
+            f"{ts['far_expiry']}（{ts['far_days']}天） {ts['far_atm_iv']} → **端点**斜率 **{ts['slope_pp']:+}pp**，形态为 **{shape}**。"
+        )
+        if ts.get("atm_series"):
+            notes.append("  · 逐档 ATM IV：" + " → ".join(f"{s['days']}天 {s['atm_iv']}" for s in ts["atm_series"]))
+        if ts.get("hump"):
+            h = ts["hump"]
+            notes.append(
+                f"  ⚠️ **曲线非单调 —— {h['days']} 天处出现驼峰**：ATM IV {h['atm_iv']}，"
+                f"同时高出相邻两档 ≥ **{h['excess_pp']}pp**（{h['window_from']} 与 {h['window_to']}）"
+                f" ⇒ **事件风险定价集中在 {h['window_from']} ~ {h['window_to']} 窗口内**。"
             )
+            notes.append("  ⛔ **不得**仅据端点斜率说「近期未被额外定价」—— 已被驼峰证伪。")
+        elif ts["contango"]:
+            notes.append("  · 逐档走势与端点斜率一致，未见内部驼峰 ⇒ 可说「近期未被额外定价」。")
         else:
-            slines = "  （未记录）"
+            notes.append("  · 倒挂通常对应**近期事件风险定价**高于长期。")
+    if opts.get("div_note") and staleness_ok:
+        notes.append(f"- 💰 **股息率参数**：{opts['div_note']}")
+    if opts.get("fallback_note"):
+        notes.append(f"- 📌 **回退说明**：{opts['fallback_note']}")
+    if opts.get("oi_note"):
+        notes.append(f"- ⚠️ **持仓量（OI）口径不可信**：{opts['oi_note']}")
+    return notes
 
-        notes = []
 
-        # ★ 新鲜度诊断置顶：这是本次最重要的结论
-        if fresh.get("stale"):
-            notes.append(
-                "- \U0001f6a8 **本次期权快照整体陈旧，全部 IV / 偏斜 / P/C 结论不可用。**\n"
-                f"  扫描 {fresh.get('expiries_checked')} 个未来到期日，"
-                f"共 {fresh.get('n_quoted')} 个有双边报价的合约，"
-                f"**最新一笔成交距今仍有 "
-                f"{fresh.get('min_age_days')} 天**，"
-                f"合格（≤{opts.get('quote_age_filter_days')} 天）样本数 = "
-                f"{fresh.get('n_fresh')}。\n"
-                "  **根因是采集时点，不是数据源缺陷**：期权链只在美东 09:30–16:00 "
-                "实时刷新，盘前/盘后/休市采集拿到的是上一交易日的残留挂单。\n"
-                f"  {fresh.get('session_note') or ''}\n"
-                "  **处置：改到美东盘中重采，而不是把「该源坏了」写成结论。**")
-        elif grade == "FULL":
-            notes.append("- ✅ **IV / ATM / 25Δ 偏斜全部可用**（两侧都能配到 25-delta 样本）。")
-        elif grade == "SKEW_ONLY":
-            notes.append("- ⚠️ **可给 25Δ 偏斜，但 ATM 两侧样本不齐** → ATM IV 不可得，偏斜可用。")
-        elif grade in ("ATM_ONLY",):
-            notes.append("- ⚠️ **只有 ATM IV 可用，无法构造偏斜**。")
-        elif grade in ("PARTIAL_2SIDE", "PARTIAL"):
-            notes.append(
-                "- ⚠️ **降级读数：报价覆盖不足，无法构造 25Δ 偏斜。**\n"
-                "  有效报价落在远离现价的行权价上"
-                "（深度实值区），无法找到 |Δ| 接近 0.25 的双边样本。\n"
-                "  **这不是闸门设错**，是上游报价的真实分布。")
-        else:
-            notes.append(f"- ⛔ **IV 与偏斜本次不可用**：{opts.get('iv_note') or ''}"
-                         "IV 相关结论**不得基于本证据包得出**。")
+def _render_index_options_section(etf_proxy: str, opts: dict) -> tuple[dict[str, str], str]:
+    if opts.get("error"):
+        return {"etf:option_structure": "error"}, f"## 13. 期权市场内部结构\n\n(不可用: {opts['error']})"
 
-        # P/C(Vol) 在新鲜度不足时也不可用（volume 是当日量，但 OI/info 已陈旧）
-        staleness_ok = not fresh.get("stale")
-        if staleness_ok:
-            for r in opts["by_expiry"]:
-                if r["pc_volume"] is not None:
-                    notes.append(
-                        f"- 📊 **P/C(成交量)**：{r['expiry']} "
-                        f"= **{r['pc_volume']}**。>1 说明认沽成交占比高。")
-                    break
+    grade = opts.get("iv_grade", "NONE")
+    fresh = opts.get("freshness") or {}
+    sec_health: dict[str, str] = {
+        "etf:option_structure": "ok",
+        "etf:option_iv": (
+            "ok" if grade == "FULL"
+            else (f"partial({grade})" if grade in ("SKEW_ONLY", "ATM_ONLY", "PARTIAL_2SIDE", "PARTIAL") else "unavailable")
+        ),
+    }
+    if opts.get("skew_available"):
+        sec_health["etf:option_skew"] = "ok"
+    if opts.get("oi_note"):
+        sec_health["etf:option_oi"] = "unavailable"
+    if fresh.get("stale"):
+        sec_health["etf:option_quote_freshness"] = "stale"
+    elif fresh.get("n_fresh"):
+        sec_health["etf:option_quote_freshness"] = "ok"
 
-        if opts.get("put_skew_ratio"):
-            notes.append(
-                f"- 📐 **风险中性偏度替代指标**：OTM put IV ÷ ATM put IV = "
-                f"**{opts['put_skew_ratio']}**。>1 表示虚值 put 贵于平价。"
-                "**该比值不依赖 call 侧样本**，在无法配对时是偏斜方向性的稳健替代。")
+    def o_iv(r: dict) -> str:
+        parts = []
+        if r["atm_call_iv"] is not None and r["atm_put_iv"] is not None:
+            parts.append(f"ATM_C {r['atm_call_iv']:>6}  ATM_P {r['atm_put_iv']:>6}")
+        if r["skew_25d_pp"] is not None:
+            parts.append(
+                f"25Δ偏斜 {r['skew_25d_pp']:>6}pp(put {r['skew_25d_mn']}% / call {r['skew_25d_call_mn']}%, "
+                f"n={r['n_skew_put']}/{r['n_skew_call']})"
+            )
+        elif r["otm_put_iv"] is not None:
+            parts.append(f"单边OTM_PutIV {r['otm_put_iv']:>6}(n={r['n_otm_put']})")
+        if r["skew_10pct_pp"] is not None:
+            parts.append(f"±10%口径 {r['skew_10pct_pp']:>6}pp")
+        return ("   " + "  ".join(parts)) if parts else "   【无有效 IV】"
 
-        ts = opts.get("term_structure")
-        if ts:
-            shape = ("正向（contango，近低远高）" if ts["contango"]
-                     else "倒挂（backwardation，近高远低）")
-            notes.append(
-                f"- 📈 **期限结构**：{ts['near_expiry']}（{ts['near_days']}天）ATM IV "
-                f"{ts['near_atm_iv']} vs {ts['far_expiry']}（{ts['far_days']}天）"
-                f" {ts['far_atm_iv']} → **端点**斜率 **{ts['slope_pp']:+}pp**，形态为 **{shape}**。")
-            # ★★ 2026-10-12：端点斜率**不足以**支撑「近期是否被额外定价」——
-            #   只比最近/最远两档会漏掉中段驼峰。判据与理由见 `_thresholds.HUMP_MIN_PP`。
-            if ts.get("atm_series"):
-                notes.append("  · 逐档 ATM IV：" + " → ".join(
-                    f"{s['days']}天 {s['atm_iv']}" for s in ts["atm_series"]))
-            if ts.get("hump"):
-                h = ts["hump"]
-                notes.append(
-                    f"  ⚠️ **曲线非单调 —— {h['days']} 天处出现驼峰**：ATM IV {h['atm_iv']}，"
-                    f"同时高出相邻两档 ≥ **{h['excess_pp']}pp**"
-                    f"（{h['window_from']} 与 {h['window_to']}）"
-                    f" ⇒ **事件风险定价集中在 {h['window_from']} ~ {h['window_to']} 窗口内**。")
-                notes.append("  ⛔ **不得**仅据端点斜率说「近期未被额外定价」—— 已被驼峰证伪。")
-            elif ts["contango"]:
-                notes.append("  · 逐档走势与端点斜率一致，未见内部驼峰 ⇒ 可说「近期未被额外定价」。")
-            else:
-                notes.append("  · 倒挂通常对应**近期事件风险定价**高于长期。")
+    olines = "\n".join(
+        f"  {r['expiry']}（{r['days']:>4}天） 有效 C{r['n_quoted_call']:>3}/P{r['n_quoted_put']:>3}"
+        f"  P/C(Vol) {str(r['pc_volume']):>6}" + o_iv(r)
+        for r in opts["by_expiry"]
+    ) or "  （无任何到期日有新鲜报价）"
 
-        if opts.get("div_note") and staleness_ok:
-            notes.append(f"- 💰 **股息率参数**：{opts['div_note']}")
-        if opts.get("fallback_note"):
-            notes.append(f"- 📌 **回退说明**：{opts['fallback_note']}")
-        if opts.get("oi_note"):
-            notes.append(f"- ⚠️ **持仓量（OI）口径不可信**：{opts['oi_note']}")
+    scan = opts.get("all_expiry_scan") or []
+    slines = "\n".join(
+        f"  {x['expiry']}（{x['days']:>4}天） 有效 C{x['n_quoted_call']:>3}/P{x['n_quoted_put']:>3}  等级 {x['grade'] or '—'}"
+        for x in scan
+    ) if scan else "  （未记录）"
 
-        # ★ 2026-10-16：**来源声明**（方案 A 时点分支的配套）。
-        #   两个源的 IV/偏斜口径不同、数值不可混用，故必须显式标注。
-        _src = (opts.get("source") or "").strip()
-        _is_cboe = not _src.startswith("yfinance")
-        _src_block = (
-            f"- **数据来源：{_source_label(_src)}**\n"
-            f"  - {opts.get('source_note') or '（未记录时点说明）'}\n"
-            + ("  - ⚠️ **口径提示**：本源的 `iv`/`delta` 由**交易所模型**给出，"
-               "与项目自建 BSM 反解的数值**不可直接比较**"
-               "（实测同轮 2026-10-30 偏斜：本接口 −0.62pp vs BSM 反解 −4.24pp，"
-               "根因是样本数与 delta 定义差异）。**本报告全篇统一使用本接口口径。**\n"
-               if _is_cboe else "")
+    notes = _build_index_option_notes(opts, fresh, grade)
+    _src = (opts.get("source") or "").strip()
+    _is_cboe = not _src.startswith("yfinance")
+    _src_block = (
+        f"- **数据来源：{_source_label(_src)}**\n"
+        f"  - {opts.get('source_note') or '（未记录时点说明）'}\n"
+        + (
+            "  - ⚠️ **口径提示**：本源的 `iv`/`delta` 由**交易所模型**给出，与项目自建 BSM 反解的数值**不可直接比较**"
+            "（实测同轮 2026-10-30 偏斜：本接口 −0.62pp vs BSM 反解 −4.24pp，根因是样本数与 delta 定义差异）。"
+            "**本报告全篇统一使用本接口口径。**\n" if _is_cboe else ""
         )
-        _iv_block = (
-            f"- **IV 计算方法**：**{_iv_method_label(_src)}**\n"
-            + ("  - 本源的 IV 与 greeks 由**交易所模型**直接给出，"
-               "无需（也不应）再用 BSM 反解；过滤链仍适用："
-               "双边报价 > 0 → `ask ≥ bid` → 点差 ≤ 30% → 成交日新鲜度合格。\n"
-               if _is_cboe else
-               "  （拟合中间价，二分法 70 次迭代，**含股息率**），"
-               "**不使用 yfinance 自带的 `impliedVolatility`** —— "
-               "后者与报价不自洽（call/put 偏离方向相反）。\n"
-               "  过滤链：双边报价 > 0 → `ask ≥ bid` → 点差 ≤ 30% → "
-               "**成交日新鲜度合格** → 反解 IV 落在 [2%, 120%]。\n")
+    )
+    _iv_block = (
+        f"- **IV 计算方法**：**{_iv_method_label(_src)}**\n"
+        + (
+            "  - 本源的 IV 与 greeks 由**交易所模型**直接给出，无需（也不应）再用 BSM 反解；过滤链仍适用："
+            "双边报价 > 0 → `ask ≥ bid` → 点差 ≤ 30% → 成交日新鲜度合格。\n"
+            if _is_cboe else
+            "  （拟合中间价，二分法 70 次迭代，**含股息率**），**不使用 yfinance 自带的 `impliedVolatility`** —— "
+            "后者与报价不自洽（call/put 偏离方向相反）。\n"
+            "  过滤链：双边报价 > 0 → `ask ≥ bid` → 点差 ≤ 30% → **成交日新鲜度合格** → 反解 IV 落在 [2%, 120%]。\n"
         )
-        blocks.append(
-            "## 13. 期权市场内部结构（指数本身无期权，以 "
-            f"{ETF_PROXY} 为代理）\n\n"
-            + _src_block
-            + f"- 标的价: {opts['spot']}　|　BSM 反解用无风险利率: "
-            f"{opts.get('rate_used')}　|　股息率: {opts.get('div_yield_used')}\n"
-            f"- 扫描范围: **{opts.get('n_expiries_scanned')} / {opts.get('n_expiries_total')}** "
-            "个未来到期日（全量，非抽样）\n"
-            f"- **IV 数据等级：{grade}**"
-            "（FULL=ATM+偏斜齐 / SKEW_ONLY=仅偏斜 / ATM_ONLY=仅 ATM / "
-            "PARTIAL=降级 / NONE=不可用）\n"
-            # ★ 2026-10-30：切 CBOE 源时 freshness 只有 skipped_reason，
-            #   min_age_days / n_fresh 均为 None ⇒ 原样渲染成「**None 天**、合格样本
-            #   **None** 个」，读者会以为数据缺失。改为显式写「不适用 + 原因」。
-            + (f"- **报价新鲜度**：**不适用** —— {fresh['skipped_reason']}\n"
-               if fresh.get("skipped_reason") else
-               f"- **报价新鲜度**：取成交日≤ {opts.get('quote_age_filter_days')} 天的合约"
-               f"；本次最新成交距今 **{fresh.get('min_age_days')} 天**"
-               f"、合格样本 **{fresh.get('n_fresh')}** 个\n")
-            + _iv_block
-            + "- **偏斜主口径为 25-delta 区间中位数**：在 `|Δ|∈[0.20,0.30]` 内取"
-            "**全部合格合约 IV 的中位数**作差（put − call）；无样本时依次放宽到"
-            "`[0.15,0.35]`、`[0.10,0.45]`，**实际区间见 JSON 的 `skew_25d_band`**"
-            "——区间越宽，与标准 25Δ 的可比性越低。备用口径为 ±10% 距现价。\n"
-            "  ⚠️ **不是「取最接近 0.25 的单个合约」**（那是另一种口径，见项目铁律 12）："
-            "单点口径对采集时点敏感、与区间口径数值不同，**两者不可混用**。\n"
-            + "\n".join(notes) + "\n\n"
-            "### 13.1 选中的到期日明细\n\n"
-            f"```\n{olines}\n```\n\n"
-            f"### 13.2 全部到期日报价覆盖扫描（{len(scan)} 行）\n\n"
-            "用于证明「哪些期限真的没有可交易报价」，"
-            "避免下游把「取不到」误判为「没取」：\n\n"
-            f"```\n{slines}\n```"
-        )
+    )
+    fresh_line = (
+        f"- **报价新鲜度**：**不适用** —— {fresh['skipped_reason']}\n"
+        if fresh.get("skipped_reason") else
+        f"- **报价新鲜度**：取成交日≤ {opts.get('quote_age_filter_days')} 天的合约；"
+        f"本次最新成交距今 **{fresh.get('min_age_days')} 天**、合格样本 **{fresh.get('n_fresh')}** 个\n"
+    )
+    block = (
+        f"## 13. 期权市场内部结构（指数本身无期权，以 {etf_proxy} 为代理）\n\n"
+        + _src_block
+        + f"- 标的价: {opts['spot']}　|　BSM 反解用无风险利率: {opts.get('rate_used')}　|　股息率: {opts.get('div_yield_used')}\n"
+        f"- 扫描范围: **{opts.get('n_expiries_scanned')} / {opts.get('n_expiries_total')}** 个未来到期日（全量，非抽样）\n"
+        f"- **IV 数据等级：{grade}**（FULL=ATM+偏斜齐 / SKEW_ONLY=仅偏斜 / ATM_ONLY=仅 ATM / PARTIAL=降级 / NONE=不可用）\n"
+        + fresh_line + _iv_block
+        + "- **偏斜主口径为 25-delta 区间中位数**：在 `|Δ|∈[0.20,0.30]` 内取**全部合格合约 IV 的中位数**作差（put − call）；"
+        "无样本时依次放宽到`[0.15,0.35]`、`[0.10,0.45]`，**实际区间见 JSON 的 `skew_25d_band`**——区间越宽，与标准 25Δ 的可比性越低。"
+        "备用口径为 ±10% 距现价。\n"
+        "  ⚠️ **不是「取最接近 0.25 的单个合约」**（那是另一种口径，见项目铁律 12）：单点口径对采集时点敏感、与区间口径数值不同，**两者不可混用**。\n"
+        + "\n".join(notes) + "\n\n"
+        f"### 13.1 选中的到期日明细\n\n```\n{olines}\n```\n\n"
+        f"### 13.2 全部到期日报价覆盖扫描（{len(scan)} 行）\n\n"
+        "用于证明「哪些期限真的没有可交易报价」，避免下游把「取不到」误判为「没取」：\n\n"
+        f"```\n{slines}\n```"
+    )
+    return sec_health, block
 
-    # --- 14. 跨资产基准通道（纳斯达克100期货 / 原油 / 美债收益率曲线）---
-    print(f"  [6/7] 采集跨资产基准通道（NQ期货 / 原油 / 美债曲线，新鲜度基准 {ref_date}）...",
-          flush=True)
+
+def _collect_index_cross_asset_section(as_of: str, ref_date: str) -> tuple[dict[str, str], str, dict]:
     try:
         ca = fetch_cross_asset_proxies(as_of, ref_date=ref_date)
-        for grp in CROSS_ASSET_GROUPS:
-            health[grp] = (ca.get("group_status") or {}).get(grp, {}).get("status", "error")
+        sec_health = {grp: (ca.get("group_status") or {}).get(grp, {}).get("status", "error") for grp in CROSS_ASSET_GROUPS}
 
         def _f(v, w=8):
             return f"{v:>{w}}" if v is not None else " " * (w - 1) + "-"
 
-        cal = []
+        cal: list[str] = []
         for p in ca.get("proxies", []):
             rows = [b for b in p["bars"] if b.get("close") is not None]
             if not rows:
                 continue
-            cal.append(f"### {p['ticker']}（{p['label']}，最近 {len(rows)} 个交易日）")
-            cal.append("```")
-            cal.append("  日期        开      高      低      收        成交量  日振幅%")
+            cal.extend([f"### {p['ticker']}（{p['label']}，最近 {len(rows)} 个交易日）", "```", "  日期        开      高      低      收        成交量  日振幅%"])
             for b in rows:
                 rg = f"{b.get('intraday_range_pct'):>7.3f}" if b.get("intraday_range_pct") is not None else "      -"
                 vol = f"{b['volume']:>12,}" if b.get("volume") else f"{'无成交量数据':>12}"
                 tag = "  ←当日未收盘（隔夜时段）" if b["date"] > ref_date else ""
-                cal.append(f"  {b['date']}  {_f(b['open'])} {_f(b['high'])} {_f(b['low'])} "
-                           f"{_f(b['close'])} {vol} {rg}{tag}")
-            cal.append("```")
-            cal.append("")
+                cal.append(f"  {b['date']}  {_f(b['open'])} {_f(b['high'])} {_f(b['low'])} {_f(b['close'])} {vol} {rg}{tag}")
+            cal.extend(["```", ""])
         notes = [
-            "**新鲜度自检**：每个代码的最后一个**已收盘** bar 日期必须等于基准日 "
-            f"{ref_date}（指数自身最后一根已收盘 bar）；不等即记 stale 并进缺口台账，不静默降级。",
+            f"**新鲜度自检**：每个代码的最后一个**已收盘** bar 日期必须等于基准日 {ref_date}（指数自身最后一根已收盘 bar）；不等即记 stale 并进缺口台账，不静默降级。",
             "**通道说明**：期现价差、曲线斜率等推导值见 `0_derived.md` G 节。",
         ]
         if ca.get("notes"):
             notes.append("**上游异常**：" + "；".join(ca["notes"]))
-        blocks.append(
+        block = (
             "## 14. 跨资产基准通道（纳斯达克100期货 / 原油 / 美债收益率曲线）\n\n"
-            "- **为什么单独列一节**：权益内部证据（价格/期权/广度）回答不了三件事——"
-            "同一标的在**衍生品市场**怎么定价（NQ 期货含隔夜信息与展期成本）、"
-            "**通胀与风险偏好**的方向（原油）、**无风险利率与衰退定价**（美债曲线）。"
-            "这三类是用户点名要求的基础数据，任一缺失都必须进台账。\n"
-            "- **口径限制（必须声明）**：NQ 期现价差**不等于精确理论基差**——主力连续合约含"
-            "展期成本、分红时点与结算规则差异，只能用于「方向与量级」判断；"
-            "WTI 与布伦特两合约口径不同，不可混用；收益率指数单位为百分数"
-            "（41.50 = 4.150%）；期货在 as_of 当日会有只覆盖隔夜时段的未收盘 bar，"
+            "- **为什么单独列一节**：权益内部证据（价格/期权/广度）回答不了三件事——同一标的在**衍生品市场**怎么定价（NQ 期货含隔夜信息与展期成本）、"
+            "**通胀与风险偏好**的方向（原油）、**无风险利率与衰退定价**（美债曲线）。这三类是用户点名要求的基础数据，任一缺失都必须进台账。\n"
+            "- **口径限制（必须声明）**：NQ 期现价差**不等于精确理论基差**——主力连续合约含展期成本、分红时点与结算规则差异，只能用于「方向与量级」判断；"
+            "WTI 与布伦特两合约口径不同，不可混用；收益率指数单位为百分数（41.50 = 4.150%）；期货在 as_of 当日会有只覆盖隔夜时段的未收盘 bar，"
             "已标注且不进入派生计算。\n\n"
             + "\n".join(cal) + "\n\n" + "\n".join(notes)
         )
+        return sec_health, block, ca
     except Exception as exc:  # noqa: BLE001
-        ca = {"error": f"{type(exc).__name__}: {exc}", "proxies": [], "notes": [],
-              "group_status": {g: {"status": "error", "missing": [], "stale": []}
-                               for g in CROSS_ASSET_GROUPS}}
-        for grp in CROSS_ASSET_GROUPS:
-            health[grp] = "error"
-        blocks.append(f"## 14. 跨资产基准通道\n\n(不可用: {type(exc).__name__}: {exc})")
+        ca = {
+            "error": f"{type(exc).__name__}: {exc}",
+            "proxies": [],
+            "notes": [],
+            "group_status": {g: {"status": "error", "missing": [], "stale": []} for g in CROSS_ASSET_GROUPS},
+        }
+        return dict.fromkeys(CROSS_ASSET_GROUPS, "error"), f"## 14. 跨资产基准通道\n\n(不可用: {type(exc).__name__}: {exc})", ca
 
-    # --- 健康度 ---
+
+def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: bool,
+                  top_insiders: int, index_key: str = DEFAULT_INDEX) -> dict:
+    cfg = _select_index(index_key)
+    global INDEX_TICKER, ETF_PROXY, _CURRENT
+    import wb_analysis.index_valuation as _iv_mod
+
+    INDEX_TICKER = _iv_mod.INDEX_TICKER
+    ETF_PROXY = _iv_mod.ETF_PROXY
+    _CURRENT = dict(_iv_mod._CURRENT)
+    if (INDEX_TICKER, ETF_PROXY) != (cfg["index_ticker"], cfg["etf_proxy"]):
+        raise RuntimeError(f"指数配置未同步：cfg={cfg['index_ticker']}/{cfg['etf_proxy']}，实际={INDEX_TICKER}/{ETF_PROXY}")
+
+    display, pool_label = cfg["display"], cfg["pool_label"]
+    router = _get_router()
+    start = (dt.date.fromisoformat(as_of) - dt.timedelta(days=lookback_days)).isoformat()
+    raw_pool = cfg["pool_fn"]()
+    universe = _clean_universe(raw_pool)
+    health: dict[str, str] = {}
+    blocks: list[str] = [
+        f"# 证据包：{display}（{index_key}）",
+        (
+            f"- 采集日期: {as_of}\n"
+            f"- 采集时点: {dt.datetime.now(MARKET_TZ).strftime('%Y-%m-%d %H:%M')} 美东\n"
+            f"- 指数代码: {INDEX_TICKER}（ETF 代理: {ETF_PROXY}）\n"
+            f"- 行情窗口: {start} ~ {as_of}（{lookback_days} 自然日）\n"
+            f"- 成分股池: {pool_label}（{len(raw_pool)} 项，去重后 {len(universe)} 只）\n"
+            "- 说明: 本文件不含任何 LLM 输出，纯原始证据。指数无财报，估值/盈利/广度均由成分股聚合得出。"
+        ),
+    ]
+
+    status, text = _safe_call("get_stock_data", router, "get_stock_data", INDEX_TICKER, start, as_of)
+    price_block, price_stats = _price_summary(text)
+    health["index:get_stock_data"] = status
+    blocks.append(f"## 1. 指数行情与价格结构\n\n```\n{price_block}\n```")
+
+    ref_date = str(price_stats.get("last_bar_date") or "")[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ref_date):
+        ref_date = as_of
+
+    ind_h, ind_blk = _collect_index_indicators(router, INDEX_TICKER, as_of)
+    health.update(ind_h)
+    blocks.append(ind_blk)
+
+    st, txt = _safe_call("get_fundamentals", router, "get_fundamentals", ETF_PROXY, as_of)
+    health["etf:get_fundamentals"] = st
+    blocks.append(f"## 3. {ETF_PROXY}（ETF 代理）基本面快照\n\n```\n{txt}\n```")
+
+    print("  [1/6] 计算市场广度 ...", flush=True)
+    try:
+        breadth = compute_breadth(universe)
+        health["breadth"] = "error" if breadth.get("error") else "ok"
+    except Exception as exc:  # noqa: BLE001
+        breadth = {"error": f"{type(exc).__name__}: {exc}"}
+        health["breadth"] = "fail"
+    blocks.append(_render_breadth_block(breadth))
+
+    print(f"  [2/6] 拉取 {len(universe)} 只成分股基本面（约 20s）...", flush=True)
+    infos = fetch_universe_infos(universe)
+    ok_cnt = sum(1 for v in infos.values() if not v.get("_error"))
+    health["constituents:info"] = "ok" if ok_cnt > len(universe) * 0.8 else "partial"
+    val = aggregate_valuation(infos, universe)
+    health["aggregate_valuation"] = "error" if val.get("error") else "ok"
+    holdings = fetch_top_holdings()
+    health["etf:top_holdings"] = "ok" if holdings else "unavailable"
+    blocks.append(_render_valuation_block(val, holdings, display, index_key))
+
+    print(f"  [3/6] 聚合前 {top_insiders} 大权重股内部人交易 ...", flush=True)
+    insiders: list[dict] = []
+    if val.get("top10_by_weight") and top_insiders > 0:
+        top_syms = [r["ticker"] for r in val["top10_by_weight"]][:top_insiders]
+        if len(top_syms) < top_insiders and breadth.get("candidates"):
+            for t in (c["ticker"] for c in sorted(breadth["candidates"], key=lambda c: -c["last"])):
+                if len(top_syms) >= top_insiders:
+                    break
+                if t not in top_syms:
+                    top_syms.append(t)
+        insiders = fetch_insiders(top_syms, router)
+        health["constituents:insiders"] = "ok" if insiders else "unavailable"
+    else:
+        health["constituents:insiders"] = "skipped"
+    ins_blk = _render_index_insiders_block(insiders)
+    if ins_blk:
+        blocks.append(ins_blk)
+
+    print("  [4/6] 并发采集新闻、社媒、预测市场、宏观与跨资产代理 ...", flush=True)
+    _known_q = (float(val["agg_div_yield_pct"]) / 100.0) if (val and val.get("agg_div_yield_pct")) else None
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        f_ns = ex.submit(_collect_index_news_and_social, router, INDEX_TICKER, ETF_PROXY, start, as_of, with_news, with_social)
+        f_pm = ex.submit(_collect_index_prediction_and_macro, router, as_of)
+        f_vp = ex.submit(_collect_index_vol_proxies_section, as_of, ref_date)
+        f_opt = ex.submit(fetch_option_structure, ETF_PROXY, known_div_yield=_known_q)
+        f_ca = ex.submit(_collect_index_cross_asset_section, as_of, ref_date)
+
+        ns_h, ns_blks = f_ns.result()
+        pm_h, pm_blks = f_pm.result()
+        vp_h, vp_blk = f_vp.result()
+        opts = f_opt.result()
+        ca_h, ca_blk, ca = f_ca.result()
+
+    opt_h, opt_blk = _render_index_options_section(ETF_PROXY, opts)
+    for sec_h in (ns_h, pm_h, vp_h, opt_h, ca_h):
+        health.update(sec_h)
+    blocks.extend(ns_blks)
+    blocks.extend(pm_blks)
+    blocks.extend([vp_blk, opt_blk, ca_blk])
+
+    return _write_index_artifacts(
+        index_key=index_key, as_of=as_of, start=start, universe_size=len(universe),
+        blocks=blocks, health=health, price_stats=price_stats, breadth=breadth,
+        val=val, holdings=holdings, insiders=insiders, opts=opts, ca=ca,
+    )
+
+
+def _write_index_artifacts(
+    *,
+    index_key: str,
+    as_of: str,
+    start: str,
+    universe_size: int,
+    blocks: list[str],
+    health: dict[str, str],
+    price_stats: dict,
+    breadth: dict,
+    val: dict,
+    holdings,
+    insiders: list[dict],
+    opts: dict,
+    ca: dict,
+) -> dict:
     ok = sum(1 for v in health.values() if v == "ok")
-    bad = [k for k, v in health.items() if v in ("fail", "unavailable", "error", "stale")]
+    bad = [k for k, v in health.items() if v not in ("ok", "skipped")]
     summary = ["## 通道健康度\n", f"- 成功: {ok} / {len(health)}"]
     if bad:
         summary.append(f"- 失败或不可用: {', '.join(bad)}")
     blocks.append("\n".join(summary))
 
     md = "\n\n---\n\n".join(blocks) + "\n"
-
     EV_DIR.mkdir(parents=True, exist_ok=True)
     md_path = EV_DIR / f"{index_key}_{as_of}.md"
     json_path = EV_DIR / f"{index_key}_{as_of}.json"
-    md_path.write_text(md, encoding="utf-8")
-    write_manifest(md_path)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
+    md_path.write_text(md, encoding="utf-8", newline="\n")
+    write_manifest(md_path)
     json_path.write_text(
         json.dumps(
             {
@@ -895,7 +881,7 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
                 "index_ticker": INDEX_TICKER,
                 "etf_proxy": ETF_PROXY,
                 "window_start": start,
-                "universe_size": len(universe),
+                "universe_size": universe_size,
                 "price_stats": price_stats,
                 "breadth": {k: v for k, v in breadth.items() if k != "candidates"},
                 "valuation": {k: v for k, v in val.items() if k != "constituents"} if not val.get("error") else val,
@@ -913,7 +899,6 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
         encoding="utf-8",
         newline="\n",
     )
-
     return {
         "md": md_path,
         "json": json_path,

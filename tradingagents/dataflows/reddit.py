@@ -35,10 +35,15 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .date_window import in_window
+from .date_window import filter_by_date_window
 from .symbol_utils import crypto_base
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_created_utc(post: dict) -> datetime | None:
+    ts = post.get("created_utc")
+    return datetime.fromtimestamp(ts, tz=timezone.utc) if ts else None
 
 
 def _within_window(posts, start_date, end_date):
@@ -47,22 +52,7 @@ def _within_window(posts, start_date, end_date):
     No window (both None) leaves the list untouched for live callers. A post with
     no ``created_utc`` epoch is dropped in a historical window (#1220).
     """
-    if not (start_date and end_date):
-        return posts
-    try:
-        import zoneinfo
-        tz = zoneinfo.ZoneInfo("America/New_York")
-    except Exception:
-        tz = None
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=tz)
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d").replace(tzinfo=tz)
-    kept = []
-    for p in posts:
-        ts = p.get("created_utc")
-        created = datetime.fromtimestamp(ts, tz=timezone.utc) if ts else None
-        if in_window(created, start_dt, end_dt):
-            kept.append(p)
-    return kept
+    return filter_by_date_window(posts, start_date, end_date, _parse_created_utc)
 
 _API = "https://www.reddit.com/r/{sub}/search.json?{qs}"
 # Reddit now returns HTTP 403 ("reddit.com: forbidden") on unauthenticated

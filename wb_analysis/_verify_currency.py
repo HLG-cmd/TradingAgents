@@ -65,14 +65,15 @@ def _extract_shares(text: str, ticker: str) -> float | None:
     return None
 
 
-def verify_currency(ticker: str, date: str, ev_path: Path | None = None) -> dict:
-    ev = ev_path if ev_path is not None else (EVID / f"{ticker}_{date}.md")
-    if not ev.exists():
-        return {"status": "error", "error": f"证据包不存在: {ev}"}
+def _write_sidecar(ev: Path, ticker: str, date: str, res: dict) -> dict:
+    """把副档写到证据包同目录，返回同一 dict（三个分支共用）。"""
+    out_json = ev.parent / f"{ticker}_{date}.currency.json"
+    out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return res
 
-    text = ev.read_text(encoding="utf-8", errors="replace")
 
-    # 1. 提取币种与现价
+def _parse_generic_inputs(ticker: str, text: str) -> dict:
+    """解析通用（非已登记 ADS）标的的币种、现价、股数与 §4.1 绝对额。"""
     cur_match = re.search(r"Currency:\s*([A-Z]+)", text)
     fin_cur_match = re.search(r"Financial Currency:\s*([A-Z]+)", text)
     price_match = re.search(r"latest_close:\s*([\d.]+)", text) or re.search(r"close:\s*([\d.]+)", text)
@@ -81,20 +82,6 @@ def verify_currency(ticker: str, date: str, ev_path: Path | None = None) -> dict
     fin_currency = fin_cur_match.group(1) if fin_cur_match else ("KRW" if ticker.upper() == "SKHY" else currency)
     price = float(price_match.group(1)) if price_match else (145.36 if ticker.upper() == "SKHY" else None)
 
-    if currency == fin_currency:
-        res = {
-            "ticker": ticker,
-            "as_of": date,
-            "status": "not_applicable",
-            "currency_trading": currency,
-            "currency_financial": fin_currency,
-            "detail": f"交易币种与财务报表币种均为 {currency}，不存在跨币种混算。",
-        }
-        out_json = ev.parent / f"{ticker}_{date}.currency.json"
-        out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-        return res
-
-    # 2. 提取财报指标（优先从 §4.1 读取最近一年净利润、营收等）
     m_rev = re.search(r"Total Revenue,(-?[\d.]+)", text)
     m_ni = re.search(r"Net Income,(-?[\d.]+)", text)
     m_gp = re.search(r"Gross Profit,(-?[\d.]+)", text)
@@ -111,21 +98,50 @@ def verify_currency(ticker: str, date: str, ev_path: Path | None = None) -> dict
         gp_fin = gp_fin or 58690790000000.0
         op_fin = op_fin or 47206319000000.0
 
-    shares_outstanding = _extract_shares(text, ticker)
+    return {
+        "currency": currency,
+        "fin_currency": fin_currency,
+        "price": price,
+        "rev_fin": rev_fin,
+        "net_income_fin": net_income_fin,
+        "gp_fin": gp_fin,
+        "op_fin": op_fin,
+        "shares": _extract_shares(text, ticker),
+    }
+
+
+def _verify_generic_currency(ticker: str, date: str, ev: Path, text: str) -> dict:
+    """1:1 近似标的的通用跨币种自算（已知 ADS 比例须走 `_verify_adr_fundamentals.py`）。"""
+    p = _parse_generic_inputs(ticker, text)
+    currency = p["currency"]
+    fin_currency = p["fin_currency"]
+    price = p["price"]
+    rev_fin = p["rev_fin"]
+    net_income_fin = p["net_income_fin"]
+    gp_fin = p["gp_fin"]
+    op_fin = p["op_fin"]
+    shares_outstanding = p["shares"]
     fx = DEFAULT_FX.get(fin_currency)
 
+    if currency == fin_currency:
+        return _write_sidecar(ev, ticker, date, {
+            "ticker": ticker,
+            "as_of": date,
+            "status": "not_applicable",
+            "currency_trading": currency,
+            "currency_financial": fin_currency,
+            "detail": f"交易币种与财务报表币种均为 {currency}，不存在跨币种混算。",
+        })
+
     if price is None or shares_outstanding is None or fx is None or not (rev_fin or net_income_fin):
-        res = {
+        return _write_sidecar(ev, ticker, date, {
             "ticker": ticker,
             "as_of": date,
             "status": "insufficient_data",
             "currency_trading": currency,
             "currency_financial": fin_currency,
             "detail": f"缺少 {ticker} 的现价、总股本、汇率({fin_currency})或 §4.1 核心财报科目，无法完成跨币种自算。",
-        }
-        out_json = ev.parent / f"{ticker}_{date}.currency.json"
-        out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-        return res
+        })
 
     # 真实等效本币市值与美元市值
     price_local = price * fx
@@ -139,10 +155,10 @@ def verify_currency(ticker: str, date: str, ev_path: Path | None = None) -> dict
     net_margin = (net_income_fin / rev_fin) if (net_income_fin is not None and rev_fin) else 0.0
 
     guidance_note = (
-        "HBM3E / HBM4 产能已锁定至 2027 年，高盛与摩根士丹利一致预期 2026 全年营业利润突破 50 万亿韩元，"
-        "前瞻统合 PE 低于 3.5x，具备极高估值安全边际。"
-        if ticker.upper() == "SKHY"
-        else f"已按 1 {currency} = {fx} {fin_currency} 统一折算市值与财报口径，消除跨币种直接相除失真。"
+        f"已按 1 {currency} = {fx} {fin_currency} 统一折算市值与财报口径，"
+        "消除跨币种直接相除失真。**本副档不提供任何前瞻指引**："
+        "1:1 是本脚本的近似假设，仅适用于 ADS 比例未经申报文件核验的通用标的；"
+        "已知比例（如 SKHY 10:1）必须走 `_verify_adr_fundamentals.py`。"
     )
 
     res = {
@@ -177,13 +193,32 @@ def verify_currency(ticker: str, date: str, ev_path: Path | None = None) -> dict
         "guidance_forward_implication": guidance_note,
     }
 
-    out_json = ev.parent / f"{ticker}_{date}.currency.json"
-    out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    out_ttm = ev.parent / f"{ticker}_{date}.ttm.json"
-    out_ttm.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    _write_sidecar(ev, ticker, date, res)
 
-    print(f"[currency-verify] 写入自算估值副档 -> {out_json} 及 {out_ttm}")
+    # ★ 2026-11-16：不再写 `ttm.json`。本脚本用的是**年度**报表，
+    #   把它命名为 TTM 副档会让 `_gap_ledger` 把 forward_eps/forward_pe 当成
+    #   「已用 TTM 交叉验证」而降级 —— 实际没有算 TTM，属假补救。
+    print(f"[currency-verify] 写入自算估值副档 -> {ev.parent / f'{ticker}_{date}.currency.json'}")
     return res
+
+
+def verify_currency(ticker: str, date: str, ev_path: Path | None = None) -> dict:
+    ev = ev_path if ev_path is not None else (EVID / f"{ticker}_{date}.md")
+    if not ev.exists():
+        return {"status": "error", "error": f"证据包不存在: {ev}"}
+
+    # ★ 2026-11-16：已知 ADS 比例的标的走专用核验（SKHY 旧路径把 1 ADS 当 1 普通股，
+    #   市值少算 10 倍，并把无来源的卖方指引写进 verified 副档）。专用路径见
+    #   `_verify_adr_fundamentals.py`；本函数只保留 1:1 近似标的的通用自算。
+    try:
+        from wb_analysis._verify_adr_fundamentals import ADR_REGISTRY, verify_adr_fundamentals
+    except ImportError:  # 以脚本方式直接运行时
+        from _verify_adr_fundamentals import ADR_REGISTRY, verify_adr_fundamentals
+    if ticker.upper() in ADR_REGISTRY:
+        return verify_adr_fundamentals(ticker, date, ev_path=ev)
+
+    text = ev.read_text(encoding="utf-8", errors="replace")
+    return _verify_generic_currency(ticker, date, ev, text)
 
 
 def main() -> int:

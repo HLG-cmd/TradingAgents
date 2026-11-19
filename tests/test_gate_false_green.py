@@ -190,6 +190,52 @@ class TestVerificationSidecarDiscriminative:
         assert res["shares_outstanding"] == 5186000000
         assert res["pe_unified"] > 0
 
+    def test_adr_valuation_uses_sec_ratio_and_reports_premium(self):
+        """SKHY：10 ADS = 1 普通股（SEC F-6），不能用 1:1 近似。"""
+        from wb_analysis._verify_adr_fundamentals import compute_adr_valuation
+
+        out = compute_adr_valuation(
+            ads_price=131.79,
+            local_price=1_216_000.0,
+            fx_rate=1_333.78,
+            ads_per_ordinary=10.0,
+            ordinary_shares=705_173_324,
+            fy_net_income=42_919_287_000_000,
+            ttm_net_income=189_262_280_523_776,
+            ttm_revenue=269_336_677_711_872,
+            fy_revenue=97_146_675_000_000,
+            forward_eps_vendor=41.34846,
+        )
+        assert out["ads_count"] == 7_051_733_240
+        assert out["market_cap_usd_b"] == pytest.approx(929.35, rel=0.002)
+        assert out["local_market_cap_trillion"] == pytest.approx(857.49, rel=0.002)
+        assert out["adr_premium_pct"] == pytest.approx(44.5, abs=0.5)
+        assert out["pe_fy_usd"] == pytest.approx(28.9, rel=0.02)
+        assert out["pe_fy_local"] == pytest.approx(19.98, rel=0.02)
+        assert out["pe_ttm_usd"] == pytest.approx(6.55, rel=0.02)
+        assert out["eps_ttm_ads_usd"] == pytest.approx(20.1, rel=0.02)
+        assert out["forward_eps_used"] is False
+
+    def test_adr_valuation_without_local_price_never_fakes_parity(self):
+        """本地价取不到时，溢价/本地 PE 必须留空，不得用 ADS×汇率反推成 0%。"""
+        from wb_analysis._verify_adr_fundamentals import compute_adr_valuation
+
+        out = compute_adr_valuation(
+            ads_price=131.79,
+            local_price=None,
+            fx_rate=1_333.78,
+            ads_per_ordinary=10.0,
+            ordinary_shares=705_173_324,
+            fy_net_income=42_919_287_000_000,
+            ttm_net_income=189_262_280_523_776,
+            ttm_revenue=269_336_677_711_872,
+        )
+        assert out["market_cap_usd_b"] > 0
+        assert out["adr_premium_pct"] is None
+        assert out["local_market_cap_trillion"] is None
+        assert out["pe_ttm_local"] is None
+        assert out["pe_ttm_usd"] > 0
+
     def test_calibrate_options_rejects_empty_section_11(self, tmp_path: Path):
         from wb_analysis._calibrate_options import calibrate_options
 

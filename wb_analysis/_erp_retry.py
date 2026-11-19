@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import sys
-import time
 import urllib.request
 from pathlib import Path
 
@@ -22,21 +21,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 import wb_analysis.erp_context as ec  # noqa: E402
+from wb_analysis._net import retry  # noqa: E402
+
+
+def _fetch_once(url: str, timeout: int) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (research)"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        return resp.read().decode("utf-8", errors="ignore")
 
 
 def robust_get(url: str, timeout: int = 30) -> str:
-    last = None
-    for i in range(6):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (research)"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read().decode("utf-8", errors="ignore")
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            wait = 3 * (i + 1)
-            print(f"  [retry {i + 1}/6] {type(exc).__name__}: {exc} -> 等待 {wait}s", flush=True)
-            time.sleep(wait)
-    raise last  # type: ignore[misc]
+    return retry(_fetch_once, url, timeout, retries=6, delay=3.0, what="erp_context.get")
 
 
 ec._get = robust_get

@@ -215,6 +215,13 @@ def build(ticker: str, date: str, role: str) -> tuple[int, str]:
         return 1, ""
 
     readable = _readable(ticker, date, draft, role)
+    missing_prior = [rel for rel in PRIOR_ROUND.get(role, ()) if not (draft / rel).exists()]
+    if missing_prior:
+        print(
+            f"⚠ 前置稿件尚未落盘，白名单缺少: {', '.join(missing_prior)}"
+            f" —— 该角色应在前置稿完成后**重新生成**提示词再启动（否则子智能体读不到应评判的稿件）",
+            file=sys.stderr,
+        )
     forbidden = _forbidden(role, draft)
     if role in ("bull", "bear"):
         # 对方稿件**始终列出**（即使尚未生成）—— 这条禁令不能依赖文件是否存在。

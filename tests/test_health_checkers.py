@@ -149,7 +149,7 @@ class TestChkGitignoreCommentAware:
     """`chk_gitignore` 必须剥掉注释后再判，且用 git 行为复核。"""
 
     NEED = ("wb_analysis/evidence/", "wb_analysis/drafts/",
-            "wb_analysis/analysis/", ".workbuddy-ai/backup/")
+            "wb_analysis/analysis/")
 
     def test_commented_out_entries_do_not_count(self, health):
         """★ 第 5 例回归锁：把必需条目**注释掉**必须 WARN。
@@ -210,3 +210,47 @@ class TestChkGitignoreCommentAware:
         """★ 反例：注释掉的规则不得算数（第 5 例的语义，在此层也要守住）。"""
         assert health._gitignore_dir_covered(
             "wb_analysis/evidence/", {"#wb_analysis/evidence/"}) is False
+
+
+# --------------------------------------------------------------------------
+# 铁律 52：chk_no_ai_tool_dirs —— 禁止 AI 工具私有目录
+# --------------------------------------------------------------------------
+@pytest.mark.unit
+class TestChkNoAiToolDirs:
+    """`.workbuddy*` / `.codebuddy*` 出现在项目任何层级都必须 FAIL（铁律 52）。
+
+    ★ 2026-11-17：`.workbuddy/` 与 `.workbuddy-ai/` 曾被真实删除（合计约 18 MB）。
+      仅靠 `.gitignore` 忽略会让它们「隐形」；该检查是删除之后防止复发的**主动探针**。
+    """
+
+    def test_real_repo_passes(self, health):
+        """删除后当前仓库不应再有这类目录。"""
+        status, msg = health.chk_no_ai_tool_dirs()
+        assert status == "PASS", f"正常仓库应 PASS，实得 {status}：{msg}"
+
+    def test_detects_workbuddy(self, health, tmp_path, monkeypatch):
+        """根目录 `.workbuddy/` 与 `.workbuddy-ai/` 都必须被检出。"""
+        root = tmp_path / "repo"
+        (root / ".workbuddy" / "memory").mkdir(parents=True)
+        (root / ".workbuddy-ai" / "backup").mkdir(parents=True)
+        monkeypatch.setattr(health, "ROOT", root)
+        status, msg = health.chk_no_ai_tool_dirs()
+        assert status == "FAIL", f"应 FAIL，实得 {status}：{msg}"
+        assert ".workbuddy" in msg
+
+    def test_detects_nested_codebuddy(self, health, tmp_path, monkeypatch):
+        """子目录里的 `.codebuddy/` 也不得漏检（递归扫描）。"""
+        root = tmp_path / "repo"
+        (root / "sub" / ".codebuddy").mkdir(parents=True)
+        monkeypatch.setattr(health, "ROOT", root)
+        status, msg = health.chk_no_ai_tool_dirs()
+        assert status == "FAIL" and ".codebuddy" in msg, f"应检出嵌套 .codebuddy：{status} — {msg}"
+
+    def test_allows_box_agent(self, health, tmp_path, monkeypatch):
+        """白名单目录 `.box-agent` / `.box-agent-scratch` 不得误报。"""
+        root = tmp_path / "repo"
+        (root / ".box-agent").mkdir(parents=True)
+        (root / ".box-agent-scratch").mkdir(parents=True)
+        monkeypatch.setattr(health, "ROOT", root)
+        status, msg = health.chk_no_ai_tool_dirs()
+        assert status == "PASS", f"白名单目录被误报：{status} — {msg}"

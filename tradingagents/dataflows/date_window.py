@@ -11,9 +11,13 @@ in a backtest we can't prove it isn't future.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from typing import TypeVar
 
 from .utils import get_current_date
+
+_T = TypeVar("_T")
 
 
 def to_utc(dt: datetime) -> datetime:
@@ -30,6 +34,31 @@ def in_window(pub_dt: datetime | None, start_dt: datetime, end_dt: datetime) -> 
     if pub_dt is not None:
         return to_utc(start_dt) <= to_utc(pub_dt) < end + timedelta(days=1)
     return end >= datetime.now(timezone.utc) - timedelta(days=1)
+
+
+def filter_by_date_window(
+    items: list[_T],
+    start_date: str | None,
+    end_date: str | None,
+    extract_dt: Callable[[_T], datetime | None],
+) -> list[_T]:
+    """Filter ``items`` to ``[start_date, end_date]`` using America/New_York boundaries.
+
+    No window (either bound missing) returns ``items`` unchanged for live callers.
+    Items whose extracted timestamp is ``None`` are kept only when the window reaches
+    the present (consistent with :func:`in_window`).
+    """
+    if not (start_date and end_date):
+        return items
+    try:
+        import zoneinfo
+
+        tz = zoneinfo.ZoneInfo("America/New_York")
+    except Exception:
+        tz = None
+    start_dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=tz)
+    end_dt = datetime.strptime(end_date, "%Y-%m-%d").replace(tzinfo=tz)
+    return [item for item in items if in_window(extract_dt(item), start_dt, end_dt)]
 
 
 def withhold_live_profile(curr_date: str | None, label: str) -> str | None:

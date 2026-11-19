@@ -822,6 +822,19 @@ StockTwits 的 Bullish/Bearish 是发帖人对**整条消息**的态度，而该
 3. **架构不可动摇**：
    项目生命周期、目录职责与白名单已经闭环收敛，任何运行脚本、测试用例或外部调用者必须严格遵守已有目录契约，不得擅自新增目录架构。
 
+**执行记录（2026-11-17）**：
+- 项目内残留的 `.workbuddy/`（本地记忆目录，9 个 Markdown，合计 45,682 字节）与
+  `.workbuddy-ai/`（`backup/pruned_reports_20261104_163836.zip`，18,117,931 字节，508 个报告树条目）
+  已**逐文件完整删除**；删除后全仓 `*workbuddy*` 零命中；
+- `.gitignore` 中对应的 3 条忽略规则（`.workbuddy-ai/`、`.workbuddy-ai/backup/`、`.workbuddy/`）同步移除
+  —— 这些目录不再需要「被忽略」，因为**本就不该存在**；若再次出现，应当被当场判红，而不是被静默隐藏；
+- 新增体检项 **「工具私有目录」**（`scripts/_health.py::chk_no_ai_tool_dirs`）：递归扫描仓库
+  （跳过 `.git` / `.venv` / 缓存等生成目录），命中 `.workbuddy*` / `.codebuddy*` 即 **FAIL**；
+  该检查同时纳入 `--ci` 模式（完整模式 17 项、CI 9 项），回归锁在
+  `tests/test_health_checkers.py::TestChkNoAiToolDirs`；
+- **再次申明：此类目录一律不准再建**。需要记忆 / 临时草稿请用 `.box-agent` 或 `.box-agent-scratch`；
+  需要冷备份请放到项目外（与本仓库平级）。每次体检与 CI 都会把这条红线变成可执行判据。
+
 ---
 
 ### 53. ★★ 篇幅看信息密度，不看字数（2026-10-19 立，2026-10-24 分档）

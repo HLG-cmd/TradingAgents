@@ -87,6 +87,31 @@ RULES: dict[str, dict] = {
                 "remedy_file": "supplement.md"},
     "verify_earnings_quality": {"cls": "?", "decisive": False, "blocks": "—", "remedy": "人工归类", "fallback": "—"},
 
+    "quarterly_income": {
+        "kw": ["quarterly_income", "季度利润表", "4.4"],
+        "cls": "A", "decisive": False,
+        "blocks": "缺 yfinance 季度利润表拆解 ⇒ 单季边际趋势须改读 §4.7 SEC EDGAR 8-K/10-Q 原表",
+        "remedy": "检查 §4.7 SEC EDGAR 季报/8-K 业绩附表",
+        "fallback": "§4.1 年报利润表与 §4.7 SEC EDGAR 官方季报/8-K"},
+    "quarterly_balance": {
+        "kw": ["quarterly_balance", "季度资产负债表", "4.5"],
+        "cls": "A", "decisive": False,
+        "blocks": "缺 yfinance 季度资产负债表 ⇒ 最新季末现金/债务/营运资本改读 §4.7 SEC 原表",
+        "remedy": "检查 §4.7 SEC EDGAR 季报/8-K 资产负债表",
+        "fallback": "§4.2 年报资产负债表与 §4.7 SEC EDGAR 官方季报/8-K"},
+    "quarterly_cashflow": {
+        "kw": ["quarterly_cashflow", "季度现金流量表", "4.6"],
+        "cls": "A", "decisive": False,
+        "blocks": "缺 yfinance 季度现金流量表 ⇒ 季度 FCF 与资本开支改读 §4.7 SEC 原表",
+        "remedy": "检查 §4.7 SEC EDGAR 季报/8-K 现金流量表",
+        "fallback": "§4.3 年报现金流量表与 §4.7 SEC EDGAR 官方现金流"},
+    "sec_filings": {
+        "kw": ["sec_filings", "SEC EDGAR", "8-K", "10-Q", "4.7"],
+        "cls": "A", "decisive": False,
+        "blocks": "缺 SEC EDGAR 官方 8-K/10-Q 原文（如网络超时或尚未披露）⇒ 最新财季详细分项与管理层评述受限",
+        "remedy": "确认 `.env` 中 `SEC_USER_AGENT` 合规后重采 `collect.py`",
+        "fallback": "§4.1–§4.6 yfinance 财务报表与 §5 新闻"},
+
     # ★ 2026-10-22 新增（NDX 轮，用户点名要求的基础数据）：跨资产基准三通道。
     #   decisive=True 的理由：这不是「锦上添花」的维度，而是用户明确要求必须具备的
     #   基础数据；任一缺失即视为交付不完整，必须进 0_brief.md 并把结论降为条件式。

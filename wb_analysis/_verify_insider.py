@@ -39,7 +39,7 @@ FPI_REGISTRY = {
         "jurisdiction": "South Korea (KRX: 000660)",
         "regulatory_system": "DART (Korea Financial Supervisory Service)",
         "us_sec_status": "Foreign Private Issuer (Exempt under SEC Rule 3a12-3)",
-        "note": "高管与控股股东（SK Square 持股 20.07%）交易向韩国 DART 申报，不受美股 Form 4 管辖",
+        "note": "高管与控股股东的交易向韩国 DART 申报，不受美股 Form 4 管辖",
     },
     "TSM": {
         "company": "Taiwan Semiconductor Manufacturing Co.",

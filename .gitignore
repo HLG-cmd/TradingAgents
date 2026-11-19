@@ -238,9 +238,8 @@ wb_analysis/_archive/
 
 # ── 本地 AI 助手环境（绝对不入库）──
 # 注：本机冷备份已迁到项目外 D:/Antigravity/TradingAgents_archive/，故不再需要忽略规则
-.workbuddy-ai/
-.workbuddy-ai/backup/
-.workbuddy/
+# ★ 2026-11-17：.workbuddy/ 与 .workbuddy-ai/ 已从项目内完整删除，对应忽略规则一并移除
+#   —— 它们不再需要「被忽略」，因为本就不该存在；若再次出现，体检「工具私有目录」会直接 FAIL（铁律 52）
 .codebuddy/
 .box-agent/
 .box-agent-scratch/

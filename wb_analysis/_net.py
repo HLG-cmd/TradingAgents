@@ -32,9 +32,11 @@ T = TypeVar("T")
 NET_RETRIES = 3
 BACKOFF_BASE = 1.5  # 第 n 次重试等待 BACKOFF_BASE * n 秒（线性退避）
 
-# 明确不该重试的异常：4xx / 入参 / 数据格式类错误，重试只是浪费时间。
+_RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
+
+# 明确不该重试的异常：4xx（不含 429）/ 入参 / 数据格式类错误，重试只是浪费时间。
 _NON_RETRYABLE = {
-    "HTTPError",  # 4xx（例如 Cboe 403）
+    "HTTPError",  # 未带状态码或 4xx（如 Cboe 403）
     "PermissionError",
     "FileNotFoundError",
     "ValueError",
@@ -43,8 +45,21 @@ _NON_RETRYABLE = {
 }
 
 
+def _http_status_code(exc: BaseException) -> int | None:
+    """提取 urllib / requests HTTPError 的 HTTP 状态码，无则返回 None。"""
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        return code
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
 def is_retryable(exc: BaseException) -> bool:
-    """按异常类型名判断是否值得重试。"""
+    """按异常类型与 HTTP 状态码判断是否值得重试（429/5xx 重试，其它 4xx 立即失败）。"""
+    status = _http_status_code(exc)
+    if status is not None:
+        return status in _RETRYABLE_HTTP_STATUS
     return type(exc).__name__ not in _NON_RETRYABLE
 
 
@@ -55,6 +70,7 @@ def retry(
     delay: float = BACKOFF_BASE,
     what: str = "",
     retryable: tuple[type[Exception], ...] | type[Exception] | Callable[[BaseException], bool] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
     **kwargs,
 ) -> T:
     """执行 ``fn``，失败则线性退避重试；不可重试的异常立刻抛出。
@@ -98,4 +114,4 @@ def retry(
                 type(exc).__name__,
                 wait,
             )
-            time.sleep(wait)
+            (sleep_fn or time.sleep)(wait)
