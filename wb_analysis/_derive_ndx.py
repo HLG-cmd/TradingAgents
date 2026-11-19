@@ -52,6 +52,16 @@ N_UNIVERSE_DEFAULT = {
 }
 
 
+def _print_index_kdj(series_fn) -> None:
+    """复用个股派生层的 KDJ 摘要输出，避免重复逻辑。"""
+    try:
+        from _derive_stock import _print_kdj_summary
+    except ImportError:
+        from wb_analysis._derive_stock import _print_kdj_summary
+
+    _print_kdj_summary(series_fn)
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         description="从指数证据包导出派生指标（支持 NDX / SPX，默认 NDX）")
@@ -189,6 +199,8 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
     atr = latest("atr")
     print(f"\n  ATR {atr:.2f} = 现价的 {atr / c * 100:.3f}%"
           f"（最新 {series('atr')[0][0]}；前值 {series('atr')[1][1]:.2f}）")
+    if series("kdjk"):
+        _print_index_kdj(series)
 
     print("\n" + "=" * 74)
     print("E. 估值与股权风险溢价")

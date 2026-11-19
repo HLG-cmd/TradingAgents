@@ -381,6 +381,32 @@ def _grade_profile(r: dict) -> str | None:
     return None
 
 
+def _compute_skew_term_structure(profiles: list[dict]) -> dict | None:
+    """在全链可配对到期日上统计 25Δ 偏斜的横截面分布。"""
+    skew_rows = sorted(
+        [r for r in profiles if r.get("skew_25d_pp") is not None],
+        key=lambda r: r["days"],
+    )
+    if len(skew_rows) < 2:
+        return None
+    vals = [float(r["skew_25d_pp"]) for r in skew_rows]
+    near, far = skew_rows[0], skew_rows[-1]
+    near_val = float(near["skew_25d_pp"])
+    return {
+        "n_expiries": len(skew_rows),
+        "near_expiry": near["expiry"],
+        "near_days": near["days"],
+        "near_skew_pp": near["skew_25d_pp"],
+        "far_expiry": far["expiry"],
+        "far_days": far["days"],
+        "far_skew_pp": far["skew_25d_pp"],
+        "median_skew_pp": round(float(statistics.median(vals)), 2),
+        "min_skew_pp": round(float(min(vals)), 2),
+        "max_skew_pp": round(float(max(vals)), 2),
+        "near_skew_term_pct": round(sum(1 for v in vals if v <= near_val) / len(vals) * 100.0, 1),
+    }
+
+
 def _build_term_structure(profiles: list[dict]) -> dict | None:
     atm_rows = [r for r in profiles if r["atm_put_iv"] is not None and r["atm_call_iv"] is not None]
     if len(atm_rows) < 2:
@@ -408,6 +434,7 @@ def _build_term_structure(profiles: list[dict]) -> dict | None:
         "far_expiry": far["expiry"], "far_days": far["days"], "far_atm_iv": far_iv,
         "slope_pp": round(near_iv - far_iv, 2), "contango": near_iv < far_iv,
         "atm_series": _series, "hump": hump,
+        "skew_term_structure": _compute_skew_term_structure(profiles),
     }
 
 
@@ -567,6 +594,30 @@ def fetch_option_structure(etf: str = ETF_PROXY_DEFAULT, known_div_yield: float 
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
+def _attach_1y_vol_percentile(entry: dict, h_df, ref: str) -> None:
+    """用过去 1 年日线收盘计算 VIX/VXN 当期点位的 1 年历史分位数与区间。"""
+    bars = entry.get("bars") or []
+    completed = [b for b in bars if b.get("date") and b["date"] <= ref and b.get("close") is not None]
+    if not completed:
+        return
+    pairs: list[tuple[str, float]] = []
+    for idx, r in h_df.iterrows():
+        d_str = idx.strftime("%Y-%m-%d")
+        val = r.get("Close")
+        if d_str <= ref and val == val:
+            pairs.append((d_str, float(val)))
+    cur_date, cur_close = completed[-1]["date"], float(completed[-1]["close"])
+    if pairs and pairs[-1][0] < cur_date:
+        pairs.append((cur_date, cur_close))
+    closes_1y = [v for _, v in pairs[-252:]]
+    if len(closes_1y) < 20:
+        return
+    entry["pct_1y"] = round(sum(1 for v in closes_1y if v <= cur_close) / len(closes_1y) * 100.0, 1)
+    entry["min_1y"] = round(min(closes_1y), 2)
+    entry["max_1y"] = round(max(closes_1y), 2)
+    entry["n_1y"] = len(closes_1y)
+
+
 def fetch_volatility_proxies(as_of: str, days: int = 8,
                              ref_date: str | None = None) -> dict:
     """取 VIX/VXN 及其 ETF 代理、以及债券 ETF 的**日线 OHLC 区间**。
@@ -584,7 +635,8 @@ def fetch_volatility_proxies(as_of: str, days: int = 8,
     tickers = list(VOL_PROXIES) + list(BOND_PROXIES)
     for tkr in tickers:
         try:
-            h = yf.Ticker(tkr).history(period=f"{days}d")
+            period = "1y" if (tkr in ("^VIX", "^VXN") and days < 252) else f"{days}d"
+            h = yf.Ticker(tkr).history(period=period)
             if h.empty:
                 out["notes"].append(f"{tkr}: 无数据")
                 continue
@@ -624,8 +676,11 @@ def fetch_volatility_proxies(as_of: str, days: int = 8,
                     out["notes"].append(
                         f"{tkr} 缺 {ref} 整行日线，已用同日 1 分钟 bar 聚合补入"
                         f"（口径：{'当日全部 1 分钟 bar' if tkr.endswith('=F') else '常规时段 09:30–16:00 美东'}）")
-            out["proxies"].append({"ticker": tkr, "bars": rows,
-                                   "last_date": rows[-1]["date"] if rows else None})
+            entry = {"ticker": tkr, "bars": rows,
+                     "last_date": rows[-1]["date"] if rows else None}
+            if tkr in ("^VIX", "^VXN"):
+                _attach_1y_vol_percentile(entry, h, ref)
+            out["proxies"].append(entry)
         except Exception as exc:  # noqa: BLE001
             out["notes"].append(f"{tkr}: {type(exc).__name__}: {exc}")
 

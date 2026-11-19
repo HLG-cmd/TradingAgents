@@ -8,6 +8,9 @@
 5. `collect._safe_call` / 预测市场与宏观并发章节：不可重试异常立即止损，并发采集严格保序。
 6. `index_options.fetch_option_structure`：单遍并发扫描全部到期日并同步统计新鲜度，不再二次全量重扫。
 7. `_seal_run._post_seal_selfcheck`：Windows 下正确关闭 `_source.zip` 句柄，防止文件锁泄漏。
+8. `collect.TECH_INDICATORS` / `y_finance` / `market_data_validator`：支持 `kdjk` / `kdjd` / `kdjj`。
+9. `collect._compute_hv_stats` & `index_options`：计算 20/60 日 HV 及 1 年分位、`^VIX/^VXN` 1 年分位、25Δ 偏斜横截面分布。
+10. `collect._auto_calibrate_options` & `_gap_ledger`：自动校准非盘中 CBOE 期权快照并将 `CBOE_fallback_used` 降级为 `resolved`。
 """
 from __future__ import annotations
 
@@ -27,8 +30,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tradingagents.dataflows import date_window, nan_daily_fix, stocktwits  # noqa: E402
-from wb_analysis import _net, _seal_run, collect, index_options  # noqa: E402
+from tradingagents.dataflows import (  # noqa: E402
+    date_window,
+    market_data_validator,
+    nan_daily_fix,
+    stocktwits,
+    y_finance,
+)
+from wb_analysis import _gap_ledger, _net, _seal_run, collect, index_options  # noqa: E402
 
 
 @pytest.mark.unit
@@ -209,3 +218,106 @@ class TestSealRunZipHandleClosed:
         # Windows 下若 ZipFile 句柄未关闭，此处 unlink 会抛 PermissionError
         zp.unlink()
         assert not zp.exists()
+
+
+@pytest.mark.unit
+class TestKdjAndVolatilityGapsFixed:
+    def test_kdj_registered_in_collect_validator_and_yfinance(self, monkeypatch):
+        for ind in ("kdjk", "kdjd", "kdjj"):
+            assert ind in collect.TECH_INDICATORS
+            assert ind in market_data_validator.DEFAULT_SNAPSHOT_INDICATORS
+
+        dates = pd.bdate_range("2026-10-01", "2026-11-18")
+        closes = [100.0 + i * 0.6 + (1.5 if i % 3 == 0 else -0.5) for i in range(len(dates))]
+        df = pd.DataFrame({
+            "Date": dates,
+            "Open": [c - 0.4 for c in closes],
+            "High": [c + 1.2 for c in closes],
+            "Low": [c - 1.1 for c in closes],
+            "Close": closes,
+            "Volume": [1_000_000] * len(dates),
+        })
+        monkeypatch.setattr(y_finance, "load_ohlcv", lambda *_a, **_k: df.copy())
+        for ind in ("kdjk", "kdjd", "kdjj"):
+            out = y_finance.get_stock_stats_indicators_window("TEST", ind, "2026-11-18", 10)
+            assert f"## {ind} values" in out
+            assert "KDJ" in out
+
+    def test_price_summary_computes_hv_and_1y_percentile(self, monkeypatch):
+        monkeypatch.setattr(collect, "_session_in_progress", lambda *a, **kw: False)
+        dates = pd.bdate_range("2025-11-01", periods=100)
+        rows = ["Date,Open,High,Low,Close,Volume"]
+        px = 100.0
+        for i, d in enumerate(dates):
+            px *= 1.0 + (0.015 if i % 2 == 0 else -0.01)
+            rows.append(f"{d.date()},{px:.2f},{px * 1.01:.2f},{px * 0.99:.2f},{px:.2f},1000000")
+        csv_text = "\n".join(rows) + "\n"
+
+        text, stats = collect._price_summary(csv_text, "TEST")
+        for key in ("hv_20d", "hv_60d", "hv_20d_pct_1y", "hv_20d_min_1y", "hv_20d_max_1y"):
+            assert key in stats and stats[key] is not None
+            assert f"- {key}: {stats[key]}" in text
+        assert 0.0 <= stats["hv_20d_pct_1y"] <= 100.0
+        assert stats["hv_20d_min_1y"] <= stats["hv_20d"] <= stats["hv_20d_max_1y"]
+
+    def test_skew_term_structure_and_vol_proxy_1y_percentile(self):
+        profiles = [
+            {"expiry": "2026-12-04", "days": 16, "skew_25d_pp": 9.0, "atm_put_iv": 55.0, "atm_call_iv": 54.0},
+            {"expiry": "2026-12-18", "days": 30, "skew_25d_pp": 6.0, "atm_put_iv": 50.0, "atm_call_iv": 49.0},
+            {"expiry": "2027-03-19", "days": 121, "skew_25d_pp": 4.0, "atm_put_iv": 48.0, "atm_call_iv": 47.0},
+        ]
+        ts = index_options._build_term_structure(profiles)
+        assert ts is not None
+        sts = ts["skew_term_structure"]
+        assert sts is not None
+        assert sts["n_expiries"] == 3
+        assert sts["median_skew_pp"] == 6.0
+        assert sts["min_skew_pp"] == 4.0 and sts["max_skew_pp"] == 9.0
+        assert sts["near_skew_term_pct"] == 100.0
+
+        idx = pd.bdate_range("2026-01-01", periods=60)
+        vals = [15.0 + i * 0.2 for i in range(60)]
+        h_df = pd.DataFrame({"Close": vals}, index=idx)
+        ref = idx[-2].strftime("%Y-%m-%d")  # 验证 <= ref 无未来前视泄漏
+        entry = {"ticker": "^VIX", "bars": [{"date": ref, "close": vals[-2]}]}
+        index_options._attach_1y_vol_percentile(entry, h_df, ref)
+        assert entry["n_1y"] == 59
+        assert entry["pct_1y"] == 100.0
+        assert entry["min_1y"] == 15.0
+        assert entry["max_1y"] == round(vals[-2], 2)
+
+    def test_auto_calibrate_options_resolves_cboe_fallback_gap(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(_gap_ledger, "ROOT", tmp_path)
+        monkeypatch.setattr(_gap_ledger, "EVID", tmp_path)
+        ev_md = tmp_path / "NVDA_2026-11-18.md"
+        ev_md.write_text(
+            "# 证据包：NVDA\n\n"
+            "## 11. 期权市场内部结构（NVDA 自身期权链）\n\n"
+            "- IV 数据等级：FULL\n"
+            "- 采集时点：采集时点 2026-11-18 22:34 美东，处于盘后——切 CBOE 官方延迟报价（上一时段收盘快照）\n"
+            "- 数据来源：CBOE 官方延迟报价（cdn.cboe.com）\n"
+            "- （2天）ATM IV 76.02\n"
+            "- Put/Call: 0.43\n\n"
+            "## 通道健康度\n\n- 成功: 39 / 39\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res = collect._auto_calibrate_options("NVDA", "2026-11-18", ev_md, with_options=True)
+        assert res is not None and res["status"] == "calibrated"
+        assert (tmp_path / "NVDA_2026-11-18.options.json").exists()
+
+        ledger = _gap_ledger.build("NVDA", "2026-11-18")
+        cboe_gaps = [g for g in ledger["gaps"] if g["channel"] == "CBOE_fallback_used"]
+        assert len(cboe_gaps) == 1
+        assert cboe_gaps[0]["status"] == "resolved"
+        assert cboe_gaps[0]["decisive"] is False
+        assert ledger["decisive_count"] == 0
+
+        ev_none = tmp_path / "NONE_2026-11-18.md"
+        ev_none.write_text(
+            "## 11. 期权市场内部结构\n\n- IV 数据等级：NONE\n- 采集时点：切 CBOE 官方延迟报价\n- 未来到期日 5\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        assert collect._auto_calibrate_options("NONE", "2026-11-18", ev_none, with_options=True) is None
+        assert not (tmp_path / "NONE_2026-11-18.options.json").exists()

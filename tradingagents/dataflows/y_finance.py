@@ -139,6 +139,21 @@ def get_stock_stats_indicators_window(
             "Usage: Apply 70/30 thresholds and watch for divergence to signal reversals. "
             "Tips: In strong trends, RSI may remain extreme; always cross-check with trend analysis."
         ),
+        "kdjk": (
+            "KDJ K: Stochastic oscillator %K line (9,3,3). "
+            "Usage: Measures short-term momentum and overbought (>80) or oversold (<20) conditions alongside %D and %J. "
+            "Tips: Combine with %D crossovers and trend filters to avoid whipsaws."
+        ),
+        "kdjd": (
+            "KDJ D: Stochastic oscillator %D signal line (3-period smoothing of %K). "
+            "Usage: Confirm %K crossovers for short-term momentum reversals. "
+            "Tips: Crossovers above 80 or below 20 carry stronger mean-reversion signals."
+        ),
+        "kdjj": (
+            "KDJ J: Stochastic divergence line (3*K - 2*D). "
+            "Usage: Leading sensitivity indicator; J > 100 indicates extreme overbought and J < 0 indicates extreme oversold. "
+            "Tips: Can stay extreme in strong trends; wait for K/D confirmation."
+        ),
         # Volatility Indicators
         "boll": (
             "Bollinger Middle: A 20 SMA serving as the basis for Bollinger Bands. "

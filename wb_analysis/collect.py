@@ -68,6 +68,9 @@ TECH_INDICATORS = (
     "macds",
     "macdh",
     "rsi",
+    "kdjk",
+    "kdjd",
+    "kdjj",
     "boll",
     "boll_ub",
     "boll_lb",
@@ -553,6 +556,31 @@ def _drop_unclosed_bar_if_needed(df, ticker: str) -> tuple[object, str, dict]:
     return df, unclosed_note, unclosed_info
 
 
+def _compute_hv_stats(close_series) -> dict:
+    """计算 20/60 日年化历史波动率及 HV20 在过去 1 年内的历史分位。"""
+    import numpy as np
+
+    clean = close_series.dropna()
+    clean = clean[clean > 0]
+    if len(clean) < 21:
+        return {}
+    log_ret = np.log(clean / clean.shift(1)).dropna()
+    hv20 = (log_ret.rolling(20).std(ddof=1) * math.sqrt(252) * 100.0).dropna()
+    if hv20.empty:
+        return {}
+    cur20 = float(hv20.iloc[-1])
+    out: dict = {"hv_20d": round(cur20, 2)}
+    hv60 = (log_ret.rolling(60).std(ddof=1) * math.sqrt(252) * 100.0).dropna()
+    if not hv60.empty:
+        out["hv_60d"] = round(float(hv60.iloc[-1]), 2)
+    win = [float(v) for v in hv20.tail(252) if not math.isnan(float(v))]
+    if len(win) >= 20:
+        out["hv_20d_pct_1y"] = round(sum(1 for v in win if v <= cur20) / len(win) * 100.0, 1)
+        out["hv_20d_min_1y"] = round(min(win), 2)
+        out["hv_20d_max_1y"] = round(max(win), 2)
+    return out
+
+
 def _price_summary(csv_text: object, ticker: str = "") -> tuple[str, dict]:
     """把 OHLCV CSV 压成「关键统计 + 最近 20 根 K 线」，并回传结构化统计。"""
     import pandas as pd
@@ -593,6 +621,7 @@ def _price_summary(csv_text: object, ticker: str = "") -> tuple[str, dict]:
         stats["low_52w"] = round(float(df["Low"].tail(252).min()), 2)
     if "Volume" in df.columns:
         stats["avg_vol_20d"] = int(df["Volume"].tail(20).mean())
+    stats.update(_compute_hv_stats(close))
 
     cols = [c for c in ("Date", "Open", "High", "Low", "Close", "Volume") if c in df.columns]
     recent = df[cols].tail(20).to_string(index=False)
@@ -1173,13 +1202,22 @@ def _render_option_notes(opts: dict, fresh: dict, grade: str) -> list[str]:
             lines.append("  · 逐档走势与端点斜率一致，未见内部驼峰 ⇒ 可说「近期未被额外定价」。")
         else:
             lines.append("  · 倒挂通常对应**近期事件风险定价**高于长期。")
+        sts = ts.get("skew_term_structure")
+        if sts:
+            lines.append(
+                f"- 📐 **25Δ 偏斜全期限横截面分布（共 {sts['n_expiries']} 个到期日）**："
+                f"近端 {sts['near_days']}天 {sts['near_skew_pp']:+}pp vs 远端 {sts['far_days']}天 {sts['far_skew_pp']:+}pp｜"
+                f"全链中位数 **{sts['median_skew_pp']:+}pp**（区间 {sts['min_skew_pp']:+}pp ~ {sts['max_skew_pp']:+}pp，"
+                f"近端处于全期限 **{sts['near_skew_term_pct']}%** 分位）。"
+            )
     if opts.get("fallback_note"):
         lines.append(f"- 📌 **回退说明**：{opts['fallback_note']}")
     if opts.get("oi_note"):
         lines.append(f"- ⚠️ **持仓量（OI）口径不可信**：{opts['oi_note']}")
     lines.append(
-        "- ⛔ **本证据包不含期权偏斜的历史序列**（yfinance 不提供历史期权链）"
-        "⇒ **不得**把本次偏斜描述为「极端」「异常偏高」或「已回落」，只能说「方向性溢价存在且跨期限一致」。"
+        "- ℹ️ **跨期对比与波动率分位边界**：免费期权源只提供当期全链截面、不提供多年前的历史每日偏斜序列，"
+        "但波动率历史位置请直接引用 `§1` 的 `hv_20d_pct_1y`（1年 HV 分位）与 `§12` 的 `^VIX/^VXN` 1年历史分位，"
+        "偏斜位置可引用上方全期限横截面分位；**不得**自行臆测多年前的历史期权偏斜分位。"
     )
     return lines
 
@@ -1240,6 +1278,11 @@ def _render_vol_proxy_block(vp: dict) -> str:
             vl.append("  （^TNX 单位为百分数的收益率，日振幅另按基点计："
                       + "  ".join(f"{b['date'][5:]}={b.get('range_bp')}bp"
                                   for b in rows if b.get("range_bp") is not None) + "）")
+        if p.get("pct_1y") is not None:
+            vl.append(
+                f"  （1年历史分位：{p['pct_1y']}%，样本 {p['n_1y']} 交易日，"
+                f"1年收盘区间 {p['min_1y']} ~ {p['max_1y']}）"
+            )
         vl.append("```")
         vl.append("")
     if vp.get("notes"):
@@ -1703,6 +1746,24 @@ def _render_health_summary(health: dict[str, str]) -> str:
     return "\n".join(summary)
 
 
+def _auto_calibrate_options(ticker: str, as_of: str, md_path: Path, with_options: bool) -> dict | None:
+    """非盘中触发 CBOE 延迟期权快照时自动校准，使 CBOE_fallback_used 降级为已解决。"""
+    if not with_options or not md_path.exists():
+        return None
+    try:
+        txt = md_path.read_text(encoding="utf-8", errors="replace")
+        if not re.search(r"切\s*CBOE\s*官方延迟报价", txt):
+            return None
+        if "IV 数据等级：NONE" in txt or "本次期权快照整体陈旧" in txt:
+            return None
+        from wb_analysis._calibrate_options import calibrate_options
+
+        return calibrate_options(ticker, as_of, ev_path=md_path)
+    except Exception as exc:  # noqa: BLE001
+        log_gap("collect.auto_calibrate_options", exc)
+        return None
+
+
 def collect_one(
     ticker: str, as_of: str, lookback_days: int, with_news: bool, with_social: bool = True,
     with_options: bool = True,
@@ -1787,33 +1848,15 @@ def collect_one(
     json_path = EV_DIR / f"{ticker}_{as_of}.json"
     md_path.write_text(md, encoding="utf-8", newline="\n")
     write_manifest(md_path)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
-    json_path.write_text(
-        json.dumps(
-            {
-                "ticker": ticker,
-                "as_of": as_of,
-                "window_start": start,
-                "lookback_days": lookback_days,
-                "price_stats": stats,
-                "channel_health": health,
-                "evidence_md": str(md_path),
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-        newline="\n",
-    )
+    _auto_calibrate_options(ticker, as_of, md_path, with_options)
+    payload = {
+        "ticker": ticker, "as_of": as_of, "window_start": start, "lookback_days": lookback_days,
+        "price_stats": stats, "channel_health": health, "evidence_md": str(md_path),
+    }
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
 
     stub = _emit_stub(ticker, as_of, md_path, health)
-    return {
-        "ticker": ticker,
-        "md": md_path,
-        "json": json_path,
-        "stub": stub,
-        "health": health,
-        "stats": stats,
-    }
+    return {"ticker": ticker, "md": md_path, "json": json_path, "stub": stub, "health": health, "stats": stats}
 
 
 def today_eastern() -> str:

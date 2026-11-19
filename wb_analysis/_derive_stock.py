@@ -44,6 +44,9 @@ IND_WINDOW: dict[str, int] = {
     "boll_lb": 20,
     "atr": 14,
     "rsi": 14,
+    "kdjk": 9,
+    "kdjd": 9,
+    "kdjj": 9,
 }
 # 窗口由名字直接给出的指标：命中即为**确定**的伪指标，而非疑似
 IND_WINDOW_HARD = {"close_50_sma", "close_200_sma", "close_10_ema"}
@@ -112,6 +115,52 @@ def _extract_latest_extended(md: str) -> str | None:
     sub = md[sec14:]
     m = re.search(r"^\*\*最新扩展时段读数\*\*[:：]\s*(.+)$", sub, re.M)
     return m.group(1).strip() if m else None
+
+
+def _print_hv_summary(stat_fn) -> float | None:
+    """打印 20/60 日年化历史波动率及 HV20 一年历史分位（并返回 HV20 供 VRP 计算）。"""
+    hv20 = stat_fn("hv_20d")
+    if hv20 is None:
+        return None
+    hv60 = stat_fn("hv_60d")
+    pct_1y = stat_fn("hv_20d_pct_1y")
+    lo_1y = stat_fn("hv_20d_min_1y")
+    hi_1y = stat_fn("hv_20d_max_1y")
+    parts = [f"20日年化历史波动率(HV20) {hv20:.2f}%"]
+    if hv60 is not None:
+        parts.append(f"60日年化(HV60) {hv60:.2f}%")
+    if pct_1y is not None and lo_1y is not None and hi_1y is not None:
+        parts.append(f"HV20 一年历史分位 {pct_1y:.1f}%（1年区间 {lo_1y:.2f}%~{hi_1y:.2f}%）")
+    print("  " + " | ".join(parts))
+    return hv20
+
+
+def _print_kdj_summary(series_fn) -> None:
+    """打印 KDJ(9,3,3) 最近序列、K/D 交叉状态与 J 值区间。"""
+    ks, ds, js = series_fn("kdjk"), series_fn("kdjd"), series_fn("kdjj")
+    n = min(len(ks), len(ds), len(js))
+    if n == 0:
+        return
+    print(
+        "  KDJ(9,3,3): "
+        + " | ".join(
+            f"{ks[i][0][5:]} K={ks[i][1]:.2f}/D={ds[i][1]:.2f}/J={js[i][1]:.2f}"
+            for i in range(n - 1, -1, -1)
+        )
+    )
+    k0, d0, j0 = ks[0][1], ds[0][1], js[0][1]
+    if n >= 2:
+        k1, d1 = ks[1][1], ds[1][1]
+        if k1 <= d1 and k0 > d0:
+            kd_state = "今日金叉（K 上穿 D）"
+        elif k1 >= d1 and k0 < d0:
+            kd_state = "今日死叉（K 下穿 D）"
+        else:
+            kd_state = "K 位于 D 上方" if k0 >= d0 else "K 位于 D 下方"
+    else:
+        kd_state = "K 位于 D 上方" if k0 >= d0 else "K 位于 D 下方"
+    j_zone = "超买区(J>100)" if j0 > 100 else ("超卖区(J<0)" if j0 < 0 else "常态区间(0≤J≤100)")
+    print(f"  → KDJ {kd_state}；J={j0:.2f} 处{j_zone}")
 
 
 def report(ticker: str, date: str) -> None:
@@ -218,6 +267,7 @@ def report(ticker: str, date: str) -> None:
     atr = IND.get("atr") or (series("atr")[0][1] if series("atr") else None)
     if atr:
         print(f"  ATR {atr:.2f} = 现价的 {atr / close * 100:.3f}%")
+    hv20 = _print_hv_summary(stat)
     print(f"  收益 5日 {stat('ret_5d')}% | 20日 {stat('ret_20d')}% | "
           f"60日 {stat('ret_60d')}% | 120日 {stat('ret_120d')}%")
 
@@ -321,7 +371,7 @@ def report(ticker: str, date: str) -> None:
         ratio_str = f"（最新日量占 20 日均量 {v_latest / av * 100:.1f}%）" if v_latest else ""
         print(f"  20 日均量 {av / 1e6:.2f}M {ratio_str}")
 
-    print("\nC. 均线斜率 / MACD / RSI")
+    print("\nC. 均线斜率 / MACD / RSI / KDJ")
     for nm in ("close_50_sma", "close_200_sma", "close_10_ema"):
         s = series(nm)
         if len(s) >= 2:
@@ -356,6 +406,7 @@ def report(ticker: str, date: str) -> None:
                 print(f"  ★ 背离检验：价格创低 ({p_curr:.2f} < {p_prev:.2f}) 但 RSI 抬高 ({r_curr:.2f} > {r_prev:.2f}) ⇒ 出现底背离反弹信号。")
             elif p_curr > p_prev and r_curr < r_prev:
                 print(f"  ⚠️ 背离检验：价格走高 ({p_curr:.2f} > {p_prev:.2f}) 但 RSI 降低 ({r_curr:.2f} < {r_prev:.2f}) ⇒ 出现顶背离警告。")
+    _print_kdj_summary(series)
 
     # ---------- 基本面快照 ----------
     print("\nD. 估值快照（§3）+ 口径校验")
@@ -408,6 +459,9 @@ def report(ticker: str, date: str) -> None:
         _iv_days, _iv = int(_iv_m.group(1)), float(_iv_m.group(2))
         print(f"  ⇒ 近月（{_iv_days} 天）ATM IV = {_iv:.2f}%；"
               f"Vega 弹性 ≈ 1/{_iv:.2f} ⇒ IV 每变动 1pp，ATM 权利金约变动 {100.0 / _iv:.2f}%")
+        if hv20 is not None:
+            print(f"  ⇒ 隐含 vs 历史波动率溢价 (VRP = ATM IV − HV20): "
+                  f"{_iv:.2f}% − {hv20:.2f}% = {_iv - hv20:+.2f}pp")
         if _iv > 50.0:
             print("  ⚠️ 该 IV 处于高位，事件后回落风险显著；"
                   "⛔ 本脚本**不假设**任何「历史中枢」，回落幅度须由期权市场定价给出。")

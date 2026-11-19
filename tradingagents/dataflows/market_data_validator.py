@@ -20,7 +20,8 @@ from tradingagents.dataflows.stockstats_utils import load_ohlcv
 # A fixed, common indicator set so the snapshot is the same shape every run.
 DEFAULT_SNAPSHOT_INDICATORS: tuple[str, ...] = (
     "close_10_ema", "close_50_sma", "close_200_sma",
-    "rsi", "boll", "boll_ub", "boll_lb",
+    "rsi", "kdjk", "kdjd", "kdjj",
+    "boll", "boll_ub", "boll_lb",
     "macd", "macds", "macdh", "atr",
 )
 

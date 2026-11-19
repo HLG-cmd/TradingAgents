@@ -607,7 +607,9 @@ BASELINE_K = "not DeepSeekLive"
 #   （覆盖 §4 全量报表无静默截断、`wb_analysis/_sec_filings.py` HTML 清洗、无前视申报筛选、8-K 附件与 FilingSummary 解析）。
 # 2026-11-19：1463 → 1483。依据＝新增 20 项 `tests/test_reliability_optimizations.py`（锁定 HTTP 429/5xx 重试区分、
 #   StockTwits 403 快速切 curl_cffi、共享窗口过滤、DST 美东时区、并发保序与单遍期权链扫描及 zip 句柄关闭）。
-BASELINE_PASSED = 1483
+# 2026-11-19（二调）：1483 → 1487。依据＝在 `tests/test_reliability_optimizations.py` 新增 4 项
+#   （锁定 KDJ 采集、HV 1 年分位、`^VIX/^VXN` 1 年分位、25Δ 偏斜横截面分布与 `_auto_calibrate_options` 自动消缺）。
+BASELINE_PASSED = 1487
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
