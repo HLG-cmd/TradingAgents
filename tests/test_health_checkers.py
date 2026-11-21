@@ -28,6 +28,8 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -254,3 +256,54 @@ class TestChkNoAiToolDirs:
         monkeypatch.setattr(health, "ROOT", root)
         status, msg = health.chk_no_ai_tool_dirs()
         assert status == "PASS", f"白名单目录被误报：{status} — {msg}"
+
+
+# --------------------------------------------------------------------------
+# chk_eol —— 二进制文件不得被当成 CRLF 文本（2026-11-20 假红）
+# --------------------------------------------------------------------------
+@pytest.mark.unit
+@pytest.mark.skipif(shutil.which("git") is None, reason="git 不可用")
+class TestChkEolBinary:
+    """`chk_eol` 必须只看文本：`.ttf` 等二进制即使字节含 `\\r\\n` 也不得报。
+
+    ★ 2026-11-20：`gemini4_promo/fonts/*.ttf` 三个**未跟踪**字体被误判为 CRLF 文本，
+      健康检查假红。修复＝扩展名白名单 + 前 8 KiB NUL 嗅探；本类锁定双向判据：
+      文本 CRLF 仍须 FAIL，二进制/含 NUL 文件不得误报。
+    """
+
+    @pytest.fixture
+    def fake_repo(self, tmp_path, monkeypatch):
+        root = tmp_path / "repo"
+        (root / "assets").mkdir(parents=True)
+        (root / "docs").mkdir(parents=True)
+        subprocess.run(
+            ["git", "init", "-q", str(root)],
+            check=True, capture_output=True,
+        )
+        mod = _load_health()
+        monkeypatch.setattr(mod, "ROOT", root)
+        return root, mod
+
+    def test_binary_font_with_crlf_not_flagged(self, fake_repo):
+        """★ 假红回归锁：`.ttf`（已知二进制扩展名）含 CRLF 不得被报。"""
+        root, mod = fake_repo
+        (root / "assets" / "Inter.ttf").write_bytes(b"\x00\x01\x00\x00\r\n" + b"\x00" * 64)
+        (root / "docs" / "notes.txt").write_bytes(b"line1\r\nline2\r\n")
+        status, msg = mod.chk_eol()
+        assert status == "FAIL", f"文本 CRLF 必须仍被检出：{status} — {msg}"
+        assert "notes.txt" in msg
+        assert "Inter.ttf" not in msg, f"二进制字体被误报：{msg}"
+
+    def test_unknown_suffix_binary_with_nul_not_flagged(self, fake_repo):
+        """未知扩展名但含 NUL ⇒ 仍按二进制跳过（防只靠后缀白名单漏检）。"""
+        root, mod = fake_repo
+        (root / "assets" / "blob.xyz").write_bytes(b"\x00\x00\r\n\x00")
+        status, msg = mod.chk_eol()
+        assert status == "PASS", f"NUL 嗅探未生效：{status} — {msg}"
+
+    def test_lf_text_still_passes(self, fake_repo):
+        """正例：LF 文本必须 PASS（防「改宽了连文本也不查」）。"""
+        root, mod = fake_repo
+        (root / "docs" / "ok.md").write_bytes(b"a\nb\n")
+        status, msg = mod.chk_eol()
+        assert status == "PASS", f"LF 文本应 PASS：{status} — {msg}"

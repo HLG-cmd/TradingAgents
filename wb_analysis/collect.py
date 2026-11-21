@@ -183,6 +183,12 @@ _PLACEHOLDER_MARKERS = (
     #    ⚠️ 匹配串保持足够长：`no posts found mentioning` 不会误伤正常帖子正文。
     "no stocktwits messages",
     "no posts found mentioning",
+    # ⚠️ 2026-11-20 新增（NVDA 轮实测）：Reddit 被源站反爬全面封锁（官方 RSS 对
+    #    任意 UA 均返回 266 字节空 feed、JSON API 403、公共镜像全 WAF），改用
+    #    Hacker News（Algolia 官方免费搜索）作**独立第二社媒源**。它的空态/失败
+    #    串同样必须判 unavailable —— 「没采到」不等于「情绪中性」。
+    "no hacker news posts",
+    "<hackernews unavailable",
 )
 # 注意：正文回填后宏观新闻可能个别条目仍只有标题，这不影响该通道判 ok ——
 # 只要**至少有一条**内容，就该算成功。故这里只匹配「整段为空」的空态串。
@@ -1379,6 +1385,140 @@ def _reddit_block(ticker: str, start: str, end: str) -> str:
     return fetch_reddit_posts(ticker, start_date=start, end_date=end)
 
 
+#: Hacker News 搜索 API（Algolia 官方索引，免 key、免 OAuth、无反爬）。
+#: 2026-11-20 NVDA 轮定案：Reddit 官方 RSS 对本机出口 IP 及平台独立出口**均**返回
+#: 266 字节空 feed（404）、JSON API 403、公共镜像（redlib/teddit/RSSHub/pullpush）全
+#: 部 WAF/验证码拦截 ⇒ Reddit 通道已是**结构性的源站封锁**，非采集器 bug、亦非网络抖动。
+#: HN 是唯一实测稳定可取的独立"公众讨论"源，故作为 Reddit 的**替代社媒第二源**接入。
+_HN_SEARCH = "https://hn.algolia.com/api/v1/search"
+
+#: ticker → HN 讨论中常见的公司名写法。HN 标题多用公司名（"Nvidia"）而非代码
+#: （"NVDA"），只用 ticker token 过滤会漏掉标题型关键新闻（实测 NVDA 轮漏掉
+#: "Nvidia Chair says board doesn't intend to reinstate Huang"）。此表只覆盖
+#: 高频大票，未列出的 ticker 回退为仅匹配代码本身——宁缺毋滥，避免把
+#: "Nvidia driver writes to SSD" 以外的无关技术帖也当股票讨论引入。
+_HN_NAME_ALIASES: dict[str, tuple[str, ...]] = {
+    "NVDA": ("Nvidia",),
+    "AAPL": ("Apple",),
+    "MSFT": ("Microsoft",),
+    "GOOGL": ("Google", "Alphabet"),
+    "GOOG": ("Google", "Alphabet"),
+    "AMZN": ("Amazon",),
+    "META": ("Meta", "Facebook"),
+    "TSLA": ("Tesla",),
+    "AMD": ("AMD", "Advanced Micro Devices"),
+    "AVGO": ("Broadcom",),
+    "MU": ("Micron",),
+    "INTC": ("Intel",),
+    "NFLX": ("Netflix",),
+    "ORCL": ("Oracle",),
+}
+
+
+def _hackernews_block(ticker: str, start: str, end: str) -> str:
+    """Hacker News 讨论（Reddit 的替代社媒第二源；sentiment 分析用）。
+
+    与 ``_reddit_block`` 同签名的替代通道。用 Algolia 官方只读搜索 API，按 ticker
+    过滤近端 story + comment。**口径声明写死在返回值里**：HN 是技术/投资社区，
+    与 Reddit 散户板块、StockTwits cashtag 情绪**口径不同、不可混算**，只补"独立
+    第二来源"这一层，不改变"情绪置信度上限"的判定逻辑。
+
+    ⚠️ 与 `_safe_call` 的契约：失败或窗口内无命中都返回**占位串**（含
+    ``_PLACEHOLDER_MARKERS`` 中的标记），由 ``_safe_call`` 判 ``unavailable``，
+    绝不把"没采到"包装成"情绪中性"的空态。
+    """
+    import json
+    from urllib.parse import urlencode
+    from urllib.request import Request, urlopen
+
+    sym = ticker.strip().upper()
+    # 近端窗口以 end 为右界、start 为左界（含端点日），转 UTC epoch 供 API 过滤。
+    try:
+        d0 = dt.datetime.fromisoformat(start).replace(tzinfo=dt.timezone.utc)
+        d1 = dt.datetime.fromisoformat(end).replace(tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
+        since, until = int(d0.timestamp()), int(d1.timestamp())
+    except Exception:  # noqa: BLE001
+        since, until = 0, int(dt.datetime.now(dt.timezone.utc).timestamp())
+
+    ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    )
+
+    def _fetch(tag: str, per_page: int = 30) -> list[dict]:
+        qs = urlencode({
+            "query": sym,
+            "tags": tag,
+            "numericFilters": f"created_at_i>={since},created_at_i<{until}",
+            "hitsPerPage": per_page,
+        })
+        req = Request(
+            f"{_HN_SEARCH}?{qs}",
+            headers={"User-Agent": ua, "Accept": "application/json"},
+        )
+        with urlopen(req, timeout=15) as resp:  # noqa: S310 —— 固定 https 域名，非用户输入
+            payload = json.loads(resp.read(2 * 1024 * 1024))
+        hits = payload.get("hits") or []
+        return [h for h in hits if isinstance(h, dict)]
+
+    def _clean(text: str) -> str:
+        import html
+        import re as _re
+
+        if not text:
+            return ""
+        text = _re.sub(r"<[^>]+>", " ", text)
+        return " ".join(html.unescape(text).split())
+
+    try:
+        stories = _fetch("story")
+        comments = _fetch("comment")
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"hackernews fetch failed: {type(exc).__name__}: {exc}") from exc
+
+    # ticker 与公司名别名都算命中（HN 标题多用 "Nvidia" 而非 "NVDA"）。
+    # 用独立 token 边界避免 "Intel" 误伤 "Intelligence"、"AMD" 误伤子串。
+    import re as _re
+
+    _terms = (sym,) + _HN_NAME_ALIASES.get(sym, ())
+    _alts = "|".join(_re.escape(t) for t in _terms)
+    pat = _re.compile(rf"(?<![A-Za-z0-9])\$?(?:{_alts})(?![A-Za-z0-9])", _re.IGNORECASE)
+    story_hits = [h for h in stories if pat.search(_clean(h.get("title") or ""))]
+    comment_hits = [h for h in comments if pat.search(_clean(h.get("comment_text") or ""))]
+
+    if not story_hits and not comment_hits:
+        return (
+            f"<no Hacker News posts found mentioning {sym} within {start}..{end} "
+            f"(Algolia search returned 0 matching items)>"
+        )
+
+    lines: list[str] = []
+    if story_hits:
+        lines.append(f"Stories mentioning {sym}: {len(story_hits)}")
+        for h in story_hits[:8]:
+            pts = h.get("points")
+            nc = h.get("num_comments")
+            created = (h.get("created_at") or "")[:10]
+            meta = created + (f" · {pts}↑ · {nc}c" if pts is not None else "")
+            lines.append(f"  [{meta}] {_clean(h.get('title') or '')[:200]}")
+    if comment_hits:
+        if lines:
+            lines.append("")
+        lines.append(f"Comments mentioning {sym}: {len(comment_hits)}")
+        for h in comment_hits[:8]:
+            created = (h.get("created_at") or "")[:10]
+            body = _clean(h.get("comment_text") or "")
+            if len(body) > 240:
+                body = body[:240] + "…"
+            lines.append(f"  [{created}] {body}")
+
+    header = (
+        "⚠️ 口径：Hacker News 为技术/投资社区讨论，**非 Reddit 散户板块**，"
+        "与 StockTwits cashtag 情绪不可混算；仅作独立第二来源参考。"
+    )
+    return header + "\n\n" + "\n".join(lines)
+
+
 def _emit_stub(ticker: str, as_of: str, evidence_md: Path, health: dict) -> Path | None:
     """若尚无分析结果，写一份符合 FRAMEWORK.md 第 4 节契约的骨架 JSON。
 
@@ -1538,10 +1678,13 @@ def _collect_news_sections(route, ticker: str, start: str, as_of: str, with_news
 
 def _collect_social_section(ticker: str, as_of: str, with_social: bool) -> tuple[dict[str, str], list[str]]:
     if not with_social:
-        return {"social:StockTwits": "skipped", "social:Reddit": "skipped"}, []
+        return {"social:StockTwits": "skipped", "social:HackerNews": "skipped"}, []
 
     social_start = (dt.date.fromisoformat(as_of) - dt.timedelta(days=7)).isoformat()
-    _soc_targets = (("StockTwits", _stocktwits_block), ("Reddit", _reddit_block))
+    # ★ 2026-11-20：Reddit → Hacker News。Reddit 官方 RSS/JSON/公共镜像已是对本机
+    #   出口 IP 的**结构性源站封锁**（详见 _hackernews_block 文档），换 HN 作第二源。
+    #   保持 StockTwits 在第一位：下方 _tw_span 的时间跨度统计只读 social_lines[0]。
+    _soc_targets = (("StockTwits", _stocktwits_block), ("HackerNews", _hackernews_block))
 
     def _fetch_soc(item):
         label, fn = item

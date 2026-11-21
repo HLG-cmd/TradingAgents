@@ -39,6 +39,7 @@ PY = sys.executable
 SKIP = {
     ".venv", ".git", "__pycache__", ".pytest_cache", ".cache", ".ruff_cache",
     "node_modules", ".box-agent", ".box-agent-scratch", ".workbuddy-ai", "reports",
+    "gemini4_promo",
 }
 
 # ★ 2026-10-10：非 12 角色专用通道的豁免表与 `_reports_index.py` / `_seal_run.py` **同源**
@@ -609,7 +610,17 @@ BASELINE_K = "not DeepSeekLive"
 #   StockTwits 403 快速切 curl_cffi、共享窗口过滤、DST 美东时区、并发保序与单遍期权链扫描及 zip 句柄关闭）。
 # 2026-11-19（二调）：1483 → 1487。依据＝在 `tests/test_reliability_optimizations.py` 新增 4 项
 #   （锁定 KDJ 采集、HV 1 年分位、`^VIX/^VXN` 1 年分位、25Δ 偏斜横截面分布与 `_auto_calibrate_options` 自动消缺）。
-BASELINE_PASSED = 1487
+# 2026-11-20：1487 → 1490。依据＝实测「1490 passed」（新增 3 项：
+#   `test_health_checkers.py::TestChkEolBinary`，锁定 `chk_eol` 的二进制判据 ——
+#   未跟踪的 `.ttf` 字体曾被当成 CRLF 文本误报（假红），修复为扩展名白名单 + 前 8 KiB NUL 嗅探）。
+# 2026-11-20：1490 → 1502。依据＝实测「1502 passed」。增量 12 项：
+#   `tests/test_hackernews_block.py`，锁定社媒第二源由 Reddit 换成 Hacker News
+#   （Algolia 官方搜索）的契约：别名命中、无关过滤、空态不被判 ok、失败抛错、
+#   以及 `_collect_social_section` 的目标表已切到 HN。Reddit 官方 RSS/JSON/公共
+#   镜像已是对本机出口 IP 的结构性源站封锁，换源为确定性修复。
+# 2026-11-21：1502 → 1503。依据＝新增 `test_cboe_fallback_not_emitted_when_reverted_to_yfinance`
+#   （锁定 CBOE 失败回退 yfinance 主源时不误发射 CBOE_fallback_used 缺口）。
+BASELINE_PASSED = 1503
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
@@ -962,6 +973,30 @@ def _long_funcs() -> list[tuple[int, str, str]]:
     return sorted(rows, reverse=True)
 
 
+#: `chk_eol` 只检查**文本**文件；字体/图片/压缩包等二进制即便字节里含 \r\n，也不是行尾。
+#: 2026-11-20：未跟踪的 `.ttf` 字体被 `chk_eol` 当成 CRLF 文本误报（假红）——
+#: 扩展名白名单 + 前 8 KiB NUL 嗅探，双保险；不要仅凭「文件里有 \r\n」判定为文本。
+BINARY_SUFFIXES = {
+    ".ttf", ".otf", ".woff", ".woff2", ".eot",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
+    ".pdf", ".zip", ".gz", ".tgz", ".7z", ".rar", ".xz", ".bz2",
+    ".mp3", ".mp4", ".mov", ".wav", ".webm",
+    ".pyc", ".pyd", ".so", ".dll", ".exe", ".bin",
+    ".xls", ".xlsx", ".doc", ".docx", ".ppt", ".pptx",
+}
+
+
+def _looks_binary(path: Path) -> bool:
+    """二进制判定：已知扩展名，或前 8 KiB 含 NUL。读失败按「非二进制」处理，宁可误报。"""
+    if path.suffix.lower() in BINARY_SUFFIXES:
+        return True
+    try:
+        with path.open("rb") as fh:
+            return b"\x00" in fh.read(8192)
+    except OSError:
+        return False
+
+
 def chk_eol() -> tuple[str, str]:
     """工作区换行归一化：文本文件必须 LF（`.bat/.ps1/.cmd` 按 `.gitattributes` 保留 crlf）。
 
@@ -986,6 +1021,8 @@ def chk_eol() -> tuple[str, str]:
         path = line.split("\t", 1)[-1].strip()
         if path.endswith((".bat", ".ps1", ".cmd")):
             continue          # 规范要求保留 crlf
+        if Path(path).suffix.lower() in BINARY_SUFFIXES:
+            continue          # 二进制不是文本（防 git 偶然标成 w/crlf 的假红）
         bad.append(path)
     # ★ 未跟踪文件同样要查：新建文件用 `Path.write_text()` 写出来也是 CRLF，
     #   而 `git ls-files --eol` 只看**已跟踪**文件 —— 实测有 3 个新文件就这样漏过了门禁。
@@ -998,6 +1035,8 @@ def chk_eol() -> tuple[str, str]:
         if not rel or rel.endswith((".bat", ".ps1", ".cmd")):
             continue
         fp = ROOT / rel
+        if _looks_binary(fp):
+            continue          # 二进制不是文本（字体/图片等含 \r\n 属正常字节序列）
         try:
             if fp.is_file() and b"\r\n" in fp.read_bytes():
                 bad.append(rel + "（未跟踪）")

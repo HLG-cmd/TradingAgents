@@ -20,7 +20,7 @@
 | 10 | **缺口三分类** A 上游未发布 / B 阈值误伤 / C 采集器 bug |
 | 11 | **聚合口径**：Σ(市值/比率) 分母设合理区间，单只坏值能摧毁全表 |
 | 12 | **25Δ 偏斜两个口径不可混用**；OI 不承担论证重量；IV 上界 120% |
-| 13 | FRED 间歇中断；Reddit RSS 429；VIX 是前瞻 IV（不可线性换算） |
+| 13 | FRED 间歇中断；Reddit 已结构性封锁（2026-11-20 起改用 Hacker News）；VIX 是前瞻 IV（不可线性换算） |
 | 14 | **子智能体硬约束七条**（白名单/落盘/禁裸评级词/绝对价格/列反证/禁合规声明） |
 | 15 | 本机工具链：safe-delete 钩子（目录删/移 fail-closed）；⚠️ 「无 `sort`」「`wc -m` 数的是字节」两条**已实测证伪**，勿再引用 |
 | 16 | **分项之和 ≠ 自写合计 ⇒ 分项被反向编造**；自相矛盾比偏差硬 |
@@ -250,6 +250,11 @@ StockTwits 的 Bullish/Bearish 是发帖人对**整条消息**的态度，而该
 ⇒ Reddit 的 403 是 **IP 级拦截**（换 UA 无效），只能 RSS 回退 ⇒ 每板块 1 条、无 score。
 ⚠️ **`old.reddit` 不是绕过路径**（返回 200 但 `Content-Type: text/html`、正文是拦截页）——
 **「200 不等于拿到数据」**，勿再试。
+⇒ **2026-11-20 终局判定**：Reddit 官方 RSS 对本机出口 IP **及**平台独立出口（WebFetch）
+**均**返回 266 字节空 feed（HTTP 404）、JSON API 403、公共镜像（redlib/teddit/RSSHub/
+pullpush）全部 WAF/验证码拦截 ⇒ 已升级为**结构性源站封锁**，换代理/UA/镜像都无效。
+采集器已把社媒第二源**从 Reddit 换成 Hacker News**（Algolia 官方免费搜索 API，
+见 `wb_analysis/collect.py::_hackernews_block`）。**不要再花时间试 Reddit**。
 ⇒ **写「通道很薄 / 无内容 / 缺失」之前，必须用计数命令核实总数**，**不得只读前几行就下结论**
 —— 根因几乎总是「只读了开头」。
 
@@ -315,7 +320,9 @@ StockTwits 的 Bullish/Bearish 是发帖人对**整条消息**的态度，而该
 ⚠️ 旧文档写的 `evidence/erp_history_sp500.json` **路径已废**（缓存已统一迁到 `wb_analysis/_cache/`）。
 ⚠️ 归档脚本 `_oneoff/_erp_offline.py` 是**冻结记录**（输入值全部硬编码），**已标 `frozen:`，勿执行**；
 需要离线分布时改从 `_cache/erp_history_sp500.json` 取。
-⚠️ Reddit RSS 常返 **429**（与 StockTwits 的 403 不同源），采集器内有退避重试 ⇒ 单次采集慢接**分钟级**属正常。
+⚠️ Reddit 已结构性封锁（2026-11-20）⇒ 社媒第二源改用 Hacker News（Algolia 官方搜索，
+免 key）。HN 偶发上游 5xx，`_safe_call` 已有退避重试；若仍 unavailable 按缺失处理。
+（历史：Reddit RSS 曾常返 **429**，与 StockTwits 的 403 不同源。）
 ⚠️ `VIXCLS`/`DGS10` 有约 1 工作日发布滞后 ⇒ 由证据包用日线 OHLC 补。
 ⚠️ `^VIX`/`^VXN` 是**30 天前瞻 IV**，非当日已实现波动率；ETF 代理有展期损耗，**不可线性换算回 VIX 点位**。
 

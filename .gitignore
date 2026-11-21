@@ -265,3 +265,4 @@ wb_analysis/_oneoff/
 scripts/*.csv
 image*.png
 Claude-*.md
+gemini4_promo/

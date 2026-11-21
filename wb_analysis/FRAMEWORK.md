@@ -123,9 +123,13 @@ Mildly Bearish ≈ 3.5–4.4，Bearish ≈ 0–3.4。
 
 ### Ⅰ-4 情绪分析师（Sentiment Analyst）
 **职责**：聚合三类情绪来源——Yahoo Finance 新闻语气、StockTwits cashtag 流、
-Reddit 帖文（原「社媒分析师」的职责已并入此处）。
-证据包中这两类通道若缺失（`reddit` / `stocktwits`），
+Hacker News 讨论帖（原「社媒分析师」的职责已并入此处）。
+证据包中这两类通道若缺失（`hackernews` / `stocktwits`），
 **必须显式声明缺失并据此下调 `Confidence`，不得臆测**。
+> ★ 2026-11-20：社媒第二源由 **Reddit 换成 Hacker News**。Reddit 官方 RSS/JSON/
+> 公共镜像已是对本机出口 IP 的**结构性源站封锁**（详见 `docs/RULES.md` 与
+> `wb_analysis/collect.py::_hackernews_block` 文档），HN 为替代源，口径为技术/投资
+> 社区讨论，**与 StockTwits 散户 cashtag 情绪不可混算**，只作独立第二来源参考。
 **输出契约**（对应 `SentimentReport`）：
 ```
 **Overall Sentiment:** **<档位>** (Score: <n.n>/10)

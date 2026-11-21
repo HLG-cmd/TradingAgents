@@ -69,6 +69,17 @@ RULES: dict[str, dict] = {
                                 "（`_DEFERRED_RETRY_SECONDS`），单次 429 不再连坐后续子版块；"
                                 "若仍 unavailable 则按缺失处理，不要手工反复重试",
                       "fallback": "Yahoo 新闻语气（口径不同）"},
+    # ★ 2026-11-20 新增：Reddit 官方 RSS/JSON/公共镜像均已是对本机出口 IP 的
+    #   **结构性源站封锁**（官方 RSS 任意 UA 均返回 266 字节空 feed、JSON 403、
+    #   redlib/teddit/RSSHub/pullpush 全 WAF/验证码）。采集器已把社媒第二源换为
+    #   Hacker News（Algolia 官方免费搜索）。本规则与 social:Reddit 同为 A 类、
+    #   非决定性：HN 若也取不到，情绪仍只剩 StockTwits 单一来源，压 Low 置信度。
+    "social:HackerNews": {"kw": ["HackerNews", "Hacker News"], "cls": "A", "decisive": False,
+                          "blocks": "情绪只剩单一来源 ⇒ 置信度上限压到 Low",
+                          "remedy": "HN 用 Algolia 官方只读搜索 API（免 key、无反爬）；"
+                                    "失败多为上游短暂 5xx，`_safe_call` 已有退避重试；"
+                                    "若仍 unavailable 则按缺失处理，不要手工反复重试",
+                          "fallback": "Yahoo 新闻语气（口径不同）"},
     # ★ 2026-10-31 新增：Polymarket 命题级失败此前**没有规则**，且数据层用「返回道歉文案」
     #   代替抛异常 ⇒ 通道被记 ok、台账也无从归类（GOOG 2026-10-31 轮实测：Fed rate cut 403，
     #   健康度仍 35/35 全绿）。现由 `collect.py` 识别 `<polymarket unavailable>` 标记并记缺口。
@@ -918,7 +929,7 @@ def parse_evidence(ticker: str, date: str) -> dict:
     withheld = bool(re.search(r"Profile fundamentals are withheld", t))
     # ★ 2026-10-17：期权是否走了 CBOE 延迟报价回退（非盘中采集）。
     #   判据是采集器写进证据包的「采集时点」行 —— **不新增副档**，避免副档与证据包各自漂移。
-    cboe_fallback = bool(re.search(r"切\s*CBOE\s*官方延迟报价", t))
+    cboe_fallback = bool(re.search(r"切\s*CBOE\s*官方延迟报价", t)) and "回退 yfinance 主源" not in t
     return {"n_ok": n_ok, "n_total": n_tot, "channels": channels, "profile_withheld": withheld,
             "cboe_fallback": cboe_fallback, "path": p.relative_to(ROOT).as_posix()}
 

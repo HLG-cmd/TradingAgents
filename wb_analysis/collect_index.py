@@ -74,9 +74,9 @@ from wb_analysis.collect import (  # noqa: E402
     _compact_macro,
     _compact_series,
     _get_router,
+    _hackernews_block,
     _indicator_health,
     _price_summary,
-    _reddit_block,
     _safe_call,
     _stocktwits_block,
     # ★ 2026-10-11（O3）：`--date` 口径守卫与「美东当日」取值**共用 collect.py 的实现**，
@@ -430,7 +430,8 @@ def _collect_index_news_and_social(
 
     if with_social:
         social_start = (dt.date.fromisoformat(as_of) - dt.timedelta(days=7)).isoformat()
-        targets = (("StockTwits", _stocktwits_block), ("Reddit", _reddit_block))
+        # ★ 2026-11-20：Reddit → Hacker News（与个股采集器同步；Reddit 已结构性封锁）。
+        targets = (("StockTwits", _stocktwits_block), ("HackerNews", _hackernews_block))
         with ThreadPoolExecutor(max_workers=2) as ex:
             soc_results = list(ex.map(lambda it: (it[0], *_safe_call(it[0], it[1], etf_proxy, social_start, as_of)), targets))
         social_lines: list[str] = []
@@ -441,7 +442,7 @@ def _collect_index_news_and_social(
             f"## 9. 社媒情绪（{etf_proxy} 代理，窗口 {social_start} ~ {as_of}）\n\n" + "\n\n".join(social_lines)
         )
     else:
-        sec_health["social:StockTwits"] = sec_health["social:Reddit"] = "skipped"
+        sec_health["social:StockTwits"] = sec_health["social:HackerNews"] = "skipped"
 
     return sec_health, sec_blocks
 

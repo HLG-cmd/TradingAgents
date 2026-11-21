@@ -321,3 +321,23 @@ class TestKdjAndVolatilityGapsFixed:
         )
         assert collect._auto_calibrate_options("NONE", "2026-11-18", ev_none, with_options=True) is None
         assert not (tmp_path / "NONE_2026-11-18.options.json").exists()
+
+    def test_cboe_fallback_not_emitted_when_reverted_to_yfinance(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(_gap_ledger, "ROOT", tmp_path)
+        monkeypatch.setattr(_gap_ledger, "EVID", tmp_path)
+        ev_md = tmp_path / "NVDA_2026-11-20.md"
+        ev_md.write_text(
+            "# 证据包：NVDA\n\n"
+            "## 11. 期权市场内部结构（NVDA 自身期权链）\n\n"
+            "- IV 数据等级：FULL\n"
+            "- 采集时点：2026-11-20 21:44 美东（盘后）⇒ 切 CBOE 官方延迟报价"
+            "（拿的是上一时段收盘快照，非实时报价）｜⚠️ **但 CBOE 取数未成功，本轮回退 yfinance 主源**\n\n"
+            "## 通道健康度\n\n- 成功: 42 / 42\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        info = _gap_ledger.parse_evidence("NVDA", "2026-11-20")
+        assert info["cboe_fallback"] is False
+        ledger = _gap_ledger.build("NVDA", "2026-11-20")
+        assert all(g["channel"] != "CBOE_fallback_used" for g in ledger["gaps"])
+        assert ledger["decisive_count"] == 0
