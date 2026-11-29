@@ -284,6 +284,30 @@ class TestCboeErrorSemantics:
         monkeypatch.setattr(osrc.urllib.request, "urlopen", fake_urlopen)
         assert osrc.available("512400.SS") is False
 
+    def test_request_carries_cboe_referer(self, monkeypatch):
+        """CBOE CDN 缺 `Referer` 直接 403（2026-11-23 实测）⇒ 请求头必须带它。
+
+        同 URL / 同 UA / 同出口 IP，唯一变量就是 Referer：
+        不带 = 403（此前被误读成「该标的无期权」），带上 = 200 + 完整期权链。
+        """
+        import urllib.error
+
+        from wb_analysis import _option_source as osrc
+
+        seen: dict[str, str | None] = {}
+
+        def fake_urlopen(req, timeout=None):
+            seen["referer"] = req.get_header("Referer")
+            seen["ua"] = req.get_header("User-agent")
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", None, None)
+
+        monkeypatch.setattr(osrc.urllib.request, "urlopen", fake_urlopen)
+        with pytest.raises(osrc.OptionSourceError):
+            osrc.fetch_chain("NVDA")
+        assert seen["referer"] == osrc._REFERER
+        assert seen["referer"] == "https://www.cboe.com/"
+        assert seen["ua"] == osrc._USER_AGENT
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 4. 单一来源约束（判据不得在消费方本地重写）

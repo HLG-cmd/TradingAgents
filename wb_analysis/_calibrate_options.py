@@ -35,7 +35,11 @@ def calibrate_options(ticker: str, as_of: str, ev_path: Path | None = None) -> d
     m_opt = re.search(r"## \d+\. 期权市场内部结构[^\n]*\n\n(.*?)(?=\n## |\Z)", text, re.S)
     opt_block = m_opt.group(1) if m_opt else ""
 
-    cboe_match = ("CBOE 官方延迟报价" in opt_block or "cdn.cboe.com" in opt_block or "CBOE 官方延迟报价" in text)
+    cboe_match = (
+        ("CBOE 官方延迟报价" in opt_block or "cdn.cboe.com" in opt_block or "CBOE 官方延迟报价" in text)
+        and "回退 yfinance 主源" not in opt_block
+        and "回退 yfinance 主源" not in text
+    )
     has_metrics = (
         bool(re.search(r"(?:ATM\s*IV|Put/Call|到期日|IV\s*[=:|]|\|\s*20\d{2}-\d{2}-\d{2}\s*\|)", opt_block, re.I))
         and "通道不可用" not in opt_block
@@ -51,12 +55,19 @@ def calibrate_options(ticker: str, as_of: str, ev_path: Path | None = None) -> d
         status = "calibrated"
         source = "cboe_delayed" if cboe_match else "yfinance"
         scope = "closing_snapshot_calibrated_for_structural_hedging"
-        detail = (
-            "期权数据源自 CBOE 官方延迟报价（上一时段收盘快照，15分钟延迟）。"
-            "做市商报价链已成功重建完整期限结构与偏斜曲线，收盘级下行保护成本、"
-            "事件定价及波动率偏度已完成基准校准，可直接作为结构性风险定价输入；"
-            "因时点处盘前时段，日内实时 Greek 动态判定已降为条件式口径。"
-        )
+        if source == "cboe_delayed":
+            detail = (
+                "期权数据源自 CBOE 官方延迟报价（上一时段收盘快照，15分钟延迟）。"
+                "做市商报价链已成功重建完整期限结构与偏斜曲线，收盘级下行保护成本、"
+                "事件定价及波动率偏度已完成基准校准，可直接作为结构性风险定价输入；"
+                "因时点处盘前时段，日内实时 Greek 动态判定已降为条件式口径。"
+            )
+        else:
+            detail = (
+                "期权数据源自 yfinance 主源（自建 BSM 反解）。"
+                "做市商报价链已成功重建完整期限结构与偏斜曲线，收盘级下行保护成本、"
+                "事件定价及波动率偏度已完成基准校准，可直接作为结构性风险定价输入。"
+            )
 
     out = {
         "ticker": ticker,

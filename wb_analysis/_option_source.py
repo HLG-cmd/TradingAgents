@@ -31,7 +31,8 @@
   ✅ 美股个股与主要 ETF：QQQ / SPY / NFLX / AAPL / TSLA / GOOG
   ❌ 指数符号（NDX / ^NDX）—— 指数本身无期权（**符合预期**）
   ❌ A 股 ETF —— 非美股
-  ⚠️ 403 是**统一响应**，无法区分「无期权」与「代码错误」⇒ 一律登记为该标的无可用数据
+  ⚠️ 403 只在**未带 Referer** 时出现（2026-11-23 实测）；带 `Referer: https://www.cboe.com/`
+     后正常返回 200。修复后仍 403 才可解读为「该标的无期权 / 代码错误」⇒ 登记为无可用数据
   ⚠️ 该接口**不覆盖延长时段**（CBOE GTH 20:15–09:25 仅限 SPX/SPXW/XSP）；
      股票期权只在 09:30–16:00 交易 ⇒ 盘前拿到的最新成交必然止于**上一交易日**
   ⚠️ **接口不稳定**：实测 10 次连续请求 1 次 ConnectionError、单次实验曾 ConnectionReset
@@ -71,13 +72,22 @@ BACKOFF_BASE = 2.0          # 秒；第 n 次退避 = BACKOFF_BASE * n
 REQUEST_TIMEOUT = 40        # 秒；单次万条，实测最慢 9.91s，给足余量
 _USER_AGENT = "Mozilla/5.0 (compatible; TradingAgents-research/1.0)"
 
+#: **必须带的 Referer**。2026-11-23 实测：只带 UA 时 CDN 返回 **403**，
+#: 加上 `Referer: https://www.cboe.com/` 即 **200 + 完整期权链**（同 URL、同 UA、
+#: 同一出口 IP，唯一变量就是 Referer）。此前把 403 一律解读为「该标的无期权」，
+#: 导致盘前轮次被误记 `option_iv/option_oi unavailable`（实为采集器缺 header）。
+_REFERER = "https://www.cboe.com/"
+
 
 class OptionSourceError(RuntimeError):
     """取数失败（含重试耗尽）。调用方应据此走「登记缺口」路径，而不是当成功。"""
 
 
 def _fetch_cboe_once(url: str) -> dict:
-    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": _USER_AGENT, "Referer": _REFERER},
+    )
     with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:  # noqa: S310
         if r.status != 200:
             raise OptionSourceError(f"HTTP {r.status}")

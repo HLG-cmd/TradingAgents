@@ -266,11 +266,37 @@ def _prep_option_side(df, exp: str, today: dt.date, spot: float, rate: float, di
             return pd.DataFrame(), []
         d[col] = pd.to_numeric(d[col], errors="coerce")
     quoted = d[(d["bid"] > 0) & (d["ask"] > 0)]
+    is_cboe = "_source" in d.columns and (d["_source"] == "cboe_delayed").any()
+    use_cboe_model = False
+    if quoted.empty and is_cboe and "impliedVolatility" in d.columns and "delta" in d.columns:
+        d["impliedVolatility"] = pd.to_numeric(d["impliedVolatility"], errors="coerce")
+        d["delta"] = pd.to_numeric(d["delta"], errors="coerce")
+        theo_s = pd.to_numeric(d["theo"], errors="coerce") if "theo" in d.columns else pd.Series(1.0, index=d.index)
+        quoted = d[
+            (d["impliedVolatility"] >= 0.02)
+            & (d["impliedVolatility"] <= 1.20)
+            & d["delta"].notna()
+            & (theo_s > 0)
+        ]
+        use_cboe_model = not quoted.empty
     ages_list: list[float] = []
     if not quoted.empty and "lastTradeDate" in quoted.columns:
         ltd_q = pd.to_datetime(quoted["lastTradeDate"], errors="coerce", utc=True)
         ages_q = ((pd.Timestamp.now(tz="UTC") - ltd_q).dt.total_seconds() / 86400.0).dropna()
         ages_list = [round(float(a), 1) for a in ages_q]
+
+    if use_cboe_model:
+        d = quoted.copy()
+        if "lastTradeDate" in d.columns:
+            ltd = pd.to_datetime(d["lastTradeDate"], errors="coerce", utc=True)
+            age_days = (pd.Timestamp.now(tz="UTC") - ltd).dt.total_seconds() / 86400.0
+            d = d[(age_days <= MAX_QUOTE_AGE_DAYS).fillna(False)].copy()
+            if d.empty:
+                return d, ages_list
+        d["_mn"] = (d["strike"] / spot - 1) * 100
+        d["_iv"] = d["impliedVolatility"]
+        d["_adelta"] = d["delta"].abs()
+        return d, ages_list
 
     d = d[(d["bid"] > 0) & (d["ask"] > 0) & (d["ask"] >= d["bid"])].copy()
     if d.empty:
