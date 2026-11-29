@@ -620,7 +620,15 @@ BASELINE_K = "not DeepSeekLive"
 #   镜像已是对本机出口 IP 的结构性源站封锁，换源为确定性修复。
 # 2026-11-21：1502 → 1503。依据＝新增 `test_cboe_fallback_not_emitted_when_reverted_to_yfinance`
 #   （锁定 CBOE 失败回退 yfinance 主源时不误发射 CBOE_fallback_used 缺口）。
-BASELINE_PASSED = 1503
+# 2026-11-23：1503 → 1504。依据＝新增 `test_request_carries_cboe_referer`
+#   （锁定 CBOE CDN 必须带 `Referer: https://www.cboe.com/`，缺则 403 —— 本轮实测
+#   盘前因此误记 option_iv/option_oi unavailable，属采集器缺 header 的 C 类缺口）。
+# 2026-11-29：1504 → 1510。依据＝实测「1510 passed」。增量 6 项：
+#   `tests/test_hackernews_block.py` +3（PDD 等歧义代码：裸 token 噪声须过滤 /
+#   `$CODE` 与公司名别名仍须命中 / `_HN_AMBIGUOUS_SYMBOLS` 登记表不得误伤 NVDA）；
+#   `tests/test_gate_false_green.py` +3（9988.HK：§3 快照被扣留时不得判「不存在跨币种混算」、
+#   显式 HKD→CNY 须按报告币种自算市值与 PE；QQQ：ETF 豁免走 1940 年投资公司法而非 FPI 规则）。
+BASELINE_PASSED = 1510
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
