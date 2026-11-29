@@ -64,15 +64,49 @@ FPI_REGISTRY = {
     },
 }
 
+# 常见美股 ETF / 指数信托清单（依据 1940 年投资公司法设立，依法不设企业内部人与 Form 4 申报）
+ETF_REGISTRY = {
+    "QQQ": {
+        "company": "Invesco QQQ Trust, Series 1",
+        "jurisdiction": "United States (Investment Company Act of 1940)",
+        "regulatory_system": "SEC EDGAR (Form N-PORT / N-CSR / 13F)",
+        "us_sec_status": "Exempt (Unit Investment Trust - No Section 16 Form 4)",
+        "note": "交易所交易基金（ETF），依法不设公司高管与董事会股权激励，豁免 SEC Form 4",
+    },
+    "SPY": {
+        "company": "SPDR S&P 500 ETF Trust",
+        "jurisdiction": "United States (Investment Company Act of 1940)",
+        "regulatory_system": "SEC EDGAR (Form N-PORT / N-CSR / 13F)",
+        "us_sec_status": "Exempt (Unit Investment Trust - No Section 16 Form 4)",
+        "note": "标普 500 ETF 信托，无企业高管股权激励，豁免 SEC Form 4",
+    },
+    "IWM": {
+        "company": "iShares Russell 2000 ETF",
+        "jurisdiction": "United States (Investment Company Act of 1940)",
+        "regulatory_system": "SEC EDGAR (Form N-PORT / N-CSR / 13F)",
+        "us_sec_status": "Exempt (Open-End Management Investment Company - No Section 16 Form 4)",
+        "note": "罗素 2000 ETF，无企业内部人变动申报，豁免 SEC Form 4",
+    },
+    "DIA": {
+        "company": "SPDR Dow Jones Industrial Average ETF Trust",
+        "jurisdiction": "United States (Investment Company Act of 1940)",
+        "regulatory_system": "SEC EDGAR (Form N-PORT / N-CSR / 13F)",
+        "us_sec_status": "Exempt (Unit Investment Trust - No Section 16 Form 4)",
+        "note": "道琼斯工业指数 ETF，豁免 SEC Form 4",
+    },
+}
+
 _NON_US_SUFFIXES = (".HK", ".SS", ".SZ", ".KS", ".KQ", ".T", ".TW", ".L", ".DE", ".PA")
 _US_COUNTRIES = {"UNITED STATES", "USA", "US", "U.S.", "U.S.A."}
 
 
 def _detect_fpi_info(ticker: str, ev_path: Path) -> dict | None:
-    """判定标的是否确实属于豁免 SEC Form 4 的外国私人发行人（FPI）或非美市场标的。"""
+    """判定标的是否确实属于豁免 SEC Form 4 的外国私人发行人（FPI）、非美市场标的或 ETF 基金。"""
     sym = ticker.upper()
     if sym in FPI_REGISTRY:
         return FPI_REGISTRY[sym]
+    if sym in ETF_REGISTRY:
+        return ETF_REGISTRY[sym]
     if sym.endswith(_NON_US_SUFFIXES):
         return {
             "company": f"{sym} Issuer",
@@ -118,6 +152,7 @@ def verify_insider(ticker: str, date: str, ev_path: Path | None = None) -> dict:
             "as_of": date,
             "status": "not_exempt",
             "is_foreign_private_issuer": False,
+            "exemption_basis": "none",
             "governing_jurisdiction": "United States (SEC Section 16)",
             "local_regulatory_platform": "SEC EDGAR (Form 3/4/5)",
             "sec_exemption_rule": "Not Exempt (US Domestic Issuer or Unverified)",
@@ -127,12 +162,37 @@ def verify_insider(ticker: str, date: str, ev_path: Path | None = None) -> dict:
             ),
             "guideline": "必须保留 insider_transactions 决定性缺口并在简报中声明「该项数据缺失」。",
         }
+    elif ticker.upper() in ETF_REGISTRY:
+        # ★ 2026-11-29：ETF 与 FPI 是**两套不同法理**。ETF 是美国本土依《1940 年投资公司法》
+        #   设立的投资公司/单位投资信托，不设「高管与董事持股」主体 ⇒ 无 Section 16 内部人、
+        #   无 Form 4 可申报；它与 Rule 3a12-3 的外国私人发行人豁免**无关**。
+        #   原实现让 ETF 走 FPI 分支，会写出「注册于美国，依 Rule 3a12-3 豁免」的自相矛盾结论，
+        #   并把 `is_foreign_private_issuer` 置 True（QQQ/SPY 实为美国本土标的）。
+        res = {
+            "ticker": ticker.upper(),
+            "as_of": date,
+            "status": "verified_exempt",
+            "is_foreign_private_issuer": False,
+            "exemption_basis": "investment_company",
+            "governing_jurisdiction": fpi_info["jurisdiction"],
+            "local_regulatory_platform": fpi_info["regulatory_system"],
+            "sec_exemption_rule": fpi_info["us_sec_status"],
+            "finding": (
+                f"{ticker.upper()}（{fpi_info['company']}）是在美国依《1940 年投资公司法》设立的投资公司/"
+                "单位投资信托，不属于「发行人高管与董事持股」的适用主体，依法不产生 Section 16 内部人，"
+                "因而不存在 Form 4 可申报。"
+                "这与外国私人发行人（FPI）享有的注册豁免是两套不同法理，不可混写。"
+                "证据包 §8 返回空表属基金结构的常态，并非数据采集丢失或管道异常。"
+            ),
+            "guideline": "严禁将 §8 空表引申为「管理层无减持」；ETF 无内部人，亦不可计算内部人交易比率。",
+        }
     else:
         res = {
             "ticker": ticker.upper(),
             "as_of": date,
             "status": "verified_exempt",
             "is_foreign_private_issuer": True,
+            "exemption_basis": "foreign_private_issuer",
             "governing_jurisdiction": fpi_info["jurisdiction"],
             "local_regulatory_platform": fpi_info["regulatory_system"],
             "sec_exemption_rule": fpi_info["us_sec_status"],

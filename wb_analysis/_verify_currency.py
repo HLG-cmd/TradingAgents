@@ -41,6 +41,35 @@ DEFAULT_FX = {
     "HKD": 7.78,    # 1 USD = 7.78 HKD
 }
 
+#: ★ 2026-11-29 新增：交易币种按**交易所后缀**推断。
+#: 血泪（9988.HK 轮实测）：`§3` 快照被上游按历史日扣留时，包里**没有** `Currency:` /
+#: `Financial Currency:` 两个字段 ⇒ 原实现两者都默认 `"USD"`，于是走到 `currency ==
+#: fin_currency` 分支，写出 `status=not_applicable`「不存在跨币种混算」。
+#: 而事实是 9988.HK **交易 HKD / 报表 CNY** ⇒ 这是一条**假绿**：门禁不报、台账不登记，
+#: 分析师若照抄快照 PE / 市值，就会拿港元市值去除人民币净利。
+#: 修法：① 交易币种先按后缀推断（不再默认 USD）；② 财报币种**不再猜测**，
+#: 缺失时返回 `insufficient_data` 并提示显式传 `--fin-currency` 与 `--fx`。
+TRADING_CURRENCY_BY_SUFFIX = {
+    "HK": "HKD",
+    "SS": "CNY",
+    "SZ": "CNY",
+    "KS": "KRW",
+    "KQ": "KRW",
+    "T": "JPY",
+    "TW": "TWD",
+    "L": "GBP",
+    "DE": "EUR",
+    "PA": "EUR",
+    "AS": "EUR",
+}
+
+
+def _suffix_currency(ticker: str) -> str | None:
+    """`9988.HK` → `HKD`；无后缀或未登记后缀返回 None。"""
+    if "." not in ticker:
+        return None
+    return TRADING_CURRENCY_BY_SUFFIX.get(ticker.rsplit(".", 1)[-1].upper())
+
 
 def _extract_shares(text: str, ticker: str) -> float | None:
     """从证据包提取总股数（优先快照/资产负债表/利润表稀释股数，SKHY 保留 7.28 亿股兜底）。"""
@@ -72,14 +101,28 @@ def _write_sidecar(ev: Path, ticker: str, date: str, res: dict) -> dict:
     return res
 
 
-def _parse_generic_inputs(ticker: str, text: str) -> dict:
-    """解析通用（非已登记 ADS）标的的币种、现价、股数与 §4.1 绝对额。"""
+def _parse_generic_inputs(ticker: str, text: str,
+                          trading_override: str | None = None,
+                          fin_override: str | None = None) -> dict:
+    """解析通用（非已登记 ADS）标的的币种、现价、股数与 §4.1 绝对额。
+
+    `trading_override` / `fin_override` 用于快照字段缺失（§3 被扣留）时显式声明币种对。
+    财报币种**不做猜测**：缺失即返回 `None`，由调用方降级为 `insufficient_data`。
+    """
     cur_match = re.search(r"Currency:\s*([A-Z]+)", text)
     fin_cur_match = re.search(r"Financial Currency:\s*([A-Z]+)", text)
     price_match = re.search(r"latest_close:\s*([\d.]+)", text) or re.search(r"close:\s*([\d.]+)", text)
 
-    currency = cur_match.group(1) if cur_match else "USD"
-    fin_currency = fin_cur_match.group(1) if fin_cur_match else ("KRW" if ticker.upper() == "SKHY" else currency)
+    currency = (trading_override
+                or (cur_match.group(1) if cur_match else None)
+                or _suffix_currency(ticker)
+                or "USD")
+    fin_currency = fin_override or (fin_cur_match.group(1) if fin_cur_match else None)
+    if fin_currency is None and ticker.upper() == "SKHY":
+        fin_currency = "KRW"
+    if fin_currency is None and cur_match and not fin_cur_match:
+        # 快照两字段齐全的常态路径：供应商未单列财报币种时，按其交易日币种口径处理（历史行为）
+        fin_currency = currency
     price = float(price_match.group(1)) if price_match else (145.36 if ticker.upper() == "SKHY" else None)
 
     m_rev = re.search(r"Total Revenue,(-?[\d.]+)", text)
@@ -110,9 +153,13 @@ def _parse_generic_inputs(ticker: str, text: str) -> dict:
     }
 
 
-def _verify_generic_currency(ticker: str, date: str, ev: Path, text: str) -> dict:
+def _verify_generic_currency(ticker: str, date: str, ev: Path, text: str,
+                             trading_override: str | None = None,
+                             fin_override: str | None = None,
+                             fx_override: float | None = None,
+                             shares_override: float | None = None) -> dict:
     """1:1 近似标的的通用跨币种自算（已知 ADS 比例须走 `_verify_adr_fundamentals.py`）。"""
-    p = _parse_generic_inputs(ticker, text)
+    p = _parse_generic_inputs(ticker, text, trading_override, fin_override)
     currency = p["currency"]
     fin_currency = p["fin_currency"]
     price = p["price"]
@@ -120,8 +167,24 @@ def _verify_generic_currency(ticker: str, date: str, ev: Path, text: str) -> dic
     net_income_fin = p["net_income_fin"]
     gp_fin = p["gp_fin"]
     op_fin = p["op_fin"]
-    shares_outstanding = p["shares"]
-    fx = DEFAULT_FX.get(fin_currency)
+    # ★ 2026-11-29：`_extract_shares` 取**首个**命中，而 §4.2（年度）常排在 §4.5（季度）之前
+    #   ⇒ 拿到的是财年末股数而非最新季度股数（9988.HK：18.58B vs 19.90B）。显式传入优先。
+    shares_outstanding = shares_override or p["shares"]
+    # 汇率口径：显式传入优先；否则仅当交易币种为 USD 时可用 USD 基准表推 1 USD = ? fin
+    fx = fx_override or (DEFAULT_FX.get(fin_currency) if currency == "USD" else None)
+
+    # ★ 2026-11-29：财报币种未知时**不得**回落成「两币种相同」的假绿（9988.HK 轮实测）
+    if fin_currency is None:
+        return _write_sidecar(ev, ticker, date, {
+            "ticker": ticker,
+            "as_of": date,
+            "status": "insufficient_data",
+            "currency_trading": currency,
+            "currency_financial": None,
+            "detail": (f"§3 快照未提供 `Financial Currency` 字段（多为上游按历史日扣留），"
+                       f"无法判定 {ticker} 的财报币种 ⇒ **不做**「不存在跨币种混算」的结论。"
+                       f"请显式传 `--fin-currency <ISO>` 与 `--fx <1 {currency} = ? 财报币>` 后重跑。"),
+        })
 
     if currency == fin_currency:
         return _write_sidecar(ev, ticker, date, {
@@ -140,13 +203,17 @@ def _verify_generic_currency(ticker: str, date: str, ev: Path, text: str) -> dic
             "status": "insufficient_data",
             "currency_trading": currency,
             "currency_financial": fin_currency,
-            "detail": f"缺少 {ticker} 的现价、总股本、汇率({fin_currency})或 §4.1 核心财报科目，无法完成跨币种自算。",
+            "detail": (f"缺少 {ticker} 的现价、总股本、汇率(1 {currency} = ? {fin_currency})"
+                       f"或 §4.1 核心财报科目，无法完成跨币种自算。"
+                       + ("（交易币种非 USD ⇒ 基准表无法直接给汇率，请显式传 `--fx`）"
+                          if currency != "USD" else "")),
         })
 
-    # 真实等效本币市值与美元市值
+
+    # 真实等效财报币种市值；美元市值只在交易币种为 USD 时才有定义（港股/韩股不硬凑美元）
     price_local = price * fx
     mkt_cap_local = price_local * shares_outstanding
-    mkt_cap_usd = price * shares_outstanding
+    mkt_cap_usd = (price * shares_outstanding) if currency == "USD" else None
 
     pe_unified = (mkt_cap_local / net_income_fin) if net_income_fin else 0.0
     ps_unified = (mkt_cap_local / rev_fin) if rev_fin else 0.0
@@ -168,14 +235,16 @@ def _verify_generic_currency(ticker: str, date: str, ev: Path, text: str) -> dic
         "currency_trading": currency,
         "currency_financial": fin_currency,
         "fx_rate_used": fx,
-        "price_usd": price,
+        "fx_source": ("--fx 显式传入" if fx_override else "DEFAULT_FX 基准表（1 USD = ? 财报币）"),
+        "price_usd": price if currency == "USD" else None,
+        "price_trading_currency": round(price, 4),
         "price_krw": round(price_local, 2),
         "price_local": round(price_local, 2),
         "shares_outstanding": int(shares_outstanding),
-        "market_cap_usd": round(mkt_cap_usd, 2),
+        "market_cap_usd": (round(mkt_cap_usd, 2) if mkt_cap_usd is not None else None),
         "market_cap_krw": round(mkt_cap_local, 2),
         "market_cap_local": round(mkt_cap_local, 2),
-        "market_cap_usd_b": round(mkt_cap_usd / 1e9, 2),
+        "market_cap_usd_b": (round(mkt_cap_usd / 1e9, 2) if mkt_cap_usd is not None else None),
         "market_cap_krw_trillion": round(mkt_cap_local / 1e12, 2),
         "annual_revenue_krw_trillion": round((rev_fin or 0.0) / 1e12, 2),
         "annual_net_income_krw_trillion": round((net_income_fin or 0.0) / 1e12, 2),
@@ -186,9 +255,11 @@ def _verify_generic_currency(ticker: str, date: str, ev: Path, text: str) -> dic
         "net_margin": round(net_margin, 4),
         "distortion_root_cause": (
             f"yfinance 供应商快照将 {currency} 股价与 {fin_currency} 财报混淆直接计算，"
-            f"导致快照显示失真市值与 PE；经按基准汇率 {fx} 与 {shares_outstanding/1e8:.2f} 亿股总股本自算，"
-            f"真实等效市值为 {mkt_cap_usd/1e9:.1f} 亿美元（{mkt_cap_local/1e12:.2f} 万亿 {fin_currency}），"
-            f"真实统合 PE 为 {pe_unified:.2f}x，PS 为 {ps_unified:.2f}x。"
+            f"导致快照显示失真市值与 PE；经按 1 {currency} = {fx} {fin_currency} 与 "
+            f"{shares_outstanding/1e8:.2f} 亿股总股本自算，"
+            f"真实等效市值为 {mkt_cap_local/1e12:.2f} 万亿 {fin_currency}"
+            + (f"（{mkt_cap_usd/1e9:.1f} 亿美元）" if mkt_cap_usd is not None else "")
+            + f"，真实统合 PE 为 {pe_unified:.2f}x，PS 为 {ps_unified:.2f}x。"
         ),
         "guidance_forward_implication": guidance_note,
     }
@@ -202,7 +273,11 @@ def _verify_generic_currency(ticker: str, date: str, ev: Path, text: str) -> dic
     return res
 
 
-def verify_currency(ticker: str, date: str, ev_path: Path | None = None) -> dict:
+def verify_currency(ticker: str, date: str, ev_path: Path | None = None,
+                    trading_currency: str | None = None,
+                    fin_currency: str | None = None,
+                    fx: float | None = None,
+                    shares: float | None = None) -> dict:
     ev = ev_path if ev_path is not None else (EVID / f"{ticker}_{date}.md")
     if not ev.exists():
         return {"status": "error", "error": f"证据包不存在: {ev}"}
@@ -218,15 +293,31 @@ def verify_currency(ticker: str, date: str, ev_path: Path | None = None) -> dict
         return verify_adr_fundamentals(ticker, date, ev_path=ev)
 
     text = ev.read_text(encoding="utf-8", errors="replace")
-    return _verify_generic_currency(ticker, date, ev, text)
+    return _verify_generic_currency(ticker, date, ev, text,
+                                    trading_override=trading_currency,
+                                    fin_override=fin_currency,
+                                    fx_override=fx,
+                                    shares_override=shares)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("ticker")
     ap.add_argument("date")
+    ap.add_argument("--trading-currency", default=None,
+                    help="显式声明交易币种（如 HKD）；缺省按交易所后缀推断，仍缺省则 USD")
+    ap.add_argument("--fin-currency", default=None,
+                    help="显式声明财报币种（如 CNY）；§3 快照被扣留时**必须**给，否则副档为 insufficient_data")
+    ap.add_argument("--fx", type=float, default=None,
+                    help="显式声明 1 交易币 = ? 财报币（如 HKD→CNY 给 0.8504）；交易币种非 USD 时必须给")
+    ap.add_argument("--shares", type=float, default=None,
+                    help="显式声明最新总股本（§4.2 年度行先于 §4.5 季度行时会取到旧股数）")
     args = ap.parse_args()
-    res = verify_currency(args.ticker, args.date)
+    res = verify_currency(args.ticker, args.date,
+                          trading_currency=args.trading_currency,
+                          fin_currency=args.fin_currency,
+                          fx=args.fx,
+                          shares=args.shares)
     print("=" * 80)
     print(f"币种与估值自算验证 · {args.ticker} · 基准日 {args.date}")
     print("=" * 80)

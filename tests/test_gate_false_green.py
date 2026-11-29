@@ -160,6 +160,28 @@ class TestVerificationSidecarDiscriminative:
         res = verify_insider("SKHY", "2026-10-28", ev_path=ev)
         assert res["status"] == "verified_exempt"
         assert res["is_foreign_private_issuer"] is True
+        assert res["exemption_basis"] == "foreign_private_issuer"
+
+    def test_verify_insider_etf_uses_investment_company_basis(self, tmp_path: Path):
+        """QQQ：ETF 是美国本土投资公司，豁免依据是 1940 年法，不是 Rule 3a12-3。
+
+        原实现让 ETF 走 FPI 分支 ⇒ 结论自相矛盾（「注册于美国」+「依 FPI 规则豁免」），
+        且把 `is_foreign_private_issuer` 置 True。两套法理必须分开表述。
+        """
+        from wb_analysis._verify_insider import verify_insider
+
+        ev = tmp_path / "QQQ_2026-11-27.md"
+        ev.write_text(
+            "## 3. 基本面快照\n```\nCurrency: USD\nFinancial Currency: USD\n```\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res = verify_insider("QQQ", "2026-11-27", ev_path=ev)
+        assert res["status"] == "verified_exempt"
+        assert res["exemption_basis"] == "investment_company"
+        assert res["is_foreign_private_issuer"] is False, "ETF 是美国本土标的，不得标为 FPI"
+        assert "3a12-3" not in res["finding"], "ETF 豁免依据是 1940 年投资公司法，不是 FPI 规则"
+        assert "1940" in res["finding"]
 
     def test_verify_currency_same_currency_returns_not_applicable(self, tmp_path: Path):
         from wb_analysis._verify_currency import verify_currency
@@ -189,6 +211,54 @@ class TestVerificationSidecarDiscriminative:
         assert res["status"] == "verified"
         assert res["shares_outstanding"] == 5186000000
         assert res["pe_unified"] > 0
+
+    def test_verify_currency_withheld_snapshot_is_not_false_green(self, tmp_path: Path):
+        """9988.HK 实况：§3 被扣留后包里没有任何币种字段。
+
+        原实现两者都默认 USD ⇒ 写出「不存在跨币种混算」的 `not_applicable`，
+        而真实是交易 HKD / 报表 CNY。这属于**假绿**：门禁不报、台账不登记。
+        """
+        from wb_analysis._verify_currency import verify_currency
+
+        ev = tmp_path / "9988.HK_2026-11-27.md"
+        ev.write_text(
+            "## 1. 行情\n- latest_close: 88.30\n"
+            "## 3. 基本面快照\n```\nProfile fundamentals are withheld for this date.\n```\n"
+            "## 4.1 年度利润表\nTotal Revenue,1023670000000.0\nNet Income,103592000000.0\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res = verify_currency("9988.HK", "2026-11-27", ev_path=ev)
+        assert res["status"] == "insufficient_data"
+        assert res["status"] != "not_applicable", "币种未知时不得断言「不存在跨币种混算」"
+        assert res["currency_trading"] == "HKD", "交易币种应按 .HK 后缀推断，不得默认 USD"
+        assert res["currency_financial"] is None
+        assert "fin-currency" in res["detail"]
+
+    def test_verify_currency_hk_declared_pair_computes_in_reporting_currency(self, tmp_path: Path):
+        """显式声明 HKD→CNY 后，市值须折成人民币再除人民币净利。"""
+        from wb_analysis._verify_currency import verify_currency
+
+        ev = tmp_path / "9988.HK_2026-11-27.md"
+        ev.write_text(
+            "## 1. 行情\n- latest_close: 88.30\n"
+            "## 3. 基本面快照\n```\nProfile fundamentals are withheld for this date.\n```\n"
+            "## 4.1 年度利润表\nTotal Revenue,1023670000000.0\nNet Income,103592000000.0\n"
+            "## 4.5 季度资产负债表\nOrdinary Shares Number,19901959514.0\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res = verify_currency("9988.HK", "2026-11-27", ev_path=ev,
+                              trading_currency="HKD", fin_currency="CNY", fx=0.8504,
+                              shares=19901959514)
+        assert res["status"] == "verified"
+        assert res["currency_trading"] == "HKD"
+        assert res["currency_financial"] == "CNY"
+        # 88.30 HKD × 0.8504 = 75.09 CNY/股 × 19,901,959,514 股 ≈ 1,494.5B CNY
+        assert 1_480e9 < res["market_cap_local"] < 1_510e9
+        # 1,494.5 ÷ 103.592 ≈ 14.4x（若拿港元市值直接除人民币净利会得到 ~16.95x）
+        assert 14.2 < res["pe_unified"] < 14.7
+        assert res["market_cap_usd"] is None, "交易币种非 USD 时不得硬凑美元市值"
 
     def test_adr_valuation_uses_sec_ratio_and_reports_premium(self):
         """SKHY：10 ADS = 1 普通股（SEC F-6），不能用 1:1 近似。"""
