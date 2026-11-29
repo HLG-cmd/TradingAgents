@@ -190,9 +190,34 @@ class TestHackerNewsAmbiguousSymbols:
         assert "Temu owner" in out
         assert "Pinduoduo" in out
 
+    def test_spy_common_word_noise_is_filtered(self, monkeypatch):
+        """SPY 是英文常用词（间谍）：裸 token 命中的是时政/产品帖，不是 ETF。
+
+        2026-11-29 轮实测：8 条命中里 7 条是 "Jensen Huang Spy Story"、
+        "spy balloons"、"Slope Spy"、"Congress Watch" 之类，仅 1 条真与 ETF 相关。
+        """
+        stories = [
+            {"title": "Jensen Huang Spy Story Is a Hoax",
+             "points": 61, "num_comments": 85, "created_at": "2026-11-24T10:00:00Z"},
+            {"title": "Show HN: Slope Spy, compare 3D ski resorts side by side",
+             "points": 2, "num_comments": 0, "created_at": "2026-11-25T10:00:00Z"},
+            {"title": "$SPY hits record high as megacap earnings beat",
+             "points": 12, "num_comments": 2, "created_at": "2026-11-26T10:00:00Z"},
+            {"title": "SPDR S&P 500 ETF Trust crosses $700 billion in assets",
+             "points": 6, "num_comments": 1, "created_at": "2026-11-27T10:00:00Z"},
+        ]
+        monkeypatch.setattr("urllib.request.urlopen", _feed(stories, []))
+        out = _hackernews_block("SPY", "2026-11-22", "2026-11-29")
+        assert "Spy Story" not in out
+        assert "Slope Spy" not in out
+        assert "Stories mentioning SPY: 2" in out
+        assert "$SPY hits record high" in out
+        assert "SPDR" in out
+
     def test_alias_table_declares_pdd(self):
         assert "PDD" in collect._HN_NAME_ALIASES
         assert "PDD" in collect._HN_AMBIGUOUS_SYMBOLS
+        assert "SPY" in collect._HN_AMBIGUOUS_SYMBOLS
         # 非歧义标的仍按原规则放行裸代码（不能因新增约束误伤 NVDA 等）
         assert "NVDA" not in collect._HN_AMBIGUOUS_SYMBOLS
 

@@ -1415,13 +1415,17 @@ _HN_NAME_ALIASES: dict[str, tuple[str, ...]] = {
     "QQQ": ("Nasdaq", "Nasdaq 100", "Invesco"),
     "NDX": ("Nasdaq", "Nasdaq 100"),
     "PDD": ("PDD Holdings", "Pinduoduo", "Temu"),
+    "SPY": ("S&P 500", "SPDR", "S&P 500 ETF"),
 }
 
-#: 裸代码本身在 HN 上**歧义过大**的标的：代码同时是常见技术缩写，裸 token 命中
-#: 的全是无关技术帖（PDD 实测命中 "Probabilistic De-Duplication"、"Pizza Driven
-#: Development"、pdd 日期工具等 2016/2018 年的老帖）。这些标的只认 `$CODE`
-#: 或公司名别名，**不认裸代码**——宁可判「无讨论」，也不把噪声当情绪。
-_HN_AMBIGUOUS_SYMBOLS: frozenset[str] = frozenset({"PDD"})
+#: 裸代码本身在 HN 上**歧义过大**的标的：代码同时是常见英文单词或技术缩写，
+#: 裸 token 命中的大量是无关内容。实测：
+#: - `PDD` 命中 "Probabilistic De-Duplication"、"Pizza Driven Development"、pdd 日期工具；
+#: - `SPY` 命中 "Jensen Huang Spy Story"、"spy balloons"、"Slope Spy"、"Congress Watch" 等
+#:   （2026-11-29 轮 8 条命中里仅 1 条真与 ETF 相关）。
+#: 这些标的只认 `$CODE` 或公司名/指数名别名，**不认裸代码**——宁可判「无讨论」，
+#: 也不把噪声当情绪。
+_HN_AMBIGUOUS_SYMBOLS: frozenset[str] = frozenset({"PDD", "SPY"})
 
 
 def _hackernews_block(ticker: str, start: str, end: str) -> str:
@@ -1443,7 +1447,8 @@ def _hackernews_block(ticker: str, start: str, end: str) -> str:
     sym = ticker.strip().upper()
     aliases = _HN_NAME_ALIASES.get(sym, ())
     query_term = sym
-    if sym in ("QQQ", "NDX") and aliases:
+    # 歧义代码与指数代码：检索词改用别名，否则 Algolia 先召回大量噪声，再被正则过滤成空集
+    if aliases and (sym in _HN_AMBIGUOUS_SYMBOLS or sym in ("QQQ", "NDX")):
         query_term = aliases[0]
     # 近端窗口以 end 为右界、start 为左界（含端点日），转 UTC epoch 供 API 过滤。
     try:

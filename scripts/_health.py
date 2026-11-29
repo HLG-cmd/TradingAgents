@@ -628,7 +628,10 @@ BASELINE_K = "not DeepSeekLive"
 #   `$CODE` 与公司名别名仍须命中 / `_HN_AMBIGUOUS_SYMBOLS` 登记表不得误伤 NVDA）；
 #   `tests/test_gate_false_green.py` +3（9988.HK：§3 快照被扣留时不得判「不存在跨币种混算」、
 #   显式 HKD→CNY 须按报告币种自算市值与 PE；QQQ：ETF 豁免走 1940 年投资公司法而非 FPI 规则）。
-BASELINE_PASSED = 1510
+# 2026-11-29（第二笔）：1510 → 1511。依据＝新增 `test_spy_common_word_noise_is_filtered`
+#   （SPY 是英文常用词，实测 8 条 HN 命中里 7 条是 "Spy Story" / "Slope Spy" 等噪声，
+#   锁定只认 `$SPY` 与 S&P 500 / SPDR 别名）。
+BASELINE_PASSED = 1511
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
