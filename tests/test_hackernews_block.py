@@ -153,6 +153,51 @@ class TestHackerNewsFailureRaises:
 
 
 @pytest.mark.unit
+class TestHackerNewsAmbiguousSymbols:
+    """歧义代码（2026-11-26 PDD 轮）：裸 token 命中的全是无关技术帖。
+
+    实测 Algolia 返回 "Show HN: PDD – Probabilistic De-Duplication"（2016）、
+    "pdd – tiny date, time diff utility"、"Pizza Driven Development" 等，
+    若放行就等于把十年前的技术帖当作 PDD 情绪证据。
+    """
+
+    def test_bare_symbol_noise_is_filtered(self, monkeypatch):
+        stories = [
+            {"title": "Show HN: PDD – Probabilistic De-Duplication of Streams",
+             "points": 86, "num_comments": 12, "created_at": "2026-11-18T10:00:00Z"},
+            {"title": "Pizza Driven Development (PDD) at scale",
+             "points": 5, "num_comments": 0, "created_at": "2026-11-18T10:00:00Z"},
+        ]
+        monkeypatch.setattr("urllib.request.urlopen", _feed(stories, []))
+        out = _hackernews_block("PDD", "2026-11-19", "2026-11-26")
+        assert "Probabilistic De-Duplication" not in out
+        assert "Pizza Driven Development" not in out
+        assert out.startswith("<no Hacker News posts found")
+
+    def test_cashtag_and_aliases_still_match(self, monkeypatch):
+        stories = [
+            {"title": "$PDD jumps 13% after Q3",
+             "points": 20, "num_comments": 3, "created_at": "2026-11-20T10:00:00Z"},
+            {"title": "Temu owner PDD Holdings beats estimates",
+             "points": 8, "num_comments": 1, "created_at": "2026-11-20T10:00:00Z"},
+            {"title": "Pinduoduo's merchant ad revenue grows",
+             "points": 4, "num_comments": 0, "created_at": "2026-11-20T10:00:00Z"},
+        ]
+        monkeypatch.setattr("urllib.request.urlopen", _feed(stories, []))
+        out = _hackernews_block("PDD", "2026-11-19", "2026-11-26")
+        assert "Stories mentioning PDD: 3" in out
+        assert "$PDD jumps 13%" in out
+        assert "Temu owner" in out
+        assert "Pinduoduo" in out
+
+    def test_alias_table_declares_pdd(self):
+        assert "PDD" in collect._HN_NAME_ALIASES
+        assert "PDD" in collect._HN_AMBIGUOUS_SYMBOLS
+        # 非歧义标的仍按原规则放行裸代码（不能因新增约束误伤 NVDA 等）
+        assert "NVDA" not in collect._HN_AMBIGUOUS_SYMBOLS
+
+
+@pytest.mark.unit
 class TestSocialSectionUsesHackerNews:
     def test_social_targets_include_hackernews_not_reddit(self):
         """锁死：社媒第二源已由 Reddit 换成 HackerNews，且 StockTwits 仍在首位。"""

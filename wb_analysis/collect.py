@@ -1412,7 +1412,16 @@ _HN_NAME_ALIASES: dict[str, tuple[str, ...]] = {
     "INTC": ("Intel",),
     "NFLX": ("Netflix",),
     "ORCL": ("Oracle",),
+    "QQQ": ("Nasdaq", "Nasdaq 100", "Invesco"),
+    "NDX": ("Nasdaq", "Nasdaq 100"),
+    "PDD": ("PDD Holdings", "Pinduoduo", "Temu"),
 }
+
+#: 裸代码本身在 HN 上**歧义过大**的标的：代码同时是常见技术缩写，裸 token 命中
+#: 的全是无关技术帖（PDD 实测命中 "Probabilistic De-Duplication"、"Pizza Driven
+#: Development"、pdd 日期工具等 2016/2018 年的老帖）。这些标的只认 `$CODE`
+#: 或公司名别名，**不认裸代码**——宁可判「无讨论」，也不把噪声当情绪。
+_HN_AMBIGUOUS_SYMBOLS: frozenset[str] = frozenset({"PDD"})
 
 
 def _hackernews_block(ticker: str, start: str, end: str) -> str:
@@ -1432,6 +1441,10 @@ def _hackernews_block(ticker: str, start: str, end: str) -> str:
     from urllib.request import Request, urlopen
 
     sym = ticker.strip().upper()
+    aliases = _HN_NAME_ALIASES.get(sym, ())
+    query_term = sym
+    if sym in ("QQQ", "NDX") and aliases:
+        query_term = aliases[0]
     # 近端窗口以 end 为右界、start 为左界（含端点日），转 UTC epoch 供 API 过滤。
     try:
         d0 = dt.datetime.fromisoformat(start).replace(tzinfo=dt.timezone.utc)
@@ -1447,7 +1460,7 @@ def _hackernews_block(ticker: str, start: str, end: str) -> str:
 
     def _fetch(tag: str, per_page: int = 30) -> list[dict]:
         qs = urlencode({
-            "query": sym,
+            "query": query_term,
             "tags": tag,
             "numericFilters": f"created_at_i>={since},created_at_i<{until}",
             "hitsPerPage": per_page,
@@ -1482,7 +1495,15 @@ def _hackernews_block(ticker: str, start: str, end: str) -> str:
 
     _terms = (sym,) + _HN_NAME_ALIASES.get(sym, ())
     _alts = "|".join(_re.escape(t) for t in _terms)
-    pat = _re.compile(rf"(?<![A-Za-z0-9])\$?(?:{_alts})(?![A-Za-z0-9])", _re.IGNORECASE)
+    if sym in _HN_AMBIGUOUS_SYMBOLS:
+        # 歧义标的：只认 `$CODE` 或公司名别名（见 `_HN_AMBIGUOUS_SYMBOLS` 注释）。
+        _alias_alts = "|".join(_re.escape(t) for t in _HN_NAME_ALIASES.get(sym, ()))
+        _parts = [rf"(?<![A-Za-z0-9])\${_re.escape(sym)}(?![A-Za-z0-9])"]
+        if _alias_alts:
+            _parts.append(rf"(?<![A-Za-z0-9])(?:{_alias_alts})(?![A-Za-z0-9])")
+        pat = _re.compile("|".join(_parts), _re.IGNORECASE)
+    else:
+        pat = _re.compile(rf"(?<![A-Za-z0-9])\$?(?:{_alts})(?![A-Za-z0-9])", _re.IGNORECASE)
     story_hits = [h for h in stories if pat.search(_clean(h.get("title") or ""))]
     comment_hits = [h for h in comments if pat.search(_clean(h.get("comment_text") or ""))]
 
