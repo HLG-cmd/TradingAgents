@@ -187,15 +187,33 @@ def _split_excludes(argv: list[str]) -> tuple[list[str], list[str]]:
     return excludes, rest
 
 
-def main() -> int:
-    excludes, positional = _split_excludes(sys.argv[1:])
-    if not excludes:
-        excludes = list(SKIP_ARCHIVE_DIRS)
-    if len(positional) < 2:
-        print(__doc__)
-        return 1
-    draft_dir = Path(positional[0])
-    sources = [Path(p) for p in positional[1:]]
+# ── 输入装配：目录筛选 / 证据源扩展 / 允许数字池 ──
+def _iter_draft_files(draft_dir: Path, excludes: list[str]):
+    """按契约筛出「需要校验的角色稿」，跳过工作文档与归档目录。
+
+    三类跳过各有来历（勿合并成一条 `if`）：
+      · 隐藏工作文件（`.prompt_bull.md` 等）本身不是角色产出：
+        它们**必须**逐字写出被禁的英文评级词才能定义契约（否则「禁止」无从谈起），
+        不排除就会被当成角色稿判成契约违规 —— 与 DOC_FILES 同一类盲区。
+      · `0_` 前缀是统一简报/派生指标（证据源，不是被审对象）。
+      · `DOC_FILES` 是 `_` 开头的定义性文档（见文件头 `_constraints.md` 的说明）。
+    归档目录（`_stale` / `_archive`）里是**故意保留的旧稿**，扫进来只会淹没有效告警。
+    """
+    for f in sorted(draft_dir.rglob("*.md")):
+        if f.name.startswith("."):
+            continue
+        if f.name.startswith("0_"):
+            continue
+        if f.name in DOC_FILES:
+            continue
+        if any(k in str(f.relative_to(draft_dir)) for k in excludes):
+            continue
+        yield f
+
+
+def _collect_sources(draft_dir: Path, positional: list[str]) -> list[Path]:
+    """拼出「允许来源」清单：显式传入的证据包 + 统一简报/派生指标 + 同目录兄弟副档。"""
+    sources = [Path(p) for p in positional]
     # 统一简报与派生指标一并作为「允许来源」
     for extra in ("0_brief.md", "0_derived.md"):
         p = draft_dir / extra
@@ -211,7 +229,11 @@ def main() -> int:
                 cand = s.parent / f"{stem}{suf}"
                 if cand.exists() and cand not in sources:
                     sources.append(cand)
+    return sources
 
+
+def _build_allowed_pool(sources: list[Path]) -> tuple[set[str], set[str], set[float]]:
+    """读证据源，产出 (原始数值集合, 展开后集合, 可复算浮点池)。"""
     allowed_raw: set[str] = set()
     for p in sources:
         if not p.exists():
@@ -219,288 +241,396 @@ def main() -> int:
             continue
         allowed_raw |= {norm(t) for t in NUM_RE.findall(p.read_text(encoding="utf-8"))}
     allowed = expand(allowed_raw)
-    _pool = _build_pool(allowed)   # ★ 可复算判定的浮点池（见 _reconstructable）
+    pool = _build_pool(allowed)   # ★ 可复算判定的浮点池（见 _reconstructable）
+    return allowed_raw, allowed, pool
+
+
+# --- 1. 数字溯源 ---
+def _check_number_provenance(text: str, allowed: set[str], pool: set[float]) -> list[str]:
+    """草稿里出现的每个数值 token，凡证据源中找不到、又无法由四则运算重建的，列为待复核。
+
+    ⚠️ 输出是**待复核清单，不是判罪**（派生量会合法地不在证据源里）；
+    但凭空出现的绝对金额/倍数/百分比若大量命中，即为编造信号。
+    """
+    unknown: list[str] = []
+    for tok in sorted({norm(t) for t in NUM_RE.findall(text)}):
+        if tok in STOP or YEAR_RE.match(tok) or tok in allowed:
+            continue
+        try:
+            v = abs(float(tok))
+        except ValueError:
+            continue
+        if v < 13:  # 小整数多为序数/编号
+            continue
+        if _reconstructable(v, pool):   # ★ 可由证据源数字四则运算重建 ⇒ 合法派生量
+            continue
+        unknown.append(tok)
+    if not unknown:
+        return []
+    # ★ 2026-10-19：25 个 → 12 个。实测单文件可列 30+ 个（多为合法派生量），
+    #   全列出来是噪声，人眼反而漏掉真正可疑的那几个。全量清单用 --full 另行导出。
+    return [f"  未溯源数字 {len(unknown)} 个：{', '.join(unknown[:12])}"
+            + (" …" if len(unknown) > 12 else "")]
+
+
+# --- 2. 越界的交易员契约行 ---
+def _check_proposal_boundary(text: str, fname: str) -> tuple[list[str], list[int], list[int]]:
+    """检测 `FINAL TRANSACTION PROPOSAL` 行是否越界。
+
+    ⚠️ 必须区分「真的写了这行」与「只是提到这个短语」。
+    实测（2026-09-17）：各角色在文末常写「本稿未写 FINAL TRANSACTION PROPOSAL 行」
+    以示遵守契约，若用朴素子串匹配会把这类**合规声明**误判为违规。
+    ⚠️ 契约前缀字符串也取自 `_contract.FINAL_PROPOSAL`（2026-10-10 收敛）——
+       此前 4 处各自手写这个长字符串，改一处即 4 处不同步。
+       下面的正则**故意比 `PROPOSAL_STRICT_RE` 宽松**（容忍全角冒号与反引号），
+       因为它是「越界行检测器」：宁可宽一点抓出来，也不要漏掉。
+       故只把**前缀字符串**换成常量，不动它的宽松量词。
+
+    返回 `(issues, real_fin, mentions)`：**后两者必须回传给调用方**，
+    因为第 3 项「裸英文评级词」要靠 `fin_lines = set(real_fin) | set(mentions)`
+    才能排除这些行（否则每一份合规的 trader.md 都会被判违规）。
+    这两个值不可由调用方重算 —— 重算就等于把同一段正则维护两份。
+    """
+    real_fin: list[int] = []
+    mentions: list[int] = []
+    for i, line in enumerate(text.splitlines(), 1):
+        if FINAL_PROPOSAL not in line:
+            continue
+        if re.search(rf"{FINAL_PROPOSAL}\s*[:：]\s*[\*`\s]*(BUY|HOLD|SELL)", line, re.I):
+            real_fin.append(i)
+        else:
+            mentions.append(i)
+
+    issues: list[str] = []
+    if real_fin and fname not in FINAL_ALLOWED_FILES:
+        issues.append(f"  ✗ 越界的 FINAL TRANSACTION PROPOSAL 行（L{real_fin}）"
+                      f"——只允许出现在 trader.md")
+    if mentions:
+        issues.append(f"  · 提示：L{mentions} 仅『提到』该短语（多为合规声明），非违规")
+    return issues, real_fin, mentions
+
+
+# --- 3. 裸英文评级词 ---
+def _check_bare_rating_words(text: str, fname: str, fin_lines: set[int]) -> list[str]:
+    """正文里出现五档英文词（含大写变体）即违规，除非落在允许表态席位的结论块内。
+
+    `fin_lines` 由 `_check_proposal_boundary` 产出后显式传入（见其 docstring）。
+    ⚠️ 必须排除 trader.md 的**契约末行** `FINAL TRANSACTION PROPOSAL: **HOLD**`：
+       该行是**要求在场**的，内容本身就是大写三档词，而 RATING_RE 含大写变体，
+       若不排除则每一份合规的 trader.md 都会被判违规（实测：NDX 交易员稿被判 1 处）。
+       第 2 项检查已对「该行是否越界/是否恰一次」单独负责，此处不再重复计。
+    """
+    hits = [(i, line.strip()[:70]) for i, line in enumerate(text.splitlines(), 1)
+            if RATING_RE.search(line) and i not in fin_lines]
+    if fname == "sentiment.md":
+        hits = [(i, line) for i, line in hits if "Overall Sentiment" not in line]
+
+    # ⚠️ 2026-10-01 修正（门禁盲区）：三个风险席位原先**同时**满足
+    #    「在 RATING_ALLOWED_FILES 里」与「不在 {manager, portfolio_manager} 里」，
+    #    于是两个分支都进不去 ⇒ 这条检查对 aggressive/conservative/neutral **从未运行过**。
+    #    症状是「自报零违规」，实为真空为真（同 `if v < 13: continue` 那一类）。
+    #    实测：NDX 保守方 `**Sell**（五档中最保守一档）…` 写在 §7.1 正文里，
+    #    而 lint 报 0 违规。现按 manager/PM 同一口径（结论块首行 + 3 行）对风险席位一并检查。
+    #    注：检查的是「块**外**出现」；块内缺失（head is None 且 hits 非空）同样落入 bad。
+    if fname not in RATING_ALLOWED_FILES and hits:
+        return [f"  ✗ 正文出现五档英文词 {len(hits)} 处：{hits[:3]}"]
+
+    if fname in RATING_ALLOWED_FILES:
+        # ⚠️ 2026-10-10：此处原先**硬列了 6 个文件名**，与 `_contract.RATING_ALLOWED_FILES`
+        #    值相同却各写一遍 ⇒ 往 contract 里新增一个允许表态的席位时，
+        #    上面的 if 分支会跳过它（因为它「在白名单里」），而这个写死的集合又不含它
+        #    ⇒ 两个分支都进不去、**该席位的正文五档词永不被检查** ——
+        #    这正是本条注释下面记录的 2026-10-01 / 2026-10-02 两次门禁盲区的**同一入口**。
+        #    改为直接引用同名常量。
+        # ⚠️ 不能用 `else:` 代替：if 分支还带 `and hits`，改成 else 会让
+        #    「白名单外且零命中」也掉进本分支（行为改变）。
+        #    ⇒ 这里保留 `if ... return` + `if ...` 两个显式分支，语义与原先的
+        #      `if not allowed and hits / elif allowed` 完全等价。
+        # ⚠️ 2026-10-02 二次补漏：2026-10-02 早些时候把三个风险席位加进了本分支，
+        #    但**漏了 trader.md** —— 它同样同时满足「在白名单里」与「不在原 {manager, PM} 集合里」，
+        #    于是它的正文五档词也从未被本检查覆盖。
+        #    实测：GOOG 交易员稿正文出现 12 处 `Hold`、NFLX 出现 10 处，
+        #    本检查全程静默，只有另一套 `_check_role_files.py`（RATING_OK 期望恰 1 个）抓到了。
+        #    trader.md 的结论块以 `**Action**` 打头（不是 Recommendation/Rating），故一并纳入前缀识别。
+        if not hits:
+            return []
+        body = text.splitlines()
+        head = next((i for i, line in enumerate(body, 1)
+                     if line.strip().startswith(("**Recommendation**", "**Rating**",
+                                                 "**Action**"))), None)
+        # 交易员的结论块有 5 个字段（Action/Reasoning/Entry/Stop/Position Sizing），
+        # 比 manager/PM 的 3 行宽，故容差放宽到 +5。
+        slack = 5 if fname == "trader.md" else 3
+        bad = [(i, line) for i, line in hits if head is None or i > head + slack]
+        if bad:
+            return [f"  ✗ 结论块之外出现五档英文词 {len(bad)} 处：{bad[:3]}"]
+    return []
+
+
+# --- 4. 结构化契约 ---
+def _check_structured_contract(text: str, fname: str) -> list[str]:
+    """各席位的「必须出现」字段：结构化头部、结论块、交易员收尾行。"""
+    issues: list[str] = []
+    if fname == "sentiment.md" and "Overall Sentiment" not in text:
+        issues.append("  ✗ 缺少 'Overall Sentiment' 结构化头部")
+    if fname == "manager.md" and "**Recommendation**" not in text:
+        issues.append("  ✗ 缺少 **Recommendation** 结论块")
+    # ★ 2026-10-15 对齐：组合经理与三个风控席位均须包含 `**Rating**` 结论块，
+    #   与 _check_role_files 契约保持一致，避免各自要求不同
+    if fname in {"portfolio_manager.md", "aggressive.md", "conservative.md", "neutral.md"} and "**Rating**" not in text:
+        issues.append(f"  ✗ {fname} 缺少 **Rating** 结论块")
+    if fname == "trader.md":
+        # 交易员末行正则同样是 `_contract` 单一来源（2026-10-10 收敛，此前此处内联一份）。
+        if not PROPOSAL_STRICT_RE.search(text):
+            issues.append("  ✗ trader.md 缺少 FINAL TRANSACTION PROPOSAL 收尾行")
+    return issues
+
+
+# --- 4a. 铁律 #45 / #46（原属第 4 段）---
+def _check_iron_laws(text: str, fname: str) -> list[str]:
+    """#46：买入必须带止损与目标，且盈亏比 ≥ 2.0；#45：跌破支撑时禁臆造底背离抄底。"""
+    issues: list[str] = []
+    if fname == "trader.md":
+        # 铁律 #46：买入操作必须具备止损与目标位，且盈亏比必须 >= 2.0
+        act_m = re.search(r"\*\*Action\*\*\s*[:：]\s*(Buy|Long)", text, re.I)
+        if act_m:
+            entry_m = re.search(r"\*\*(?:Entry Price|Entry)\*\*\s*[:：]\s*(\d+(?:\.\d+)?)", text, re.I)
+            stop_m = re.search(r"\*\*(?:Stop Loss|Stop)\*\*\s*[:：]\s*(\d+(?:\.\d+)?)", text, re.I)
+            tgt_m = re.search(r"(?:第一目标(?:位)?|Target\s*1?|Take\s*Profit)\D{0,15}(\d+(?:\.\d+)?)", text, re.I)
+            if not entry_m or not stop_m:
+                issues.append("  ✗ 铁律 #46 违规：Buy 操作未明确声明 Entry Price 或 Stop Loss")
+            elif entry_m and stop_m:
+                entry_val = float(entry_m.group(1))
+                stop_val = float(stop_m.group(1))
+                if stop_val >= entry_val:
+                    issues.append(f"  ✗ 铁律 #46 违规：做多止损价 ({stop_val}) 大于或等于入场价 ({entry_val})")
+                elif tgt_m:
+                    tgt_val = float(tgt_m.group(1))
+                    if tgt_val > entry_val:
+                        rr = (tgt_val - entry_val) / (entry_val - stop_val)
+                        if rr < 1.99:
+                            issues.append(f"  ✗ 铁律 #46 违规：第一目标真实盈亏比仅为 {rr:.2f}:1，低于 2.0:1 的风控红线")
+
+    # 铁律 #45：顺势下挫跌破支撑时严禁臆造“底背离”逆势抄底
+    if fname in ("market.md", "technical.md", "trader.md"):
+        if re.search(r"跌破.{0,15}(?:支撑|均线|下轨|前低)", text) and re.search(r"(?:底背离|左侧抄底|反转确认)", text):
+            negations = ("无底背离", "并无底背离", "并非底背离", "严禁", "不构成底背离", "未出现底背离", "不可盲目抄底", "防守", "观望")
+            if not any(neg in text for neg in negations):
+                issues.append("  ✗ 铁律 #45 违规：跌破支撑下行趋势中出现底背离/左侧抄底表述且无警示否定词")
+    return issues
+
+
+# --- 4b. 算式自洽（2026-10-19 新增）---
+def _check_arithmetic(text: str) -> list[str]:
+    """校验草稿里的 `a op b = c` 二元算式是否成立。
+
+    实测两轮（601899.SS / 0700.HK）共 4 处「a op b = c」算错：FY2024 ROE 分母、
+    金价 5% 折算（140 vs 136）、EPS 敏感性表口径、股本分母 —— 全部靠人眼回读才发现。
+    此前 lint 只查「数字是否溯源」，不查「算式是否成立」。
+    判据：只校验**纯数字**的二元算式（不含 % / 单位 / 括号），容差 max(0.005, |结果|×1.5%)。
+
+    ★ 2026-10-19 首批实测（512400.SS）发现两个**误报源**，均已修：
+      ① 百分比结果：`2.9013 ÷ 14.5158 = 19.987` 的右边是**百分数**，原判据拿它跟 0.19987 比
+         ⇒ 一律报「算错」。中文投研稿里比率几乎都写成百分数，这是最高频形态，
+         若不修，本检查会变成噪声源（最终被整体关掉 —— 那才是真事故）。
+         修法：允许两种等价成立 —— `val == z` **或** `val×100 == z`。
+      ② 链式算式：`J = 3K − 2D = 3×13.3304 − 2×14.6219 = 39.9912 − 29.2438 = 10.7474`
+         里，正则会把中间的 `2×14.6219 = 39.9912` 单独抓出来判定。
+         修法：匹配点**左侧**紧邻运算符 ⇒ 属于链式表达，跳过。
+    """
+    formula_bad: list[str] = []
+    for m in _FORMULA_RE.finditer(text):
+        a, op, b, c = (m.group(i) for i in (1, 2, 3, 4))
+        # 链式守卫：左侧紧邻运算符 ⇒ 跳过（不构成独立二元算式）
+        head = text[max(0, m.start() - 12):m.start()]
+        if head and head.rstrip()[-1:] in "=+-−×÷/*":
+            continue
+        try:
+            x, y, z = (float(s.replace(",", "")) for s in (a, b, c))
+        except ValueError:
+            continue
+        if op in ("+",):
+            val = x + y
+        elif op in ("-", "−"):
+            val = x - y
+        elif op in ("×", "x", "X", "*"):
+            val = x * y
+        else:  # ÷ /
+            if y == 0:
+                continue
+            val = x / y
+        # 两种合法形态：直接值，或百分数（右边乘 100）
+        # 容差：绝对下限 0.005（避免把四舍五入误判为算错），相对 1.5%。
+        # ★ 原为 max(0.02, 1%)：0.02 的绝对下限对「元」级价格差（如 0.055 写成 0.55）太松，
+        #   实测漏检 0.0409 × 1.525 = 0.064（真值 0.0624）。
+        tol = max(0.005, abs(z) * 0.015)
+        if abs(val - z) > tol and abs(val * 100 - z) > tol:
+            formula_bad.append(f"{m.group(0)}（应为 {val:.4g} / 若为百分数 {val * 100:.4g}）")
+    if not formula_bad:
+        return []
+    return [f"  ⚠ 算式不成立 {len(formula_bad)} 处：" + "；".join(formula_bad[:3])]
+
+
+# --- 4c. 跨轮引用（2026-10-19 新增）---
+def _check_cross_round(text: str) -> list[str]:
+    """本项目禁止引用历史报告。
+
+    本轮实测：manager.md 曾写「上轮（A 股紫金）」，违反「不看跑过的报告」的用户约束。
+    """
+    cross = [w for w in ("上轮", "上一轮", "此前报告", "历史报告", "跑过的报告") if w in text]
+    if not cross:
+        return []
+    return [f"  ⚠ 出现跨轮引用：{'、'.join(cross)}（本项目禁止引用历史报告）"]
+
+
+# --- 4d. 重复表述与死循环灌水检测（2026-10-19 新增，2026-11-03 升级防死循环）---
+def _check_repetition(text: str) -> list[str]:
+    """三种重复模式。
+
+    1. 长句重复：同一句（≥20 字）在全文出现 ≥2 次，即为凑字数或复述；
+    2. 短句高频灌水：长度 10-19 字的句子在全文出现 ≥3 次，即为模板化高频复读；
+    3. 段落内密集复读：任何 ≥8 字的句子在同一个自然段内出现 ≥2 次，直接判定为恶性死循环灌水！
+    """
+    sents_long = re.findall(r"[^。！？\n]{20,}[。！？]", text)
+    cnt_long: dict[str, int] = {}
+    for s in sents_long:
+        k = re.sub(r"\s+", "", s)
+        cnt_long[k] = cnt_long.get(k, 0) + 1
+    dup_long = [k for k, c in cnt_long.items() if c >= 2]
+
+    sents_short = re.findall(r"[^。！？\n]{10,19}[。！？]", text)
+    cnt_short: dict[str, int] = {}
+    for s in sents_short:
+        k = re.sub(r"\s+", "", s)
+        cnt_short[k] = cnt_short.get(k, 0) + 1
+    dup_short = [k for k, c in cnt_short.items() if c >= 3]
+
+    para_dup: list[str] = []
+    for para in text.split("\n\n"):
+        p_clean = para.strip()
+        if not p_clean:
+            continue
+        p_sents = [re.sub(r"\s+", "", s) for s in re.split(r"[。！？]+", p_clean) if len(s.strip()) >= 8]
+        p_cnt: dict[str, int] = {}
+        for ps in p_sents:
+            p_cnt[ps] = p_cnt.get(ps, 0) + 1
+        for ps, c in p_cnt.items():
+            if c >= 2:
+                para_dup.append(f"{ps[:30]}… (段内 {c} 次)")
+
+    issues: list[str] = []
+    if dup_long:
+        issues.append(f"  ⚠ 长句重复表述 {len(dup_long)} 处（同一长句出现 ≥2 次）：{dup_long[0][:40]}…")
+    if dup_short:
+        issues.append(f"  ✗ 恶性短句灌水 {len(dup_short)} 处（同一短句出现 ≥3 次）：{dup_short[0][:40]}…")
+    if para_dup:
+        issues.append(f"  ✗ 段落内死循环灌水 {len(para_dup)} 处：{para_dup[0]}")
+    return issues
+
+
+# --- 5. 篇幅（分档）---
+def _check_length(text: str, fname: str) -> list[str]:
+    """按「分析师/辩论」与「决策类」两档判篇幅上下限。
+
+    ★ 2026-10-19：下限 6000 → 4000（6000 对中文稿过高，返工 3–4 轮，补进去的多是复述）。
+    ★ 2026-10-24：**分档**。实测 GOOG_2026-10-23 的 12 份稿全部落在 4,151–4,797，
+      距下限的中位余量只有 401 字符（10%）—— 下限成了"binding"，在驱动长度而不是信息驱动；
+      而 manager 的自然产出是 3,226 字符，为过 4,000 补了 925 字（内容虽实，但若无材料可补
+      就会滑向复述，与铁律 53「篇幅看信息密度」自相矛盾）。
+      ⇒ 分析师/牛熊职责是「铺证据」，保持 4,000；决策类职责是「在既有证据上判断」，降到 3,000。
+      上限统一 6,000 → 5,000（实测最大 4,797，6,000 等于没有上限）。
+    """
+    n = len(text)
+    min_chars = MIN_CHARS_DECISION if fname in DECISION_ROLE_FILES else MIN_CHARS_ANALYST
+    tier = "决策类" if fname in DECISION_ROLE_FILES else "分析师/辩论"
+    if n < min_chars:
+        return [
+            f"  ⚠ 篇幅偏短（{n:,} 字符）——{tier}下限 {min_chars:,}"
+            f"（建议 {min_chars:,}–{min_chars + 800:,}）"
+        ]
+    if n > MAX_CHARS:
+        return [f"  ⚠ 篇幅偏长（{n:,} 字符）——超过 {MAX_CHARS:,} 请自查是否重复论述"]
+    return []
+
+
+# --- 6. 截断检测 ---
+def _check_truncation(text: str) -> list[str]:
+    """末行不以句末标点收尾 ⇒ 疑似写到一半被截断。
+
+    实测（2026-09-17）：子智能体写文件时可能在句子中途停笔，
+    落盘一个**结构完整但末尾断句**的文件（bull.md 曾停在「…更低」），
+    外观上像是正常长文，只有检查末行才看得出来。
+
+    ⚠️ 2026-09-17 二次修正：首版正则漏了「以加粗标记结尾」这一合法形态，
+    导致大量**误报**——例如 trader.md 的契约末行
+    `FINAL TRANSACTION PROPOSAL: **Hold**` 以 `**` 收尾，
+    以及各风险席位末尾的 `**评级：增持。主张：…**` 加粗汇总句。
+    二者都是**要求**的格式，不是截断。故把 `*` / `_` 补入白名单。
+    """
+    body_lines = [line.rstrip() for line in text.rstrip().splitlines() if line.strip()]
+    if not body_lines:
+        return []
+    last = body_lines[-1]
+    # 完整收尾的合法形态：句末标点、加粗/斜体标记、表格行、代码块围栏、右括号
+    ok_end = bool(re.search(r'[。！？；：\.\!\?\|`\)）】」』\*_]$', last))
+    if ok_end:
+        return []
+    return [f"  ✗ 疑似**截断**：末行不以句末标点结尾 → {last[:80]!r}"]
+
+
+def _lint_one(text: str, fname: str, allowed: set[str], pool: set[float]) -> list[str]:
+    """对一份角色稿跑完全部校验，按**原顺序**返回问题清单。
+
+    顺序即输出顺序，改动会改变人眼看到的优先级，故此处固定为
+    数字溯源 → 越界收尾行 → 裸评级词 → 结构化契约 → 铁律 → 算式 → 跨轮 → 重复 → 篇幅 → 截断。
+
+    ⚠️ `fin_lines` 由第 2 项产出后**显式传入**第 3 项，不得让第 3 项自行重算：
+       那会把「哪一行是收尾行」的正则维护成两份，正是本文件反复踩过的「同一事实两套实现」。
+    """
+    issues: list[str] = []
+    issues += _check_number_provenance(text, allowed, pool)
+
+    proposal_issues, real_fin, mentions = _check_proposal_boundary(text, fname)
+    issues += proposal_issues
+
+    fin_lines = set(real_fin) | set(mentions)
+    issues += _check_bare_rating_words(text, fname, fin_lines)
+
+    issues += _check_structured_contract(text, fname)
+    issues += _check_iron_laws(text, fname)
+    issues += _check_arithmetic(text)
+    issues += _check_cross_round(text)
+    issues += _check_repetition(text)
+    issues += _check_length(text, fname)
+    issues += _check_truncation(text)
+    return issues
+
+
+def main() -> int:
+    excludes, positional = _split_excludes(sys.argv[1:])
+    if not excludes:
+        excludes = list(SKIP_ARCHIVE_DIRS)
+    if len(positional) < 2:
+        print(__doc__)
+        return 1
+    draft_dir = Path(positional[0])
+
+    sources = _collect_sources(draft_dir, positional[1:])
+    allowed_raw, allowed, pool = _build_allowed_pool(sources)
     print(f"[证据源] {len(sources)} 个文件，原始数值 {len(allowed_raw)} 个，展开后 {len(allowed)} 个"
-          f"（可复算池 {len(_pool)} 个）\n")
+          f"（可复算池 {len(pool)} 个）\n")
 
     problems = 0
     scanned = 0
     hard_total = 0          # 契约违规数（✗）—— 只有它才阻断交付
-    for f in sorted(draft_dir.rglob("*.md")):
-        # 隐藏工作文件（`.prompt_bull.md` 等）本身不是角色产出：
-        # 它们**必须**逐字写出被禁的英文评级词才能定义契约（否则「禁止」无从谈起），
-        # 不排除就会被当成角色稿判成契约违规 —— 与 DOC_FILES 同一类盲区。
-        if f.name.startswith("."):
-            continue
-        if f.name.startswith("0_"):
-            continue
-        if f.name in DOC_FILES:
-            continue
-        if any(k in str(f.relative_to(draft_dir)) for k in excludes):
-            continue
+    for f in _iter_draft_files(draft_dir, excludes):
         scanned += 1
         text = f.read_text(encoding="utf-8")
         rel = f.relative_to(draft_dir)
-        issues: list[str] = []
-
-        # --- 1. 数字溯源 ---
-        unknown: list[str] = []
-        for tok in sorted({norm(t) for t in NUM_RE.findall(text)}):
-            if tok in STOP or YEAR_RE.match(tok) or tok in allowed:
-                continue
-            try:
-                v = abs(float(tok))
-            except ValueError:
-                continue
-            if v < 13:  # 小整数多为序数/编号
-                continue
-            if _reconstructable(v, _pool):   # ★ 可由证据源数字四则运算重建 ⇒ 合法派生量
-                continue
-            unknown.append(tok)
-        if unknown:
-            # ★ 2026-10-19：25 个 → 12 个。实测单文件可列 30+ 个（多为合法派生量），
-            #   全列出来是噪声，人眼反而漏掉真正可疑的那几个。全量清单用 --full 另行导出。
-            issues.append(f"  未溯源数字 {len(unknown)} 个：{', '.join(unknown[:12])}"
-                          + (" …" if len(unknown) > 12 else ""))
-
-        # --- 2. 越界的交易员契约行 ---
-        # ⚠️ 必须区分「真的写了这行」与「只是提到这个短语」。
-        # 实测（2026-09-17）：各角色在文末常写「本稿未写 FINAL TRANSACTION PROPOSAL 行」
-        # 以示遵守契约，若用朴素子串匹配会把这类**合规声明**误判为违规。
-        # ⚠️ 契约前缀字符串也取自 `_contract.FINAL_PROPOSAL`（2026-10-10 收敛）——
-        #    此前 4 处各自手写这个长字符串，改一处即 4 处不同步。
-        #    下面的正则**故意比 `PROPOSAL_STRICT_RE` 宽松**（容忍全角冒号与反引号），
-        #    因为它是「越界行检测器」：宁可宽一点抓出来，也不要漏掉。
-        #    故只把**前缀字符串**换成常量，不动它的宽松量词。
-        real_fin, mentions = [], []
-        for i, line in enumerate(text.splitlines(), 1):
-            if FINAL_PROPOSAL not in line:
-                continue
-            if re.search(rf"{FINAL_PROPOSAL}\s*[:：]\s*[\*`\s]*(BUY|HOLD|SELL)", line, re.I):
-                real_fin.append(i)
-            else:
-                mentions.append(i)
-        if real_fin and f.name not in FINAL_ALLOWED_FILES:
-            issues.append(f"  ✗ 越界的 FINAL TRANSACTION PROPOSAL 行（L{real_fin}）"
-                          f"——只允许出现在 trader.md")
-        if mentions:
-            issues.append(f"  · 提示：L{mentions} 仅『提到』该短语（多为合规声明），非违规")
-
-        # --- 3. 裸英文评级词 ---
-        # ⚠️ 必须排除 trader.md 的**契约末行** `FINAL TRANSACTION PROPOSAL: **HOLD**`：
-        #    该行是**要求在场**的，内容本身就是大写三档词，而 RATING_RE 含大写变体，
-        #    若不排除则每一份合规的 trader.md 都会被判违规（实测：NDX 交易员稿被判 1 处）。
-        #    第 2 项检查已对「该行是否越界/是否恰一次」单独负责，此处不再重复计。
-        fin_lines = set(real_fin) | set(mentions)
-        hits = [(i, line.strip()[:70]) for i, line in enumerate(text.splitlines(), 1)
-                if RATING_RE.search(line) and i not in fin_lines]
-        if f.name == "sentiment.md":
-            hits = [(i, line) for i, line in hits if "Overall Sentiment" not in line]
-        # ⚠️ 2026-10-01 修正（门禁盲区）：三个风险席位原先**同时**满足
-        #    「在 RATING_ALLOWED_FILES 里」与「不在 {manager, portfolio_manager} 里」，
-        #    于是两个分支都进不去 ⇒ 这条检查对 aggressive/conservative/neutral **从未运行过**。
-        #    症状是「自报零违规」，实为真空为真（同 `if v < 13: continue` 那一类）。
-        #    实测：NDX 保守方 `**Sell**（五档中最保守一档）…` 写在 §7.1 正文里，
-        #    而 lint 报 0 违规。现按 manager/PM 同一口径（结论块首行 + 3 行）对风险席位一并检查。
-        #    注：检查的是「块**外**出现」；块内缺失（head is None 且 hits 非空）同样落入 bad。
-        if f.name not in RATING_ALLOWED_FILES and hits:
-            issues.append(f"  ✗ 正文出现五档英文词 {len(hits)} 处：{hits[:3]}")
-        elif f.name in RATING_ALLOWED_FILES:
-            # ⚠️ 2026-10-10：此处原先**硬列了 6 个文件名**，与 `_contract.RATING_ALLOWED_FILES`
-            #    值相同却各写一遍 ⇒ 往 contract 里新增一个允许表态的席位时，
-            #    上面的 if 分支会跳过它（因为它「在白名单里」），而这个写死的集合又不含它
-            #    ⇒ 两个分支都进不去、**该席位的正文五档词永不被检查** ——
-            #    这正是本条注释下面记录的 2026-10-01 / 2026-10-02 两次门禁盲区的**同一入口**。
-            #    改为直接引用同名常量。
-            # ⚠️ 不能用 `else:` 代替：if 分支还带 `and hits`，改成 else 会让
-            #    「白名单外且零命中」也掉进本分支（行为改变）。
-            # ⚠️ 2026-10-02 二次补漏：2026-10-02 早些时候把三个风险席位加进了本分支，
-            #    但**漏了 trader.md** —— 它同样同时满足「在白名单里」与「不在原 {manager, PM} 集合里」，
-            #    于是它的正文五档词也从未被本检查覆盖。
-            #    实测：GOOG 交易员稿正文出现 12 处 `Hold`、NFLX 出现 10 处，
-            #    本检查全程静默，只有另一套 `_check_role_files.py`（RATING_OK 期望恰 1 个）抓到了。
-            #    trader.md 的结论块以 `**Action**` 打头（不是 Recommendation/Rating），故一并纳入前缀识别。
-            body = text.splitlines()
-            head = next((i for i, line in enumerate(body, 1)
-                         if line.strip().startswith(("**Recommendation**", "**Rating**",
-                                                     "**Action**"))), None)
-            # 交易员的结论块有 5 个字段（Action/Reasoning/Entry/Stop/Position Sizing），
-            # 比 manager/PM 的 3 行宽，故容差放宽到 +5。
-            slack = 5 if f.name == "trader.md" else 3
-            bad = [(i, line) for i, line in hits if head is None or i > head + slack]
-            if bad:
-                issues.append(f"  ✗ 结论块之外出现五档英文词 {len(bad)} 处：{bad[:3]}")
-
-        # --- 4. 结构化契约 ---
-        if f.name == "sentiment.md" and "Overall Sentiment" not in text:
-            issues.append("  ✗ 缺少 'Overall Sentiment' 结构化头部")
-        if f.name == "manager.md" and "**Recommendation**" not in text:
-            issues.append("  ✗ 缺少 **Recommendation** 结论块")
-        # ★ 2026-10-15 对齐：组合经理与三个风控席位均须包含 `**Rating**` 结论块，
-        #   与 _check_role_files 契约保持一致，避免各自要求不同
-        if f.name in {"portfolio_manager.md", "aggressive.md", "conservative.md", "neutral.md"} and "**Rating**" not in text:
-            issues.append(f"  ✗ {f.name} 缺少 **Rating** 结论块")
-        if f.name == "trader.md":
-            # 交易员末行正则同样是 `_contract` 单一来源（2026-10-10 收敛，此前此处内联一份）。
-            if not PROPOSAL_STRICT_RE.search(text):
-                issues.append("  ✗ trader.md 缺少 FINAL TRANSACTION PROPOSAL 收尾行")
-            # 铁律 #46：买入操作必须具备止损与目标位，且盈亏比必须 >= 2.0
-            act_m = re.search(r"\*\*Action\*\*\s*[:：]\s*(Buy|Long)", text, re.I)
-            if act_m:
-                entry_m = re.search(r"\*\*(?:Entry Price|Entry)\*\*\s*[:：]\s*(\d+(?:\.\d+)?)", text, re.I)
-                stop_m = re.search(r"\*\*(?:Stop Loss|Stop)\*\*\s*[:：]\s*(\d+(?:\.\d+)?)", text, re.I)
-                tgt_m = re.search(r"(?:第一目标(?:位)?|Target\s*1?|Take\s*Profit)\D{0,15}(\d+(?:\.\d+)?)", text, re.I)
-                if not entry_m or not stop_m:
-                    issues.append("  ✗ 铁律 #46 违规：Buy 操作未明确声明 Entry Price 或 Stop Loss")
-                elif entry_m and stop_m:
-                    entry_val = float(entry_m.group(1))
-                    stop_val = float(stop_m.group(1))
-                    if stop_val >= entry_val:
-                        issues.append(f"  ✗ 铁律 #46 违规：做多止损价 ({stop_val}) 大于或等于入场价 ({entry_val})")
-                    elif tgt_m:
-                        tgt_val = float(tgt_m.group(1))
-                        if tgt_val > entry_val:
-                            rr = (tgt_val - entry_val) / (entry_val - stop_val)
-                            if rr < 1.99:
-                                issues.append(f"  ✗ 铁律 #46 违规：第一目标真实盈亏比仅为 {rr:.2f}:1，低于 2.0:1 的风控红线")
-
-        # 铁律 #45：顺势下挫跌破支撑时严禁臆造“底背离”逆势抄底
-        if f.name in ("market.md", "technical.md", "trader.md"):
-            if re.search(r"跌破.{0,15}(?:支撑|均线|下轨|前低)", text) and re.search(r"(?:底背离|左侧抄底|反转确认)", text):
-                negations = ("无底背离", "并无底背离", "并非底背离", "严禁", "不构成底背离", "未出现底背离", "不可盲目抄底", "防守", "观望")
-                if not any(neg in text for neg in negations):
-                    issues.append("  ✗ 铁律 #45 违规：跌破支撑下行趋势中出现底背离/左侧抄底表述且无警示否定词")
-
-        # --- 4b. 算式自洽（2026-10-19 新增）---
-        # 实测两轮（601899.SS / 0700.HK）共 4 处「a op b = c」算错：FY2024 ROE 分母、
-        # 金价 5% 折算（140 vs 136）、EPS 敏感性表口径、股本分母 —— 全部靠人眼回读才发现。
-        # 此前 lint 只查「数字是否溯源」，不查「算式是否成立」。
-        # 判据：只校验**纯数字**的二元算式（不含 % / 单位 / 括号），容差 max(0.02, |结果|×1%)。
-        #
-        # ★ 2026-10-19 首批实测（512400.SS）发现两个**误报源**，均已修：
-        #   ① 百分比结果：`2.9013 ÷ 14.5158 = 19.987` 的右边是**百分数**，原判据拿它跟 0.19987 比
-        #      ⇒ 一律报「算错」。中文投研稿里比率几乎都写成百分数，这是最高频形态，
-        #      若不修，本检查会变成噪声源（最终被整体关掉 —— 那才是真事故）。
-        #      修法：允许两种等价成立 —— `val == z` **或** `val×100 == z`。
-        #   ② 链式算式：`J = 3K − 2D = 3×13.3304 − 2×14.6219 = 39.9912 − 29.2438 = 10.7474`
-        #      里，正则会把中间的 `2×14.6219 = 39.9912` 单独抓出来判定。
-        #      修法：匹配点**左侧**紧邻运算符 ⇒ 属于链式表达，跳过。
-        _formula_bad: list[str] = []
-        for _m in _FORMULA_RE.finditer(text):
-            _a, _op, _b, _c = (_m.group(i) for i in (1, 2, 3, 4))
-            # 链式守卫：左侧紧邻运算符 ⇒ 跳过（不构成独立二元算式）
-            _head = text[max(0, _m.start() - 12):_m.start()]
-            if _head and _head.rstrip()[-1:] in "=+-−×÷/*":
-                continue
-            try:
-                _x, _y, _z = (float(s.replace(",", "")) for s in (_a, _b, _c))
-            except ValueError:
-                continue
-            if _op in ("+",):
-                _val = _x + _y
-            elif _op in ("-", "−"):
-                _val = _x - _y
-            elif _op in ("×", "x", "X", "*"):
-                _val = _x * _y
-            else:  # ÷ /
-                if _y == 0:
-                    continue
-                _val = _x / _y
-            # 两种合法形态：直接值，或百分数（右边乘 100）
-            # 容差：绝对下限 0.005（避免把四舍五入误判为算错），相对 1.5%。
-            # ★ 原为 max(0.02, 1%)：0.02 的绝对下限对「元」级价格差（如 0.055 写成 0.55）太松，
-            #   实测漏检 0.0409 × 1.525 = 0.064（真值 0.0624）。
-            _tol = max(0.005, abs(_z) * 0.015)
-            if abs(_val - _z) > _tol and abs(_val * 100 - _z) > _tol:
-                _formula_bad.append(f"{_m.group(0)}（应为 {_val:.4g} / 若为百分数 {_val * 100:.4g}）")
-        if _formula_bad:
-            issues.append(f"  ⚠ 算式不成立 {len(_formula_bad)} 处：" + "；".join(_formula_bad[:3]))
-
-        # --- 4c. 跨轮引用（2026-10-19 新增）---
-        # 本轮实测：manager.md 曾写「上轮（A 股紫金）」，违反「不看跑过的报告」的用户约束。
-        _cross = [w for w in ("上轮", "上一轮", "此前报告", "历史报告", "跑过的报告") if w in text]
-        if _cross:
-            issues.append(f"  ⚠ 出现跨轮引用：{'、'.join(_cross)}（本项目禁止引用历史报告）")
-
-        # --- 4d. 重复表述与死循环灌水检测（2026-10-19 新增，2026-11-03 升级防死循环）---
-        # 1. 长句重复：同一句（≥20 字）在全文出现 ≥2 次，即为凑字数或复述；
-        # 2. 短句高频灌水：长度 10-19 字的句子在全文出现 ≥3 次，即为模板化高频复读；
-        # 3. 段落内密集复读：任何 ≥8 字的句子在同一个自然段内出现 ≥2 次，直接判定为恶性死循环灌水！
-        _sents_long = re.findall(r"[^。！？\n]{20,}[。！？]", text)
-        _cnt_long: dict[str, int] = {}
-        for _s in _sents_long:
-            _k = re.sub(r"\s+", "", _s)
-            _cnt_long[_k] = _cnt_long.get(_k, 0) + 1
-        _dup_long = [k for k, c in _cnt_long.items() if c >= 2]
-
-        _sents_short = re.findall(r"[^。！？\n]{10,19}[。！？]", text)
-        _cnt_short: dict[str, int] = {}
-        for _s in _sents_short:
-            _k = re.sub(r"\s+", "", _s)
-            _cnt_short[_k] = _cnt_short.get(_k, 0) + 1
-        _dup_short = [k for k, c in _cnt_short.items() if c >= 3]
-
-        _para_dup: list[str] = []
-        for _para in text.split("\n\n"):
-            _p_clean = _para.strip()
-            if not _p_clean:
-                continue
-            _p_sents = [re.sub(r"\s+", "", s) for s in re.split(r"[。！？]+", _p_clean) if len(s.strip()) >= 8]
-            _p_cnt: dict[str, int] = {}
-            for _ps in _p_sents:
-                _p_cnt[_ps] = _p_cnt.get(_ps, 0) + 1
-            for _ps, _c in _p_cnt.items():
-                if _c >= 2:
-                    _para_dup.append(f"{_ps[:30]}… (段内 {_c} 次)")
-
-        if _dup_long:
-            issues.append(f"  ⚠ 长句重复表述 {len(_dup_long)} 处（同一长句出现 ≥2 次）：{_dup_long[0][:40]}…")
-        if _dup_short:
-            issues.append(f"  ✗ 恶性短句灌水 {len(_dup_short)} 处（同一短句出现 ≥3 次）：{_dup_short[0][:40]}…")
-        if _para_dup:
-            issues.append(f"  ✗ 段落内死循环灌水 {len(_para_dup)} 处：{_para_dup[0]}")
-
-        # --- 5. 篇幅（分档）---
-        # ★ 2026-10-19：下限 6000 → 4000（6000 对中文稿过高，返工 3–4 轮，补进去的多是复述）。
-        # ★ 2026-10-24：**分档**。实测 GOOG_2026-10-23 的 12 份稿全部落在 4,151–4,797，
-        #   距下限的中位余量只有 401 字符（10%）—— 下限成了"binding"，在驱动长度而不是信息驱动；
-        #   而 manager 的自然产出是 3,226 字符，为过 4,000 补了 925 字（内容虽实，但若无材料可补
-        #   就会滑向复述，与铁律 53「篇幅看信息密度」自相矛盾）。
-        #   ⇒ 分析师/牛熊职责是「铺证据」，保持 4,000；决策类职责是「在既有证据上判断」，降到 3,000。
-        #   上限统一 6,000 → 5,000（实测最大 4,797，6,000 等于没有上限）。
-        n = len(text)
-        _min_chars = MIN_CHARS_DECISION if f.name in DECISION_ROLE_FILES else MIN_CHARS_ANALYST
-        _tier = "决策类" if f.name in DECISION_ROLE_FILES else "分析师/辩论"
-        if n < _min_chars:
-            issues.append(
-                f"  ⚠ 篇幅偏短（{n:,} 字符）——{_tier}下限 {_min_chars:,}"
-                f"（建议 {_min_chars:,}–{_min_chars + 800:,}）"
-            )
-        elif n > MAX_CHARS:
-            issues.append(f"  ⚠ 篇幅偏长（{n:,} 字符）——超过 {MAX_CHARS:,} 请自查是否重复论述")
-
-        # --- 6. 截断检测 ---
-        # 实测（2026-09-17）：子智能体写文件时可能在句子中途停笔，
-        # 落盘一个**结构完整但末尾断句**的文件（bull.md 曾停在「…更低」），
-        # 外观上像是正常长文，只有检查末行才看得出来。
-        #
-        # ⚠️ 2026-09-17 二次修正：首版正则漏了「以加粗标记结尾」这一合法形态，
-        # 导致大量**误报**——例如 trader.md 的契约末行
-        # `FINAL TRANSACTION PROPOSAL: **Hold**` 以 `**` 收尾，
-        # 以及各风险席位末尾的 `**评级：增持。主张：…**` 加粗汇总句。
-        # 二者都是**要求**的格式，不是截断。故把 `*` / `_` 补入白名单。
-        body_lines = [line.rstrip() for line in text.rstrip().splitlines() if line.strip()]
-        if body_lines:
-            last = body_lines[-1]
-            # 完整收尾的合法形态：句末标点、加粗/斜体标记、表格行、代码块围栏、右括号
-            ok_end = bool(re.search(r'[。！？；：\.\!\?\|`\)）】」』\*_]$', last))
-            if not ok_end:
-                issues.append(
-                    f"  ✗ 疑似**截断**：末行不以句末标点结尾 → {last[:80]!r}"
-                )
+        issues = _lint_one(text, f.name, allowed, pool)
 
         status = "OK" if not issues else "需复核"
-        print(f"{str(rel):<34} {n:>7,} 字符  {status}")
+        print(f"{str(rel):<34} {len(text):>7,} 字符  {status}")
         for it in issues:
             print(it)
         if issues:
