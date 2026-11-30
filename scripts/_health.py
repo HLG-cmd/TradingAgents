@@ -631,7 +631,12 @@ BASELINE_K = "not DeepSeekLive"
 # 2026-11-29（第二笔）：1510 → 1511。依据＝新增 `test_spy_common_word_noise_is_filtered`
 #   （SPY 是英文常用词，实测 8 条 HN 命中里 7 条是 "Spy Story" / "Slope Spy" 等噪声，
 #   锁定只认 `$SPY` 与 S&P 500 / SPDR 别名）。
-BASELINE_PASSED = 1511
+# 2026-11-30：1511 → 1517。依据＝新增 `tests/test_news_windowed_rss.py` 6 项
+#   （Yahoo `get_news` 端点整体不可用，§5 只剩 1 小时头条流 ⇒ 接 Google News RSS
+#   做 `when:Nd` 检索 + 本地 pubDate 硬过滤；锁「窗口外条目必弃」「窗口内 0 条必抛错」
+#   「无 pubDate 不放行」「标题去重」「期权报价页不算新闻」
+#   「news.json 补救副档有效且不改主通道状态」）。
+BASELINE_PASSED = 1517
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

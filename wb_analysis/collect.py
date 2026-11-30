@@ -1371,6 +1371,98 @@ def _yahoo_rss_news(ticker: str, limit: int = 15) -> str:
     return "\n".join(lines)
 
 
+#: Google News 的 `"<TICKER> stock"` 检索会混入大量**期权合约报价页**
+#: （"GOOG Dec 2026 262.500 call (GOOG261211C00262500) Stock Price, News, Quote & History"）。
+#: 这些不是新闻事件，若放行会让事件驱动类论证建立在报价页标题上 ⇒ 一律丢弃。
+_NEWS_TITLE_NOISE = re.compile(
+    r"(Stock Price,?\s*News,?\s*Quote|Quote\s*&\s*History|Options?\s+Chain"
+    r"|\b\d{2,5}\.\d{2,3}\s+(?:Call|Put)\b)",
+    re.IGNORECASE,
+)
+
+
+def _google_news_rss(ticker: str, start: str, end: str, limit: int = 25) -> str:
+    """Google News RSS 的**窗口内**个股新闻（`pubDate` 落在 `start..end` 才算）。
+
+    为什么需要它（2026-11-30 GOOG 轮实测）：Yahoo `Ticker().news` 端点整体不可用
+    （`*** YAHOO! FINANCE IS CURRENTLY DOWN! ***`，对全 symbol 生效），`Search()` 兜底
+    又被本项目否决（语义不专属 + 窗口过滤后为空），于是 §5 只剩「最近 1 小时头条流」，
+    新闻分析师拿不到窗口内事件——这是**可以补的缺口**，不该长期挂着。
+
+    与 `_yahoo_rss_news` 的本质区别：本函数**带 `when:Nd` 检索限定 + 本地 `pubDate` 硬过滤**，
+    返回的每一条都落在 `start..end` 之内，因此语义上等价于「窗口新闻」，
+    可写入 `{ticker}_{date}.news.json` 补救副档让台账降级为口径说明。
+    ⚠️ 仍是**替代源**：主通道 `get_news` 的通道状态**不改**（保持 unavailable），
+    只在证据包 §5 头部写清「主通道不可用、已用 Google News RSS 窗口补齐」。
+    """
+    import email.utils
+    import xml.etree.ElementTree as ET
+    from urllib.parse import quote
+    from urllib.request import Request, urlopen
+
+    d0 = dt.date.fromisoformat(start)
+    d1 = dt.date.fromisoformat(end)
+    span = max(1, min(30, (d1 - d0).days + 1))
+    q = quote(f"{ticker.upper()} stock when:{span}d")
+    url = f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
+    req = Request(url, headers={
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+        "Accept": "application/rss+xml, application/xml, text/xml, */*",
+    })
+    with urlopen(req, timeout=20) as resp:  # noqa: S310 —— 固定 https 域名，非用户输入
+        raw = resp.read()
+
+    kept: list[tuple[dt.date, str]] = []
+    seen: set[str] = set()
+    for it in ET.fromstring(raw).findall(".//item"):
+        title = (it.findtext("title") or "").strip()
+        pub = (it.findtext("pubDate") or "").strip()
+        if not title or title in seen or _NEWS_TITLE_NOISE.search(title):
+            continue
+        try:
+            day = email.utils.parsedate_to_datetime(pub).astimezone(dt.timezone.utc).date()
+        except (TypeError, ValueError):
+            continue  # 无 pubDate 或格式异常 ⇒ 无法证明在窗口内，弃用（不放行）
+        if not (d0 <= day <= d1):
+            continue
+        seen.add(title)
+        src = (it.findtext("source") or "").strip()
+        kept.append((day, f"### {title}" + (f"（{src}）" if src else "") + f"  [{day.isoformat()}]"))
+
+    if not kept:
+        raise RuntimeError(f"Google News RSS 在窗口 {start}~{end} 内 0 条")
+    kept.sort(key=lambda x: x[0], reverse=True)
+    return "\n".join(line for _d, line in kept[:limit])
+
+
+def _write_news_remedy(ticker: str, as_of: str, start: str, items: int, primary_status: str) -> Path:
+    """落 `{TICKER}_{date}.news.json` 补救副档，让缺口台账把 `get_news` 降级为「口径说明」。
+
+    **只证明「窗口内公司新闻已由替代源补齐」，不证明主通道可用** —— 通道状态仍保持
+    `primary_status`（通常 `unavailable`），台账依据 `RULES["get_news"]["remedy_file"]`
+    与本文件的存在，把它降级为 resolved 并标 decisive=False。
+    """
+    path = EV_DIR / f"{ticker.upper()}_{as_of}.news.json"
+    payload = {
+        "ticker": ticker.upper(),
+        "as_of": as_of,
+        "status": "verified",
+        "primary_channel": "get_news",
+        "primary_status": primary_status,
+        "substitute_source": "google_news_rss",
+        "window": [start, as_of],
+        "item_count": items,
+        "caliber": "替代源仅提供标题 + 来源 + 日期（无正文摘要）；pubDate 已硬过滤到窗口内",
+        "note": ("主通道 `Ticker().news` 端点不可用（全 symbol 生效），改用 Google News RSS "
+                 "`when:Nd` 检索并本地按 pubDate 过滤 ⇒ 语义上等同窗口新闻；"
+                 "引用时须标日期，且不得把标题当全文结论。"),
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8", newline="\n")
+    return path
+
+
 def _stocktwits_block(ticker: str, start: str, end: str) -> str:
     """StockTwits cashtag 流（sentiment_analyst 的同款调用）。"""
     from tradingagents.dataflows.stocktwits import fetch_stocktwits_messages
@@ -1670,24 +1762,43 @@ def _collect_news_sections(route, ticker: str, start: str, as_of: str, with_news
 
     def _fetch_stock_news():
         st, txt = _safe_call("get_news", route, "get_news", ticker, start, as_of)
-        if st != "ok":
-            _rss_st, _rss = _safe_call("get_news_rss", _yahoo_rss_news, ticker)
-            _p1 = (txt.strip().splitlines() or ["（空）"])[0][:150]
-            if _rss_st == "ok" and _rss.strip():
-                txt = (
-                    "> ⚠️ **本节为降级替代：窗口新闻查询失败，以下只是「最新头条流」**\n"
-                    f"> - 窗口查询（{start} ~ {as_of}）失败：{_p1}\n"
-                    "> - 下列条目取自 Yahoo RSS 头条端点，**仅覆盖最近约 1 小时**，"
-                    "**不是窗口内新闻**；只作当期事件背景，**不得**用于「本周发生了什么」的归纳，"
-                    "也不得据此推断事件对价格的影响。\n\n"
-                    f"{_rss}"
-                )
-            else:
-                txt = (
-                    "> ⚠️ **本节无内容：个股新闻通道不可用（窗口查询与 RSS 兜底均失败）**\n"
-                    f"> - 窗口查询：{_p1}\n"
-                    "> ⇒ 属 B 类非决定性缺口，已登记台账；**不得**据此推断「公司无新闻」。"
-                )
+        if st == "ok":
+            return st, txt
+        _p1 = (txt.strip().splitlines() or ["（空）"])[0][:150]
+        # ① 首选替代：Google News RSS 的**窗口内**新闻（pubDate 硬过滤）⇒ 语义等同窗口新闻。
+        #    2026-11-30 GOOG 轮：主通道整体不可用，Yahoo RSS 只给 1 小时头条，导致
+        #    「事件驱动」这一整类证据缺失。窗口化替代源可补，且能落 news.json 让台账降级。
+        _g_st, _g = _safe_call("get_news_windowed_rss", _google_news_rss, ticker, start, as_of)
+        if _g_st == "ok" and _g.strip():
+            _n = sum(1 for ln in _g.splitlines() if ln.startswith("### "))
+            _write_news_remedy(ticker, as_of, start, _n, st)
+            return st, (
+                "> ⚠️ **主通道降级：`get_news` 不可用，本节由替代源补齐（窗口内，非头条流）**\n"
+                f"> - 主通道失败：{_p1}\n"
+                f"> - 替代源：**Google News RSS**（`news.google.com/rss/search`，检索式 "
+                f"`{ticker.upper()} stock when:{max(1, min(30, (dt.date.fromisoformat(as_of) - dt.date.fromisoformat(start)).days + 1))}d`），"
+                f"每条 `pubDate` 已硬过滤到 **{start} ~ {as_of}**，共 **{_n}** 条。\n"
+                "> - 口径：替代源只给**标题 + 来源 + 日期**，无正文摘要 ⇒ 引用事件须标日期，"
+                "**不得**把标题当全文结论；台账按 `news.json` 降级为口径说明。\n\n"
+                f"{_g}"
+            )
+        # ② 退守：Yahoo RSS 头条流（仅最近约 1 小时）
+        _rss_st, _rss = _safe_call("get_news_rss", _yahoo_rss_news, ticker)
+        if _rss_st == "ok" and _rss.strip():
+            txt = (
+                "> ⚠️ **本节为降级替代：窗口新闻查询失败，以下只是「最新头条流」**\n"
+                f"> - 窗口查询（{start} ~ {as_of}）失败：{_p1}\n"
+                "> - 下列条目取自 Yahoo RSS 头条端点，**仅覆盖最近约 1 小时**，"
+                "**不是窗口内新闻**；只作当期事件背景，**不得**用于「本周发生了什么」的归纳，"
+                "也不得据此推断事件对价格的影响。\n\n"
+                f"{_rss}"
+            )
+        else:
+            txt = (
+                "> ⚠️ **本节无内容：个股新闻通道不可用（窗口查询、窗口化 RSS 与头条流均失败）**\n"
+                f"> - 窗口查询：{_p1}\n"
+                "> ⇒ 属 B 类非决定性缺口，已登记台账；**不得**据此推断「公司无新闻」。"
+            )
         return st, txt
 
     with ThreadPoolExecutor(max_workers=2) as ex:
