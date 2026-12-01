@@ -636,6 +636,11 @@ BASELINE_K = "not DeepSeekLive"
 #   做 `when:Nd` 检索 + 本地 pubDate 硬过滤；锁「窗口外条目必弃」「窗口内 0 条必抛错」
 #   「无 pubDate 不放行」「标题去重」「期权报价页不算新闻」
 #   「news.json 补救副档有效且不改主通道状态」）。
+# 2026-12-01（第三笔）：1604 → 1635。依据＝P2 覆盖率缺口，+31 项：
+#   `test_wb_audit_gaps.py` 8 + `test_wb_insider_agg.py` 4（纯文本/CSV 解析）
+#   `test_wb_audit_gaps_network.py` 5（audit_macro 四种判定：OK/A滞后/A不可达/C）
+#   `test_wb_erp_retry.py` 5（重试接线：6 次上限、不可重试快速失败、导入即打补丁）
+#   `test_wb_collect_treasury.py` 9（fetch 四条结局 + main 编排与口径纪律，22% → 97%）
 # 2026-12-01（第二笔）：1561 → 1604。依据＝补齐 P1 剩余三个模块，+43 项：
 #   `test_wb_erp_context.py` 15 项（ERP 计算与自建累积序列，0% → 91%）
 #   `test_wb_index_breadth.py` 8 项（指数广度与剔除留名留因，0% → 40%）
@@ -644,7 +649,7 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_wb_verify_report.py` 7 项（报告树反读校验器，此前零覆盖）
 #   `test_wb_verify_edgar_raw.py` 23 项（SEC 全量 companyfacts 复核，0% → 89%）
 #   `test_wb_index_valuation.py` 14 项（按市值加权的调和口径聚合，11% → 55%）
-BASELINE_PASSED = 1604
+BASELINE_PASSED = 1635
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
