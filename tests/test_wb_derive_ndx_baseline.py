@@ -128,3 +128,67 @@ def test_erp_cache_resolution_follows_ev_dir_not_module_ev(tmp_path, capsys):
 
     assert "3 个观测" in out, "未读到夹具缓存（可能回落到项目真实 _cache/）"
     assert "区间 2026-01-28 ~ 2026-03-28" in out
+
+
+# ── 解析层：证据包结构缺失的可操作报错 ──────────────────────────────────
+#
+# 此前缺字段抛裸 `KeyError`（如 `KeyError: 'latest_close'`），堆栈只指向内层某次
+# 下标，且报告已打印了一半 —— 既不知道是哪一段缺，也不知道该补哪一步。
+# 现在统一为 `EvidenceError` → stderr 指明「段.字段」并给出产出通道，返回码 2
+# （区别于「证据包不存在」的 1：结构问题 vs 文件没生成，处置方向不同）。
+
+def _pack(tmp_path: Path, mutate=None) -> Path:
+    """复制夹具证据包到临时目录，可选地对 JSON 做破坏性修改。"""
+    ev = tmp_path / "evidence"
+    ev.mkdir()
+    shutil.copy(FIXTURES / EV_MD, ev / EV_MD)
+    data = json.loads((FIXTURES / EV_JSON).read_text(encoding="utf-8"))
+    if mutate:
+        mutate(data)
+    (ev / EV_JSON).write_text(json.dumps(data), encoding="utf-8")
+    cache = tmp_path / "_cache"
+    cache.mkdir()
+    shutil.copy(FIXTURES / ERP, cache / ERP)
+    return ev
+
+
+@pytest.mark.unit
+def test_missing_top_section_reports_which_section(tmp_path, capsys):
+    ev = _pack(tmp_path, lambda d: d.pop("valuation"))
+
+    assert derive("NDX", "2026-11-09", ev_dir=ev) == 2
+    captured = capsys.readouterr()
+    assert "evidence.valuation" in captured.err, "报错必须指明是哪一段缺"
+    assert "collect_index.py" in captured.err, "报错必须给出该字段的产出通道"
+    assert captured.out == "", "结构缺失应在打印任何内容之前失败，不留半份报告"
+
+
+@pytest.mark.unit
+def test_missing_field_inside_section_is_named(tmp_path, capsys):
+    ev = _pack(tmp_path, lambda d: d["price_stats"].pop("latest_close"))
+
+    assert derive("NDX", "2026-11-09", ev_dir=ev) == 2
+    captured = capsys.readouterr()
+    assert "price_stats.latest_close" in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.unit
+def test_late_section_missing_still_returns_2(tmp_path, capsys):
+    """F 段才用到的字段缺失时，错误同样被翻译（此时前面几段已打印，属既有行为）。"""
+    ev = _pack(tmp_path, lambda d: d["breadth"].pop("pct_above_200sma"))
+
+    assert derive("NDX", "2026-11-09", ev_dir=ev) == 2
+    assert "breadth.pct_above_200sma" in capsys.readouterr().err
+
+
+@pytest.mark.unit
+def test_malformed_json_is_reported_not_traceback(tmp_path, capsys):
+    ev = tmp_path / "evidence"
+    ev.mkdir()
+    shutil.copy(FIXTURES / EV_MD, ev / EV_MD)
+    (ev / EV_JSON).write_text("{ not json", encoding="utf-8")
+
+    assert derive("NDX", "2026-11-09", ev_dir=ev) == 2
+    captured = capsys.readouterr()
+    assert "JSON 解析失败" in captured.err and EV_JSON in captured.err

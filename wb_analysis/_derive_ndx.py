@@ -171,6 +171,36 @@ def _erp_percentile_stats(erp_rows: list[dict], cur: float) -> dict:
     }
 
 
+class EvidenceError(ValueError):
+    """证据包不可用：结构缺字段或 JSON 损坏。
+
+    ★ 2026-12-02：此前证据包缺字段时抛的是裸 `KeyError`，且位置在打印了 A~D 段
+      之后 —— 看到的是 `KeyError: 'latest_close'` 加半份报告，既不知道是哪个
+      容器缺，也不知道该去补哪一步。本类把「哪一段.哪个字段」编码进消息，
+      由 `derive()` 入口统一翻译成可操作提示。
+    """
+
+
+class _Section(dict):
+    """带名字的 dict 视图：缺字段时抛出 `EvidenceError("<段名>.<字段>")`。
+
+    子类化 dict 而非包装成对象，是为了让 `.get()` / 迭代 / `json.dumps` 等既有
+    用法原样有效 —— 只把「下标取缺失键」这一种情况换成语义明确的异常。
+    """
+
+    __slots__ = ("_name",)
+
+    def __init__(self, name: str, data: dict):
+        super().__init__(data)
+        self._name = name
+
+    def __getitem__(self, key):
+        try:
+            return super().__getitem__(key)
+        except KeyError:
+            raise EvidenceError(f"{self._name}.{key}") from None
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         description="从指数证据包导出派生指标（支持 NDX / SPX，默认 NDX）")
@@ -181,7 +211,8 @@ def parse_args(argv=None):
     return ap.parse_args(argv)
 
 
-def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = None) -> int:
+def _derive_body(index: str = "NDX", date: str = "2026-09-16",
+                 ev_dir: Path | None = None) -> int:
     base = ev_dir or EV
     md_p = base / f"{index}_{date}.md"
     json_p = base / f"{index}_{date}.json"
@@ -192,7 +223,12 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
     INDEX = index
     DATE = date
     md = md_p.read_text(encoding="utf-8")
-    d = json.loads(json_p.read_text(encoding="utf-8"))
+    try:
+        d = _Section("evidence", json.loads(json_p.read_text(encoding="utf-8")))
+    except json.JSONDecodeError as exc:
+        raise EvidenceError(
+            f"证据包 JSON 解析失败：{json_p.name}（{exc.msg}，第 {exc.lineno} 行）"
+        ) from exc
 
     # 官方口径前十：一律从证据包 `top_holdings` 实时求和（NDX / SPX 同一路径）。
     # ★ 2026-10-16 修：原为 `OFFICIAL_TOP10 = {"NDX": 46.28}` 硬编码快照，
@@ -224,7 +260,10 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
         s = series(name)
         return s[0][1]
 
-    ps, br, val = d["price_stats"], d["breadth"], d["valuation"]
+    # 三个子段各自带名字，缺字段时报 `price_stats.latest_close` 这类可定位的错误。
+    ps = _Section("price_stats", d["price_stats"])
+    br = _Section("breadth", d["breadth"])
+    val = _Section("valuation", d["valuation"])
     c = ps["latest_close"]
     BAR_DATES = re.findall(r"^(\d{4}-\d{2}-\d{2})\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+$",
                            md, re.M)
@@ -436,6 +475,23 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
 def main(argv=None) -> int:
     args = parse_args(argv)
     return derive(args.index, args.date)
+
+
+def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = None) -> int:
+    """派生入口：把证据包结构问题翻译成可操作提示，其余行为交给 `_derive_body`。
+
+    ★ 2026-12-02：之前证据包缺字段时抛裸 `KeyError`（堆栈指向内层某次下标，
+    且报告已打印了一半）。现在统一捕获 `EvidenceError`，在 stderr 指明
+    「哪一段.哪个字段」并给出该字段的产出通道，返回码 2（区别于「证据包不存在」
+    的 1 —— 前者是结构问题、后者是文件没生成，处置方向不同）。
+    """
+    try:
+        return _derive_body(index, date, ev_dir)
+    except EvidenceError as exc:
+        print(f"⛔ 证据包不可用：{exc}", file=sys.stderr)
+        print("   证据包的 price_stats / breadth / valuation 由 wb_analysis/collect_index.py "
+              "写入；请重跑采集，或核对证据包版本是否与当前派生逻辑匹配。", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
