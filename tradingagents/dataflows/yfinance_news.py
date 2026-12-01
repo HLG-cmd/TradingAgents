@@ -39,6 +39,39 @@ _NEWS_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 _BODY_FETCH_LIMIT = 8          # 每次调用最多回填几篇正文
 _BODY_FETCH_TIMEOUT = 12       # 单篇抓取超时（秒）
 _BODY_MAX_CHARS = 1200         # 单篇正文截断上限，避免证据包被单篇挤爆
+_CONTAINER_WINDOW = 80000      # 容器边界查找失败时的固定窗口兜底（原有机制，不变）
+
+_DIV_TAG_RE = re.compile(r"<(/?)div\b", re.I)
+
+
+def _find_container_end(html: str, anchor: int) -> int:
+    """从 anchor 处的 ``article-body`` 标记，定位其所在 div 容器的真实闭合位置。
+
+    ★ 2026-12-01：此前固定用 ``anchor + 80000`` 做窗口截取，注释写的是
+    "必须限定到容器内"，但实现并没有真的找容器边界——若容器本身小于
+    80000 字符，窗口会越过容器把后面的 ``<p>`` 也一并纳入，与注释描述的
+    意图不符（历史遗留，非本次引入）。
+
+    做法：从 anchor 往前找最近的 ``<div`` 开标签作为容器起点，做开/闭标签
+    深度匹配，深度归零处即为容器真实结束位置。任何找不到边界的情况
+    （容器起点缺失、标签不闭合、扫描超出安全范围）都返回 -1，调用方据此
+    回退到固定窗口——即原有行为，不会比现在更差。
+    """
+    div_start = html.rfind("<div", 0, anchor)
+    if div_start < 0:
+        return -1
+    depth = 0
+    # 安全上限：避免病态 HTML（标签不配对）导致扫描跑远，仍设硬边界兜底
+    scan_limit = div_start + _CONTAINER_WINDOW * 4
+    for m in _DIV_TAG_RE.finditer(html, div_start, scan_limit):
+        if m.group(1):  # 闭标签 </div>
+            depth -= 1
+            if depth == 0:
+                close_end = html.find(">", m.end())
+                return close_end + 1 if close_end >= 0 else -1
+        else:  # 开标签 <div ...>
+            depth += 1
+    return -1
 
 
 def _extract_body_from_html(html: str) -> str:
@@ -49,8 +82,13 @@ def _extract_body_from_html(html: str) -> str:
     anchor = html.find("article-body")
     if anchor < 0:
         return ""
-    # 只在容器起始后的一段窗口内找段落，避免扫到页面尾部的混淆脚本。
-    seg = html[anchor:anchor + 80000]
+    # 优先精确定位容器闭合边界；找不到就退回固定窗口（原有机制，兜底）。
+    container_end = _find_container_end(html, anchor)
+    if container_end < 0 or container_end <= anchor:
+        container_end = anchor + _CONTAINER_WINDOW
+    else:
+        container_end = min(container_end, anchor + _CONTAINER_WINDOW)
+    seg = html[anchor:container_end]
     paras: list[str] = []
     total = 0
     for raw in re.findall(r"<p[^>]*>(.*?)</p>", seg, re.S):
@@ -78,14 +116,15 @@ def _fetch_article_body(url: str) -> str:
         r = requests.get(url, headers=headers, timeout=_BODY_FETCH_TIMEOUT)
         if r.status_code == 200:
             return _extract_body_from_html(r.text)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("requests 抓取正文失败，回退到 urllib: %s (%r)", url, exc)
     try:
         req = urllib.request.Request(url, headers={"User-Agent": _NEWS_UA})
         with urllib.request.urlopen(req, timeout=_BODY_FETCH_TIMEOUT) as resp:
             html = resp.read().decode("utf-8", errors="replace")
         return _extract_body_from_html(html)
-    except Exception:  # noqa: BLE001 — 正文是加分项，抓不到不能中断采集
+    except Exception as exc:  # noqa: BLE001 — 正文是加分项，抓不到不能中断采集
+        logger.debug("urllib 抓取正文失败，静默降级为空串: %s (%r)", url, exc)
         return ""
 
 
