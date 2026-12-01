@@ -105,6 +105,25 @@ def _nq_futures_basis_line(index: str, nq: dict | None, latest_close: float | No
             f"本指数对应的期货基准（ES=F）**该项数据缺失**，不得用 NQ 代替")
 
 
+def _macd_zero_axis_state(m_first: float, m_last: float) -> str:
+    """MACD 线零轴判读：必须看**最新值**，不能只看是否「由负转正」。
+
+    ★ 2026-10-31：原实现只在 ``first<0<=last`` 时说「已跌破零轴」，其余一律
+      印「仍在零轴上方」——实测 SPX 2026-10-30：MACD −5.304 → **−10.062**
+      （首尾皆负），于是输出「仍在零轴上方」，与同一行的 −10.062 直接矛盾。
+      四分支按符号分别表述，才不会漏掉「首尾皆负/皆正」这两种情况。
+
+    ``derive()`` 内此函数只搬运原地判断，未改变任何文案（2026-12-01）。
+    """
+    if m_last < 0 <= m_first:
+        return "已跌破零轴（由正转负）"
+    if m_first < 0 <= m_last:
+        return "已上穿零轴（由负转正）"
+    if m_last < 0:
+        return "仍在零轴下方"
+    return "仍在零轴上方"
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         description="从指数证据包导出派生指标（支持 NDX / SPX，默认 NDX）")
@@ -220,19 +239,10 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
     m_, s_, h_ = series("macd"), series("macds"), series("macdh")
     for i in range(len(m_) - 1, -1, -1):
         print(f"  {m_[i][0]}  MACD {m_[i][1]:>8.3f}  Signal {s_[i][1]:>8.3f}  Hist {h_[i][1]:>9.3f}")
-    # ★ 2026-10-31：判读必须看**最新值**，不能只看是否「由负转正」。
-    #   原实现只在 first<0<=last 时说「已跌破零轴」，其余一律印「仍在零轴上方」——
-    #   实测 SPX 2026-10-30：MACD −5.304 → **−10.062**（首尾皆负），于是输出
-    #   「仍在零轴上方」，与同一行的 −10.062 直接矛盾。四分支按符号分别表述。
     _m_first, _m_last = m_[-1][1], m_[0][1]
-    if _m_last < 0 <= _m_first:
-        _zero_state = "已跌破零轴（由正转负）"
-    elif _m_first < 0 <= _m_last:
-        _zero_state = "已上穿零轴（由负转正）"
-    elif _m_last < 0:
-        _zero_state = "仍在零轴下方"
-    else:
-        _zero_state = "仍在零轴上方"
+    # ★ 2026-12-01：零轴判读逻辑已搬到 `_macd_zero_axis_state()`（见上方，
+    #   带完整历史修复说明），此处只搬运调用，未改变任何文案。
+    _zero_state = _macd_zero_axis_state(_m_first, _m_last)
     print(f"  → MACD 线 {_m_first:+.3f} → {_m_last:+.3f}：{_zero_state}")
     rs = series("rsi")
     print("  RSI: " + " | ".join(f"{dd[5:]} {vv:.2f}" for dd, vv in reversed(rs)))
