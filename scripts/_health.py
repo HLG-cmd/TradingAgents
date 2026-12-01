@@ -963,7 +963,11 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 29  # 2026-11-19：拆分 collect / collect_index / index_options / _seal_run 7 个长函数，预算 36 -> 29
+LONG_FUNC_BUDGET = 27  # 2026-12-01：cli/main.py::run_analysis 304→115 行重构定稿（拆出 9 个辅助函数：
+                       #   _prepare_run_artifacts / _wrap_buffer_for_logging / _process_stream_messages /
+                       #   _handle_investment_debate_chunk / _handle_trader_plan_chunk / _handle_risk_debate_chunk /
+                       #   _stream_analysis_chunks / _finalize_run_state / _post_analysis_prompts），预算 29 -> 27。
+                       #   已用 AST 全仓实测复核：27 个 ≥120 行函数，与此基线一致。
 
 
 def _iter_repo_py():

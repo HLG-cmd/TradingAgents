@@ -1002,6 +1002,267 @@ def _build_run_config(selections: dict, checkpoint: bool | None) -> dict:
     return config
 
 
+def _prepare_run_artifacts(config: dict, selections: dict) -> tuple[Path, Path]:
+    """Create this run's result/report directories and log file.
+
+    Returns (log_file, report_dir).
+    """
+    results_dir = Path(config["results_dir"]) / selections["ticker"] / selections["analysis_date"]
+    results_dir.mkdir(parents=True, exist_ok=True)
+    report_dir = results_dir / "reports"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    log_file = results_dir / "message_tool.log"
+    log_file.touch(exist_ok=True)
+    return log_file, report_dir
+
+
+def _wrap_buffer_for_logging(message_buffer, log_file: Path, report_dir: Path) -> None:
+    """Patch message_buffer so every add_message/add_tool_call/update_report_section
+    call also appends to message_tool.log and persists finished sections to disk.
+    Mutates message_buffer in place; does not change in-memory behavior.
+    """
+
+    def save_message_decorator(obj, func_name):
+        func = getattr(obj, func_name)
+
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            func(*args, **kwargs)
+            timestamp, message_type, content = obj.messages[-1]
+            content = content.replace("\n", " ")  # Replace newlines with spaces
+            with open(log_file, "a", encoding="utf-8") as f:
+                f.write(f"{timestamp} [{message_type}] {content}\n")
+
+        return wrapper
+
+    def save_tool_call_decorator(obj, func_name):
+        func = getattr(obj, func_name)
+
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            func(*args, **kwargs)
+            timestamp, tool_name, args = obj.tool_calls[-1]
+            args_str = ", ".join(f"{k}={v}" for k, v in args.items())
+            with open(log_file, "a", encoding="utf-8") as f:
+                f.write(f"{timestamp} [Tool Call] {tool_name}({args_str})\n")
+
+        return wrapper
+
+    def save_report_section_decorator(obj, func_name):
+        func = getattr(obj, func_name)
+
+        @wraps(func)
+        def wrapper(section_name, content):
+            func(section_name, content)
+            if section_name in obj.report_sections and obj.report_sections[section_name] is not None:
+                content = obj.report_sections[section_name]
+                if content:
+                    file_name = f"{section_name}.md"
+                    text = "\n".join(str(item) for item in content) if isinstance(content, list) else content
+                    with open(report_dir / file_name, "w", encoding="utf-8") as f:
+                        f.write(text)
+
+        return wrapper
+
+    message_buffer.add_message = save_message_decorator(message_buffer, "add_message")
+    message_buffer.add_tool_call = save_tool_call_decorator(message_buffer, "add_tool_call")
+    message_buffer.update_report_section = save_report_section_decorator(message_buffer, "update_report_section")
+
+
+def _process_stream_messages(message_buffer, chunk) -> None:
+    """Process all LangChain messages in a stream chunk, deduplicating by message ID."""
+    for message in chunk.get("messages", []):
+        msg_id = getattr(message, "id", None)
+        if msg_id is not None:
+            if msg_id in message_buffer._processed_message_ids:
+                continue
+            message_buffer._processed_message_ids.add(msg_id)
+
+        msg_type, content = classify_message_type(message)
+        if content and content.strip():
+            message_buffer.add_message(msg_type, content)
+
+        if hasattr(message, "tool_calls") and message.tool_calls:
+            for tool_call in message.tool_calls:
+                if isinstance(tool_call, dict):
+                    message_buffer.add_tool_call(tool_call["name"], tool_call["args"])
+                else:
+                    message_buffer.add_tool_call(tool_call.name, tool_call.args)
+
+
+def _handle_investment_debate_chunk(message_buffer, chunk) -> None:
+    """Research Team - Handle Investment Debate State."""
+    if not chunk.get("investment_debate_state"):
+        return
+    debate_state = chunk["investment_debate_state"]
+    bull_hist = debate_state.get("bull_history", "").strip()
+    bear_hist = debate_state.get("bear_history", "").strip()
+    judge = debate_state.get("judge_decision", "").strip()
+
+    # Only update status when there's actual content
+    if bull_hist or bear_hist:
+        update_research_team_status("in_progress")
+    if bull_hist:
+        message_buffer.update_report_section(
+            "investment_plan", f"### Bull Researcher Analysis\n{bull_hist}"
+        )
+    if bear_hist:
+        message_buffer.update_report_section(
+            "investment_plan", f"### Bear Researcher Analysis\n{bear_hist}"
+        )
+    if judge:
+        message_buffer.update_report_section(
+            "investment_plan", f"### Research Manager Decision\n{judge}"
+        )
+        update_research_team_status("completed")
+        message_buffer.update_agent_status("Trader", "in_progress")
+
+
+def _handle_trader_plan_chunk(message_buffer, chunk) -> None:
+    """Trading Team."""
+    if not chunk.get("trader_investment_plan"):
+        return
+    message_buffer.update_report_section(
+        "trader_investment_plan", chunk["trader_investment_plan"]
+    )
+    if message_buffer.agent_status.get("Trader") != "completed":
+        message_buffer.update_agent_status("Trader", "completed")
+        message_buffer.update_agent_status("Aggressive Analyst", "in_progress")
+
+
+def _handle_risk_debate_chunk(message_buffer, chunk) -> None:
+    """Risk Management Team - Handle Risk Debate State."""
+    if not chunk.get("risk_debate_state"):
+        return
+    risk_state = chunk["risk_debate_state"]
+    agg_hist = risk_state.get("aggressive_history", "").strip()
+    con_hist = risk_state.get("conservative_history", "").strip()
+    neu_hist = risk_state.get("neutral_history", "").strip()
+    judge = risk_state.get("judge_decision", "").strip()
+
+    if agg_hist:
+        if message_buffer.agent_status.get("Aggressive Analyst") != "completed":
+            message_buffer.update_agent_status("Aggressive Analyst", "in_progress")
+        message_buffer.update_report_section(
+            "final_trade_decision", f"### Aggressive Analyst Analysis\n{agg_hist}"
+        )
+    if con_hist:
+        if message_buffer.agent_status.get("Conservative Analyst") != "completed":
+            message_buffer.update_agent_status("Conservative Analyst", "in_progress")
+        message_buffer.update_report_section(
+            "final_trade_decision", f"### Conservative Analyst Analysis\n{con_hist}"
+        )
+    if neu_hist:
+        if message_buffer.agent_status.get("Neutral Analyst") != "completed":
+            message_buffer.update_agent_status("Neutral Analyst", "in_progress")
+        message_buffer.update_report_section(
+            "final_trade_decision", f"### Neutral Analyst Analysis\n{neu_hist}"
+        )
+    if judge and message_buffer.agent_status.get("Portfolio Manager") != "completed":
+        message_buffer.update_agent_status("Portfolio Manager", "in_progress")
+        message_buffer.update_report_section(
+            "final_trade_decision", f"### Portfolio Manager Decision\n{judge}"
+        )
+        message_buffer.update_agent_status("Aggressive Analyst", "completed")
+        message_buffer.update_agent_status("Conservative Analyst", "completed")
+        message_buffer.update_agent_status("Neutral Analyst", "completed")
+        message_buffer.update_agent_status("Portfolio Manager", "completed")
+
+
+def _stream_analysis_chunks(graph, init_agent_state, args, message_buffer,
+                             analyst_wall_time_tracker, layout, stats_handler, start_time):
+    """Run graph.graph.stream and process each chunk, updating the live display.
+
+    Returns the accumulated list of chunks (the run's trace).
+    """
+    trace = []
+    for chunk in graph.graph.stream(graph.checkpoint_input(init_agent_state), **args):
+        _process_stream_messages(message_buffer, chunk)
+
+        # Update analyst statuses based on report state (runs on every chunk)
+        update_analyst_statuses(
+            message_buffer,
+            chunk,
+            wall_time_tracker=analyst_wall_time_tracker,
+        )
+
+        _handle_investment_debate_chunk(message_buffer, chunk)
+        _handle_trader_plan_chunk(message_buffer, chunk)
+        _handle_risk_debate_chunk(message_buffer, chunk)
+
+        # Update the display
+        update_display(layout, stats_handler=stats_handler, start_time=start_time)
+
+        trace.append(chunk)
+    return trace
+
+
+def _finalize_run_state(trace, message_buffer, analyst_wall_time_tracker, selections,
+                         layout, stats_handler, start_time) -> dict:
+    """Merge the streamed per-node deltas into one final state, mark all agents
+    completed, and push the final report sections to the live display.
+
+    Returns the merged final_state.
+    """
+    # Streamed chunks are per-node deltas, not full state. Merge them
+    # so every report field populated across the run is present.
+    final_state = {}
+    for chunk in trace:
+        final_state.update(chunk)
+
+    # Update all agent statuses to completed
+    for agent in message_buffer.agent_status:
+        message_buffer.update_agent_status(agent, "completed")
+
+    message_buffer.add_message(
+        "System", f"Completed analysis for {selections['analysis_date']}"
+    )
+    message_buffer.add_message("System", analyst_wall_time_tracker.format_summary())
+
+    # Update final report sections
+    for section in message_buffer.report_sections:
+        if section in final_state:
+            message_buffer.update_report_section(section, final_state[section])
+
+    update_display(layout, stats_handler=stats_handler, start_time=start_time)
+    return final_state
+
+
+def _post_analysis_prompts(final_state, selections, analyst_wall_time_tracker) -> None:
+    """Post-analysis prompts (outside Live context for clean interaction):
+    print the summary, optionally save the report to disk, optionally display it."""
+    console.print("\n[bold cyan]Analysis Complete![/bold cyan]\n")
+    console.print(f"[dim]{analyst_wall_time_tracker.format_summary()}[/dim]")
+
+    # Prompt to save report
+    save_choice = typer.prompt("Save report?", default="Y").strip().upper()
+    if save_choice in ("Y", "YES", ""):
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_path = Path.cwd() / "reports" / f"{selections['ticker']}_{timestamp}"
+        # ★ 2026-10-25：加校验 —— 填盘符/系统目录时报告会摊在根上（实测 D:\ 留下
+        #   4 个空目录）。校验不过就重问，而不是把错路径直接交给 write_report_tree。
+        while True:
+            save_path_str = typer.prompt(
+                "Save path (press Enter for default)",
+                default=str(default_path)
+            ).strip()
+            save_path, _err = check_save_path(save_path_str)
+            if save_path is not None:
+                break
+            console.print(f"[red]✗ {_err}[/red]")
+        try:
+            report_file = save_report_to_disk(final_state, selections["ticker"], save_path)
+            console.print(f"\n[green]✓ Report saved to:[/green] {save_path.resolve()}")
+            console.print(f"  [dim]Complete report:[/dim] {report_file.name}")
+        except Exception as e:
+            console.print(f"[red]Error saving report: {e}[/red]")
+
+    # Prompt to display full report
+    display_choice = typer.prompt("\nDisplay full report on screen?", default="Y").strip().upper()
+    if display_choice in ("Y", "YES", ""):
+        display_complete_report(final_state)
+
+
 def run_analysis(checkpoint: bool | None = None):
     # First get all user selections
     selections = get_user_selections()
@@ -1031,53 +1292,9 @@ def run_analysis(checkpoint: bool | None = None):
     # Track start time for elapsed display
     start_time = time.time()
 
-    # Create result directory
-    results_dir = Path(config["results_dir"]) / selections["ticker"] / selections["analysis_date"]
-    results_dir.mkdir(parents=True, exist_ok=True)
-    report_dir = results_dir / "reports"
-    report_dir.mkdir(parents=True, exist_ok=True)
-    log_file = results_dir / "message_tool.log"
-    log_file.touch(exist_ok=True)
-
-    def save_message_decorator(obj, func_name):
-        func = getattr(obj, func_name)
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            func(*args, **kwargs)
-            timestamp, message_type, content = obj.messages[-1]
-            content = content.replace("\n", " ")  # Replace newlines with spaces
-            with open(log_file, "a", encoding="utf-8") as f:
-                f.write(f"{timestamp} [{message_type}] {content}\n")
-        return wrapper
-
-    def save_tool_call_decorator(obj, func_name):
-        func = getattr(obj, func_name)
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            func(*args, **kwargs)
-            timestamp, tool_name, args = obj.tool_calls[-1]
-            args_str = ", ".join(f"{k}={v}" for k, v in args.items())
-            with open(log_file, "a", encoding="utf-8") as f:
-                f.write(f"{timestamp} [Tool Call] {tool_name}({args_str})\n")
-        return wrapper
-
-    def save_report_section_decorator(obj, func_name):
-        func = getattr(obj, func_name)
-        @wraps(func)
-        def wrapper(section_name, content):
-            func(section_name, content)
-            if section_name in obj.report_sections and obj.report_sections[section_name] is not None:
-                content = obj.report_sections[section_name]
-                if content:
-                    file_name = f"{section_name}.md"
-                    text = "\n".join(str(item) for item in content) if isinstance(content, list) else content
-                    with open(report_dir / file_name, "w", encoding="utf-8") as f:
-                        f.write(text)
-        return wrapper
-
-    message_buffer.add_message = save_message_decorator(message_buffer, "add_message")
-    message_buffer.add_tool_call = save_tool_call_decorator(message_buffer, "add_tool_call")
-    message_buffer.update_report_section = save_report_section_decorator(message_buffer, "update_report_section")
+    # Create result directory and wire message_buffer to persist to disk
+    log_file, report_dir = _prepare_run_artifacts(config, selections)
+    _wrap_buffer_for_logging(message_buffer, log_file, report_dir)
 
     # Now start the display layout
     layout = create_layout()
@@ -1140,109 +1357,11 @@ def run_analysis(checkpoint: bool | None = None):
         # Stream the analysis. On resume, feed None so LangGraph continues the
         # interrupted run instead of re-appending the initial state (#1249); the
         # try/finally tears the checkpointer down even if the stream raises.
-        trace = []
         try:
-            for chunk in graph.graph.stream(graph.checkpoint_input(init_agent_state), **args):
-                # Process all messages in chunk, deduplicating by message ID
-                for message in chunk.get("messages", []):
-                    msg_id = getattr(message, "id", None)
-                    if msg_id is not None:
-                        if msg_id in message_buffer._processed_message_ids:
-                            continue
-                        message_buffer._processed_message_ids.add(msg_id)
-
-                    msg_type, content = classify_message_type(message)
-                    if content and content.strip():
-                        message_buffer.add_message(msg_type, content)
-
-                    if hasattr(message, "tool_calls") and message.tool_calls:
-                        for tool_call in message.tool_calls:
-                            if isinstance(tool_call, dict):
-                                message_buffer.add_tool_call(tool_call["name"], tool_call["args"])
-                            else:
-                                message_buffer.add_tool_call(tool_call.name, tool_call.args)
-
-                # Update analyst statuses based on report state (runs on every chunk)
-                update_analyst_statuses(
-                    message_buffer,
-                    chunk,
-                    wall_time_tracker=analyst_wall_time_tracker,
-                )
-
-                # Research Team - Handle Investment Debate State
-                if chunk.get("investment_debate_state"):
-                    debate_state = chunk["investment_debate_state"]
-                    bull_hist = debate_state.get("bull_history", "").strip()
-                    bear_hist = debate_state.get("bear_history", "").strip()
-                    judge = debate_state.get("judge_decision", "").strip()
-
-                    # Only update status when there's actual content
-                    if bull_hist or bear_hist:
-                        update_research_team_status("in_progress")
-                    if bull_hist:
-                        message_buffer.update_report_section(
-                            "investment_plan", f"### Bull Researcher Analysis\n{bull_hist}"
-                        )
-                    if bear_hist:
-                        message_buffer.update_report_section(
-                            "investment_plan", f"### Bear Researcher Analysis\n{bear_hist}"
-                        )
-                    if judge:
-                        message_buffer.update_report_section(
-                            "investment_plan", f"### Research Manager Decision\n{judge}"
-                        )
-                        update_research_team_status("completed")
-                        message_buffer.update_agent_status("Trader", "in_progress")
-
-                # Trading Team
-                if chunk.get("trader_investment_plan"):
-                    message_buffer.update_report_section(
-                        "trader_investment_plan", chunk["trader_investment_plan"]
-                    )
-                    if message_buffer.agent_status.get("Trader") != "completed":
-                        message_buffer.update_agent_status("Trader", "completed")
-                        message_buffer.update_agent_status("Aggressive Analyst", "in_progress")
-
-                # Risk Management Team - Handle Risk Debate State
-                if chunk.get("risk_debate_state"):
-                    risk_state = chunk["risk_debate_state"]
-                    agg_hist = risk_state.get("aggressive_history", "").strip()
-                    con_hist = risk_state.get("conservative_history", "").strip()
-                    neu_hist = risk_state.get("neutral_history", "").strip()
-                    judge = risk_state.get("judge_decision", "").strip()
-
-                    if agg_hist:
-                        if message_buffer.agent_status.get("Aggressive Analyst") != "completed":
-                            message_buffer.update_agent_status("Aggressive Analyst", "in_progress")
-                        message_buffer.update_report_section(
-                            "final_trade_decision", f"### Aggressive Analyst Analysis\n{agg_hist}"
-                        )
-                    if con_hist:
-                        if message_buffer.agent_status.get("Conservative Analyst") != "completed":
-                            message_buffer.update_agent_status("Conservative Analyst", "in_progress")
-                        message_buffer.update_report_section(
-                            "final_trade_decision", f"### Conservative Analyst Analysis\n{con_hist}"
-                        )
-                    if neu_hist:
-                        if message_buffer.agent_status.get("Neutral Analyst") != "completed":
-                            message_buffer.update_agent_status("Neutral Analyst", "in_progress")
-                        message_buffer.update_report_section(
-                            "final_trade_decision", f"### Neutral Analyst Analysis\n{neu_hist}"
-                        )
-                    if judge and message_buffer.agent_status.get("Portfolio Manager") != "completed":
-                        message_buffer.update_agent_status("Portfolio Manager", "in_progress")
-                        message_buffer.update_report_section(
-                            "final_trade_decision", f"### Portfolio Manager Decision\n{judge}"
-                        )
-                        message_buffer.update_agent_status("Aggressive Analyst", "completed")
-                        message_buffer.update_agent_status("Conservative Analyst", "completed")
-                        message_buffer.update_agent_status("Neutral Analyst", "completed")
-                        message_buffer.update_agent_status("Portfolio Manager", "completed")
-
-                # Update the display
-                update_display(layout, stats_handler=stats_handler, start_time=start_time)
-
-                trace.append(chunk)
+            trace = _stream_analysis_chunks(
+                graph, init_agent_state, args, message_buffer,
+                analyst_wall_time_tracker, layout, stats_handler, start_time,
+            )
 
             # Clean run: drop this run's checkpoint so a later run starts fresh.
             # A mid-stream failure skips this, keeping the checkpoint for resume.
@@ -1253,59 +1372,12 @@ def run_analysis(checkpoint: bool | None = None):
             # Always restore the plain uncheckpointed graph, even on failure.
             graph.end_checkpoint()
 
-        # Streamed chunks are per-node deltas, not full state. Merge them
-        # so every report field populated across the run is present.
-        final_state = {}
-        for chunk in trace:
-            final_state.update(chunk)
-
-        # Update all agent statuses to completed
-        for agent in message_buffer.agent_status:
-            message_buffer.update_agent_status(agent, "completed")
-
-        message_buffer.add_message(
-            "System", f"Completed analysis for {selections['analysis_date']}"
+        final_state = _finalize_run_state(
+            trace, message_buffer, analyst_wall_time_tracker, selections,
+            layout, stats_handler, start_time,
         )
-        message_buffer.add_message("System", analyst_wall_time_tracker.format_summary())
 
-        # Update final report sections
-        for section in message_buffer.report_sections:
-            if section in final_state:
-                message_buffer.update_report_section(section, final_state[section])
-
-        update_display(layout, stats_handler=stats_handler, start_time=start_time)
-
-    # Post-analysis prompts (outside Live context for clean interaction)
-    console.print("\n[bold cyan]Analysis Complete![/bold cyan]\n")
-    console.print(f"[dim]{analyst_wall_time_tracker.format_summary()}[/dim]")
-
-    # Prompt to save report
-    save_choice = typer.prompt("Save report?", default="Y").strip().upper()
-    if save_choice in ("Y", "YES", ""):
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        default_path = Path.cwd() / "reports" / f"{selections['ticker']}_{timestamp}"
-        # ★ 2026-10-25：加校验 —— 填盘符根/系统目录时报告会摊在根上（实测 D:\ 留下
-        #   4 个空目录）。校验不过就重问，而不是把错路径直接交给 write_report_tree。
-        while True:
-            save_path_str = typer.prompt(
-                "Save path (press Enter for default)",
-                default=str(default_path)
-            ).strip()
-            save_path, _err = check_save_path(save_path_str)
-            if save_path is not None:
-                break
-            console.print(f"[red]✗ {_err}[/red]")
-        try:
-            report_file = save_report_to_disk(final_state, selections["ticker"], save_path)
-            console.print(f"\n[green]✓ Report saved to:[/green] {save_path.resolve()}")
-            console.print(f"  [dim]Complete report:[/dim] {report_file.name}")
-        except Exception as e:
-            console.print(f"[red]Error saving report: {e}[/red]")
-
-    # Prompt to display full report
-    display_choice = typer.prompt("\nDisplay full report on screen?", default="Y").strip().upper()
-    if display_choice in ("Y", "YES", ""):
-        display_complete_report(final_state)
+    _post_analysis_prompts(final_state, selections, analyst_wall_time_tracker)
 
 
 @app.command()
