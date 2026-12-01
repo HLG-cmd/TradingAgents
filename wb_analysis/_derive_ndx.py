@@ -124,6 +124,53 @@ def _macd_zero_axis_state(m_first: float, m_last: float) -> str:
     return "仍在零轴上方"
 
 
+def _resolve_erp_cache_path(ev_dir: Path) -> Path:
+    """解析 ERP 历史序列缓存的真实路径。
+
+    ★ 2026-09-23：ERP 历史序列是**共享缓存**（不属于任何一轮运行），已移到
+      `_cache/`。此前读 `evidence/` ⇒ 搬缓存后此处直接 FileNotFoundError。
+      ⚠️ 教训：当年挪动共享文件时，用**字符串搜索**找消费者**漏掉了这种
+      用变量拼路径的写法**。
+
+    ★ 2026-12-01 行为变更（非单纯"只搬不改"）：此前硬编码读模块级常量
+      `EV`（证据包目录），不跟随 `derive()` 的 `ev_dir` 参数——意味着显式
+      传入隔离目录（例如测试用的临时 fixture）时，ERP 缓存查找仍会偷偷
+      落到项目真实的 `wb_analysis/_cache/`，而不是调用方指定的目录。现在
+      改为接收 `ev_dir`（即 `derive()` 内部已解析出的 `base`）作为参数，
+      缓存路径与证据包目录共用同一套"基准目录"语义。生产环境默认调用
+      （`ev_dir=None` ⇒ `base=EV`）行为不变；仅当显式传入不同的 `ev_dir`
+      时，查找路径才会随之改变——这正是本次修复的目标。
+    """
+    _cache = ev_dir.parent / "_cache"
+    return (_cache if (_cache / "erp_history_sp500.json").exists() else ev_dir) / "erp_history_sp500.json"
+
+
+def _erp_percentile_stats(erp_rows: list[dict], cur: float) -> dict:
+    """算 ERP 当前值在历史分布里的百分位与相关统计。
+
+    ★ 2026-09-17 修正：`below` 是「历史观测中**低于**当前值的个数」，因此
+      below/n 越小 ⇒ 估值越贵。原代码最终那句话打印 `len(vals) - below`
+      （即"高于当前值的观测数"）却标注为"比它更低的观测"，两者矛盾
+      （-1.52pp 时打印 326 个，实际应有约 115 个）。本函数把 below/above
+      拆成两个独立字段，调用方据此分别打印，不再混用。
+
+    ``derive()`` 内此函数只搬运原地计算，未改变任何数值与格式（2026-12-01）。
+    """
+    vals = sorted(r["erp_pp"] for r in erp_rows if r.get("erp_pp") is not None)
+    n = len(vals)
+    below = sum(1 for v in vals if v < cur)
+    return {
+        "n": n,
+        "date_start": erp_rows[0].get("date"),
+        "date_end": erp_rows[-1].get("date"),
+        "vmin": vals[0], "vmedian": vals[n // 2], "vmax": vals[-1],
+        "neg_pct": sum(1 for v in vals if v < 0) / n * 100,
+        "percentile": below / n * 100,
+        "below": below,
+        "above": n - below,
+    }
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         description="从指数证据包导出派生指标（支持 NDX / SPX，默认 NDX）")
@@ -282,29 +329,25 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
     print(f"  Beta {val['agg_beta']}（中位 {val['median_beta']}）；纳入 PE {val['n_pe_used']} 只，"
           f"剔除 {len(val['excluded_pe_tickers'])} 只 {val['excluded_pe_tickers']}")
 
-    # ★ 2026-09-23 修：ERP 历史序列是**共享缓存**（不属于任何一轮运行），已移到 `_cache/`。
-    #   此前读 `evidence/` ⇒ 搬缓存后此处直接 FileNotFoundError。
-    #   ⚠️ 教训：当年挪动共享文件时，用**字符串搜索**找消费者**漏掉了这种用变量拼路径的写法**。
-    _cache = EV.parent / "_cache"
-    _erp = (_cache if (_cache / "erp_history_sp500.json").exists()
-            else EV) / "erp_history_sp500.json"
+    # ★ 2026-12-01：缓存路径解析与百分位计算已搬到 `_resolve_erp_cache_path()`
+    #   / `_erp_percentile_stats()`（见上方，带完整历史修复说明）。
+    #   ⚠️ 这不是纯粹的"只搬不改"：缓存路径解析改为跟随 `base`（即本函数
+    #   已解析出的 ev_dir），不再硬编码读模块级 `EV` 常量——修复了与
+    #   `ev_dir` 参数脱节的耦合（上次建安全网时发现的那个坑）。
+    _erp = _resolve_erp_cache_path(base)
     if not _erp.exists():
         print(f"缺少 ERP 历史序列：{_erp}\n"
               f"（共享缓存应在 wb_analysis/_cache/；若缺失请跑 erp_context.py --append 重建）", file=sys.stderr)
         return 1
     erp_rows = json.loads(_erp.read_text(encoding="utf-8"))
-    vals = sorted(r["erp_pp"] for r in erp_rows if r.get("erp_pp") is not None)
     cur = ey - dgs10
-    below = sum(1 for v in vals if v < cur)
-    print(f"\n  【ERP 历史分布】基准=标普500 TTM PE(multpl)+FRED DGS10 月度，{len(vals)} 个观测")
-    print(f"    区间 {erp_rows[0].get('date')} ~ {erp_rows[-1].get('date')}")
-    print(f"    最低 {vals[0]:+.2f} / 中位 {vals[len(vals) // 2]:+.2f} / 最高 {vals[-1]:+.2f} pp")
-    print(f"    为负月份占比 {sum(1 for v in vals if v < 0) / len(vals) * 100:.1f}%")
-    # 分位口径：below = 历史观测中低于当前值的个数，故 below/n 越小 ⇒ 估值越贵。
-    # 2026-09-17 修正：原代码打印 `len(vals) - below`（即「高于当前值的观测数」）
-    # 却标注为「比它更低的观测」，两者矛盾（-1.52pp 时打印 326 个，实际应有约 115 个）。
-    print(f"    当前 {cur:+.2f}pp 处于第 {below / len(vals) * 100:.0f} 百分位（越低越贵）"
-          f"（比它更低的观测 {below} 个 / 更高的 {len(vals) - below} 个）")
+    _erp_stats = _erp_percentile_stats(erp_rows, cur)
+    print(f"\n  【ERP 历史分布】基准=标普500 TTM PE(multpl)+FRED DGS10 月度，{_erp_stats['n']} 个观测")
+    print(f"    区间 {_erp_stats['date_start']} ~ {_erp_stats['date_end']}")
+    print(f"    最低 {_erp_stats['vmin']:+.2f} / 中位 {_erp_stats['vmedian']:+.2f} / 最高 {_erp_stats['vmax']:+.2f} pp")
+    print(f"    为负月份占比 {_erp_stats['neg_pct']:.1f}%")
+    print(f"    当前 {cur:+.2f}pp 处于第 {_erp_stats['percentile']:.0f} 百分位（越低越贵）"
+          f"（比它更低的观测 {_erp_stats['below']} 个 / 更高的 {_erp_stats['above']} 个）")
 
     print("\n" + "=" * 74)
     print("F. 市场广度与结构")

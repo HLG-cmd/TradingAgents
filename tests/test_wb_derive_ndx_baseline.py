@@ -24,12 +24,12 @@
 from __future__ import annotations
 
 import difflib
+import json
 import shutil
 from pathlib import Path
 
 import pytest
 
-from wb_analysis import _derive_ndx as deriv_mod
 from wb_analysis._derive_ndx import derive
 
 FIXTURES = Path(__file__).parent / "fixtures" / "derive_ndx_baseline"
@@ -40,13 +40,14 @@ GOLDEN = FIXTURES / "expected_stdout.txt"
 
 
 @pytest.fixture()
-def evidence_tree(tmp_path, monkeypatch) -> Path:
+def evidence_tree(tmp_path) -> Path:
     """搭出 derive() 期望的目录形状：evidence/ 与同级 _cache/。
 
-    ⚠️ 必须同时 patch 模块常量 `EV`：`derive()` 里 ERP 缓存路径用的是
-    `EV.parent / "_cache"`（共享缓存的设计选择），**不跟随 `ev_dir` 参数**。
-    只传 `ev_dir` 而不改 `EV`，测试会去读项目真实的 `wb_analysis/_cache/`，
-    于是基准会随真实缓存按月增长而无征兆变红 —— 正是本文件要避免的事。
+    ★ 2026-12-01 起**不再** monkeypatch 模块常量 `EV`：ERP 缓存路径已改为跟随
+    `derive(ev_dir=…)`（见 `_resolve_erp_cache_path`）。此前必须 patch `EV`，
+    是因为旧实现硬编码 `EV.parent / "_cache"` 而不认参数。
+    去掉这层 patch 后，本组用例反而多了一层保护：若哪天耦合被改回去，
+    缓存查找会落到项目真实目录，基准立刻变红。
     """
     ev = tmp_path / "evidence"
     ev.mkdir()
@@ -55,7 +56,6 @@ def evidence_tree(tmp_path, monkeypatch) -> Path:
     cache = tmp_path / "_cache"
     cache.mkdir()
     shutil.copy(FIXTURES / ERP, cache / ERP)
-    monkeypatch.setattr(deriv_mod, "EV", ev)
     return ev
 
 
@@ -90,13 +90,41 @@ def test_baseline_stdout_is_byte_identical(evidence_tree, capsys):
 
 
 @pytest.mark.unit
-def test_missing_erp_cache_returns_1_and_never_reads_project_cache(tmp_path, monkeypatch, capsys):
-    """证明本测试只用夹具快照：临时目录无缓存时，必须报错而不是去读项目 `_cache/`。"""
+def test_missing_erp_cache_returns_1_and_never_reads_project_cache(tmp_path, capsys):
+    """证明本测试只用夹具快照：临时目录无缓存时，必须报错而不是去读项目 `_cache/`。
+
+    ★ 这条同时是「耦合探测器」：不 patch `EV` 的前提下若返回 0，说明缓存路径
+    又落回了项目真实目录（那里有 3000+ 条真实序列）。
+    """
     ev = tmp_path / "evidence"
     ev.mkdir()
     for name in (EV_MD, EV_JSON):
         shutil.copy(FIXTURES / name, ev / name)
-    monkeypatch.setattr(deriv_mod, "EV", ev)
 
     assert derive("NDX", "2026-11-09", ev_dir=ev) == 1
     assert "缺少 ERP 历史序列" in capsys.readouterr().err
+
+
+@pytest.mark.unit
+def test_erp_cache_resolution_follows_ev_dir_not_module_ev(tmp_path, capsys):
+    """行为变更验证：ERP 缓存必须跟随 `ev_dir`，而不是模块级 `EV`。
+
+    做法：**不** monkeypatch `EV`（它仍指向项目真实 `wb_analysis/evidence/`），
+    同时把夹具目录里的 ERP 序列缩成 3 条 —— 与项目真实缓存的 3000+ 条形成
+    可判别差异。若实现仍耦合 `EV`，这里会读到真实缓存并打印「3000+ 个观测」，
+    断言必然失败；只有真正跟随 `ev_dir` 时才会打印「3 个观测」。
+    """
+    ev = tmp_path / "evidence"
+    ev.mkdir()
+    for name in (EV_MD, EV_JSON):
+        shutil.copy(FIXTURES / name, ev / name)
+    cache = tmp_path / "_cache"
+    cache.mkdir()
+    tiny = [{"date": f"2026-{m:02d}-28", "erp_pp": float(m) - 2.0} for m in (1, 2, 3)]
+    (cache / ERP).write_text(json.dumps(tiny), encoding="utf-8")
+
+    assert derive("NDX", "2026-11-09", ev_dir=ev) == 0
+    out = capsys.readouterr().out
+
+    assert "3 个观测" in out, "未读到夹具缓存（可能回落到项目真实 _cache/）"
+    assert "区间 2026-01-28 ~ 2026-03-28" in out
