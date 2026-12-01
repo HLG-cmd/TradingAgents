@@ -636,6 +636,9 @@ BASELINE_K = "not DeepSeekLive"
 #   做 `when:Nd` 检索 + 本地 pubDate 硬过滤；锁「窗口外条目必弃」「窗口内 0 条必抛错」
 #   「无 pubDate 不放行」「标题去重」「期权报价页不算新闻」
 #   「news.json 补救副档有效且不改主通道状态」）。
+# 2026-12-01（第七笔）：1661 → 1665。依据＝为 `_derive_ndx.derive()` 建基准输出安全网，+4 项
+#   （`test_wb_derive_ndx_baseline.py`：夹具完整性/返回码/stdout 逐字节比对/ERP 缓存隔离）。
+#   夹具 150KB 固化在 `tests/fixtures/derive_ndx_baseline/`（`reports/` 被 gitignore，不能动态抽）。
 # 2026-12-01（第六笔）：1647 → 1661。依据＝P3 剩余两份，+14 项：
 #   `test_wb_writeback_analysis.py` 5（12 角色文件齐全才回写；缺文件拒绝且不落半成品；
 #   空白节仍落盘但返回 1；多 ticker 用 |= 累积返回码；奇数参数返回 2）
@@ -660,7 +663,7 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_wb_verify_report.py` 7 项（报告树反读校验器，此前零覆盖）
 #   `test_wb_verify_edgar_raw.py` 23 项（SEC 全量 companyfacts 复核，0% → 89%）
 #   `test_wb_index_valuation.py` 14 项（按市值加权的调和口径聚合，11% → 55%）
-BASELINE_PASSED = 1661
+BASELINE_PASSED = 1665
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

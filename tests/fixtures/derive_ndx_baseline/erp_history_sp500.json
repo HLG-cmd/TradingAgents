@@ -1,0 +1,3110 @@
+[
+  {
+    "date": "1990-01-01",
+    "pe": 15.13,
+    "earnings_yield_pct": 6.61,
+    "dgs10_pct": 8.21,
+    "erp_pp": -1.6
+  },
+  {
+    "date": "1990-02-01",
+    "pe": 14.97,
+    "earnings_yield_pct": 6.68,
+    "dgs10_pct": 8.47,
+    "erp_pp": -1.79
+  },
+  {
+    "date": "1990-03-01",
+    "pe": 15.62,
+    "earnings_yield_pct": 6.4,
+    "dgs10_pct": 8.59,
+    "erp_pp": -2.19
+  },
+  {
+    "date": "1990-04-01",
+    "pe": 15.7,
+    "earnings_yield_pct": 6.37,
+    "dgs10_pct": 8.79,
+    "erp_pp": -2.42
+  },
+  {
+    "date": "1990-05-01",
+    "pe": 16.37,
+    "earnings_yield_pct": 6.11,
+    "dgs10_pct": 8.76,
+    "erp_pp": -2.65
+  },
+  {
+    "date": "1990-06-01",
+    "pe": 16.95,
+    "earnings_yield_pct": 5.9,
+    "dgs10_pct": 8.48,
+    "erp_pp": -2.58
+  },
+  {
+    "date": "1990-07-01",
+    "pe": 16.81,
+    "earnings_yield_pct": 5.95,
+    "dgs10_pct": 8.47,
+    "erp_pp": -2.52
+  },
+  {
+    "date": "1990-08-01",
+    "pe": 15.33,
+    "earnings_yield_pct": 6.52,
+    "dgs10_pct": 8.75,
+    "erp_pp": -2.23
+  },
+  {
+    "date": "1990-09-01",
+    "pe": 14.51,
+    "earnings_yield_pct": 6.89,
+    "dgs10_pct": 8.89,
+    "erp_pp": -2.0
+  },
+  {
+    "date": "1990-10-01",
+    "pe": 14.21,
+    "earnings_yield_pct": 7.04,
+    "dgs10_pct": 8.72,
+    "erp_pp": -1.68
+  },
+  {
+    "date": "1990-11-01",
+    "pe": 14.68,
+    "earnings_yield_pct": 6.81,
+    "dgs10_pct": 8.39,
+    "erp_pp": -1.58
+  },
+  {
+    "date": "1990-12-01",
+    "pe": 15.41,
+    "earnings_yield_pct": 6.49,
+    "dgs10_pct": 8.07,
+    "erp_pp": -1.59
+  },
+  {
+    "date": "1991-01-01",
+    "pe": 15.35,
+    "earnings_yield_pct": 6.51,
+    "dgs10_pct": 8.09,
+    "erp_pp": -1.58
+  },
+  {
+    "date": "1991-02-01",
+    "pe": 17.19,
+    "earnings_yield_pct": 5.82,
+    "dgs10_pct": 7.85,
+    "erp_pp": -2.04
+  },
+  {
+    "date": "1991-03-01",
+    "pe": 17.78,
+    "earnings_yield_pct": 5.62,
+    "dgs10_pct": 8.11,
+    "erp_pp": -2.49
+  },
+  {
+    "date": "1991-04-01",
+    "pe": 18.58,
+    "earnings_yield_pct": 5.38,
+    "dgs10_pct": 8.04,
+    "erp_pp": -2.66
+  },
+  {
+    "date": "1991-05-01",
+    "pe": 18.98,
+    "earnings_yield_pct": 5.27,
+    "dgs10_pct": 8.07,
+    "erp_pp": -2.8
+  },
+  {
+    "date": "1991-06-01",
+    "pe": 19.49,
+    "earnings_yield_pct": 5.13,
+    "dgs10_pct": 8.28,
+    "erp_pp": -3.15
+  },
+  {
+    "date": "1991-07-01",
+    "pe": 20.14,
+    "earnings_yield_pct": 4.97,
+    "dgs10_pct": 8.27,
+    "erp_pp": -3.31
+  },
+  {
+    "date": "1991-08-01",
+    "pe": 21.22,
+    "earnings_yield_pct": 4.71,
+    "dgs10_pct": 7.9,
+    "erp_pp": -3.19
+  },
+  {
+    "date": "1991-09-01",
+    "pe": 21.73,
+    "earnings_yield_pct": 4.6,
+    "dgs10_pct": 7.65,
+    "erp_pp": -3.05
+  },
+  {
+    "date": "1991-10-01",
+    "pe": 22.49,
+    "earnings_yield_pct": 4.45,
+    "dgs10_pct": 7.53,
+    "erp_pp": -3.08
+  },
+  {
+    "date": "1991-11-01",
+    "pe": 23.27,
+    "earnings_yield_pct": 4.3,
+    "dgs10_pct": 7.42,
+    "erp_pp": -3.12
+  },
+  {
+    "date": "1991-12-01",
+    "pe": 24.33,
+    "earnings_yield_pct": 4.11,
+    "dgs10_pct": 7.09,
+    "erp_pp": -2.98
+  },
+  {
+    "date": "1992-01-01",
+    "pe": 25.93,
+    "earnings_yield_pct": 3.86,
+    "dgs10_pct": 7.03,
+    "erp_pp": -3.18
+  },
+  {
+    "date": "1992-02-01",
+    "pe": 25.6,
+    "earnings_yield_pct": 3.91,
+    "dgs10_pct": 7.34,
+    "erp_pp": -3.43
+  },
+  {
+    "date": "1992-03-01",
+    "pe": 25.16,
+    "earnings_yield_pct": 3.97,
+    "dgs10_pct": 7.54,
+    "erp_pp": -3.57
+  },
+  {
+    "date": "1992-04-01",
+    "pe": 24.73,
+    "earnings_yield_pct": 4.04,
+    "dgs10_pct": 7.48,
+    "erp_pp": -3.44
+  },
+  {
+    "date": "1992-05-01",
+    "pe": 24.75,
+    "earnings_yield_pct": 4.04,
+    "dgs10_pct": 7.39,
+    "erp_pp": -3.35
+  },
+  {
+    "date": "1992-06-01",
+    "pe": 23.95,
+    "earnings_yield_pct": 4.18,
+    "dgs10_pct": 7.26,
+    "erp_pp": -3.09
+  },
+  {
+    "date": "1992-07-01",
+    "pe": 23.88,
+    "earnings_yield_pct": 4.19,
+    "dgs10_pct": 6.84,
+    "erp_pp": -2.66
+  },
+  {
+    "date": "1992-08-01",
+    "pe": 23.6,
+    "earnings_yield_pct": 4.24,
+    "dgs10_pct": 6.59,
+    "erp_pp": -2.35
+  },
+  {
+    "date": "1992-09-01",
+    "pe": 23.2,
+    "earnings_yield_pct": 4.31,
+    "dgs10_pct": 6.42,
+    "erp_pp": -2.1
+  },
+  {
+    "date": "1992-10-01",
+    "pe": 22.43,
+    "earnings_yield_pct": 4.46,
+    "dgs10_pct": 6.59,
+    "erp_pp": -2.13
+  },
+  {
+    "date": "1992-11-01",
+    "pe": 22.56,
+    "earnings_yield_pct": 4.43,
+    "dgs10_pct": 6.87,
+    "erp_pp": -2.44
+  },
+  {
+    "date": "1992-12-01",
+    "pe": 22.82,
+    "earnings_yield_pct": 4.38,
+    "dgs10_pct": 6.77,
+    "erp_pp": -2.39
+  },
+  {
+    "date": "1993-01-01",
+    "pe": 22.5,
+    "earnings_yield_pct": 4.44,
+    "dgs10_pct": 6.6,
+    "erp_pp": -2.16
+  },
+  {
+    "date": "1993-02-01",
+    "pe": 22.55,
+    "earnings_yield_pct": 4.43,
+    "dgs10_pct": 6.26,
+    "erp_pp": -1.82
+  },
+  {
+    "date": "1993-03-01",
+    "pe": 22.69,
+    "earnings_yield_pct": 4.41,
+    "dgs10_pct": 5.98,
+    "erp_pp": -1.57
+  },
+  {
+    "date": "1993-04-01",
+    "pe": 22.53,
+    "earnings_yield_pct": 4.44,
+    "dgs10_pct": 5.97,
+    "erp_pp": -1.53
+  },
+  {
+    "date": "1993-05-01",
+    "pe": 22.83,
+    "earnings_yield_pct": 4.38,
+    "dgs10_pct": 6.04,
+    "erp_pp": -1.66
+  },
+  {
+    "date": "1993-06-01",
+    "pe": 23.18,
+    "earnings_yield_pct": 4.31,
+    "dgs10_pct": 5.96,
+    "erp_pp": -1.65
+  },
+  {
+    "date": "1993-07-01",
+    "pe": 22.72,
+    "earnings_yield_pct": 4.4,
+    "dgs10_pct": 5.81,
+    "erp_pp": -1.4
+  },
+  {
+    "date": "1993-08-01",
+    "pe": 22.65,
+    "earnings_yield_pct": 4.42,
+    "dgs10_pct": 5.68,
+    "erp_pp": -1.26
+  },
+  {
+    "date": "1993-09-01",
+    "pe": 22.5,
+    "earnings_yield_pct": 4.44,
+    "dgs10_pct": 5.36,
+    "erp_pp": -0.92
+  },
+  {
+    "date": "1993-10-01",
+    "pe": 22.19,
+    "earnings_yield_pct": 4.51,
+    "dgs10_pct": 5.33,
+    "erp_pp": -0.83
+  },
+  {
+    "date": "1993-11-01",
+    "pe": 21.63,
+    "earnings_yield_pct": 4.62,
+    "dgs10_pct": 5.72,
+    "erp_pp": -1.1
+  },
+  {
+    "date": "1993-12-01",
+    "pe": 21.29,
+    "earnings_yield_pct": 4.7,
+    "dgs10_pct": 5.77,
+    "erp_pp": -1.08
+  },
+  {
+    "date": "1994-01-01",
+    "pe": 21.34,
+    "earnings_yield_pct": 4.69,
+    "dgs10_pct": 5.75,
+    "erp_pp": -1.06
+  },
+  {
+    "date": "1994-02-01",
+    "pe": 21.02,
+    "earnings_yield_pct": 4.76,
+    "dgs10_pct": 5.97,
+    "erp_pp": -1.22
+  },
+  {
+    "date": "1994-03-01",
+    "pe": 20.42,
+    "earnings_yield_pct": 4.9,
+    "dgs10_pct": 6.48,
+    "erp_pp": -1.59
+  },
+  {
+    "date": "1994-04-01",
+    "pe": 19.0,
+    "earnings_yield_pct": 5.26,
+    "dgs10_pct": 6.97,
+    "erp_pp": -1.71
+  },
+  {
+    "date": "1994-05-01",
+    "pe": 18.5,
+    "earnings_yield_pct": 5.41,
+    "dgs10_pct": 7.18,
+    "erp_pp": -1.78
+  },
+  {
+    "date": "1994-06-01",
+    "pe": 18.05,
+    "earnings_yield_pct": 5.54,
+    "dgs10_pct": 7.1,
+    "erp_pp": -1.56
+  },
+  {
+    "date": "1994-07-01",
+    "pe": 17.42,
+    "earnings_yield_pct": 5.74,
+    "dgs10_pct": 7.3,
+    "erp_pp": -1.56
+  },
+  {
+    "date": "1994-08-01",
+    "pe": 17.44,
+    "earnings_yield_pct": 5.73,
+    "dgs10_pct": 7.24,
+    "erp_pp": -1.5
+  },
+  {
+    "date": "1994-09-01",
+    "pe": 17.09,
+    "earnings_yield_pct": 5.85,
+    "dgs10_pct": 7.46,
+    "erp_pp": -1.61
+  },
+  {
+    "date": "1994-10-01",
+    "pe": 16.32,
+    "earnings_yield_pct": 6.13,
+    "dgs10_pct": 7.74,
+    "erp_pp": -1.62
+  },
+  {
+    "date": "1994-11-01",
+    "pe": 15.62,
+    "earnings_yield_pct": 6.4,
+    "dgs10_pct": 7.96,
+    "erp_pp": -1.55
+  },
+  {
+    "date": "1994-12-01",
+    "pe": 14.88,
+    "earnings_yield_pct": 6.72,
+    "dgs10_pct": 7.81,
+    "erp_pp": -1.09
+  },
+  {
+    "date": "1995-01-01",
+    "pe": 14.89,
+    "earnings_yield_pct": 6.72,
+    "dgs10_pct": 7.78,
+    "erp_pp": -1.06
+  },
+  {
+    "date": "1995-02-01",
+    "pe": 15.11,
+    "earnings_yield_pct": 6.62,
+    "dgs10_pct": 7.47,
+    "erp_pp": -0.85
+  },
+  {
+    "date": "1995-03-01",
+    "pe": 15.15,
+    "earnings_yield_pct": 6.6,
+    "dgs10_pct": 7.2,
+    "erp_pp": -0.6
+  },
+  {
+    "date": "1995-04-01",
+    "pe": 15.31,
+    "earnings_yield_pct": 6.53,
+    "dgs10_pct": 7.06,
+    "erp_pp": -0.53
+  },
+  {
+    "date": "1995-05-01",
+    "pe": 15.5,
+    "earnings_yield_pct": 6.45,
+    "dgs10_pct": 6.63,
+    "erp_pp": -0.18
+  },
+  {
+    "date": "1995-06-01",
+    "pe": 15.67,
+    "earnings_yield_pct": 6.38,
+    "dgs10_pct": 6.17,
+    "erp_pp": 0.21
+  },
+  {
+    "date": "1995-07-01",
+    "pe": 16.07,
+    "earnings_yield_pct": 6.22,
+    "dgs10_pct": 6.28,
+    "erp_pp": -0.06
+  },
+  {
+    "date": "1995-08-01",
+    "pe": 16.01,
+    "earnings_yield_pct": 6.25,
+    "dgs10_pct": 6.49,
+    "erp_pp": -0.24
+  },
+  {
+    "date": "1995-09-01",
+    "pe": 16.45,
+    "earnings_yield_pct": 6.08,
+    "dgs10_pct": 6.2,
+    "erp_pp": -0.12
+  },
+  {
+    "date": "1995-10-01",
+    "pe": 16.76,
+    "earnings_yield_pct": 5.97,
+    "dgs10_pct": 6.04,
+    "erp_pp": -0.08
+  },
+  {
+    "date": "1995-11-01",
+    "pe": 17.33,
+    "earnings_yield_pct": 5.77,
+    "dgs10_pct": 5.93,
+    "erp_pp": -0.16
+  },
+  {
+    "date": "1995-12-01",
+    "pe": 18.1,
+    "earnings_yield_pct": 5.52,
+    "dgs10_pct": 5.71,
+    "erp_pp": -0.19
+  },
+  {
+    "date": "1996-01-01",
+    "pe": 18.08,
+    "earnings_yield_pct": 5.53,
+    "dgs10_pct": 5.65,
+    "erp_pp": -0.12
+  },
+  {
+    "date": "1996-02-01",
+    "pe": 19.1,
+    "earnings_yield_pct": 5.24,
+    "dgs10_pct": 5.81,
+    "erp_pp": -0.57
+  },
+  {
+    "date": "1996-03-01",
+    "pe": 19.01,
+    "earnings_yield_pct": 5.26,
+    "dgs10_pct": 6.27,
+    "erp_pp": -1.01
+  },
+  {
+    "date": "1996-04-01",
+    "pe": 18.85,
+    "earnings_yield_pct": 5.31,
+    "dgs10_pct": 6.51,
+    "erp_pp": -1.21
+  },
+  {
+    "date": "1996-05-01",
+    "pe": 19.1,
+    "earnings_yield_pct": 5.24,
+    "dgs10_pct": 6.74,
+    "erp_pp": -1.5
+  },
+  {
+    "date": "1996-06-01",
+    "pe": 19.15,
+    "earnings_yield_pct": 5.22,
+    "dgs10_pct": 6.91,
+    "erp_pp": -1.69
+  },
+  {
+    "date": "1996-07-01",
+    "pe": 18.26,
+    "earnings_yield_pct": 5.48,
+    "dgs10_pct": 6.87,
+    "erp_pp": -1.39
+  },
+  {
+    "date": "1996-08-01",
+    "pe": 18.6,
+    "earnings_yield_pct": 5.38,
+    "dgs10_pct": 6.64,
+    "erp_pp": -1.26
+  },
+  {
+    "date": "1996-09-01",
+    "pe": 18.75,
+    "earnings_yield_pct": 5.33,
+    "dgs10_pct": 6.83,
+    "erp_pp": -1.5
+  },
+  {
+    "date": "1996-10-01",
+    "pe": 19.0,
+    "earnings_yield_pct": 5.26,
+    "dgs10_pct": 6.53,
+    "erp_pp": -1.27
+  },
+  {
+    "date": "1996-11-01",
+    "pe": 19.45,
+    "earnings_yield_pct": 5.14,
+    "dgs10_pct": 6.2,
+    "erp_pp": -1.06
+  },
+  {
+    "date": "1996-12-01",
+    "pe": 19.19,
+    "earnings_yield_pct": 5.21,
+    "dgs10_pct": 6.3,
+    "erp_pp": -1.09
+  },
+  {
+    "date": "1997-01-01",
+    "pe": 19.53,
+    "earnings_yield_pct": 5.12,
+    "dgs10_pct": 6.58,
+    "erp_pp": -1.46
+  },
+  {
+    "date": "1997-02-01",
+    "pe": 20.09,
+    "earnings_yield_pct": 4.98,
+    "dgs10_pct": 6.42,
+    "erp_pp": -1.44
+  },
+  {
+    "date": "1997-03-01",
+    "pe": 19.69,
+    "earnings_yield_pct": 5.08,
+    "dgs10_pct": 6.69,
+    "erp_pp": -1.62
+  },
+  {
+    "date": "1997-04-01",
+    "pe": 18.94,
+    "earnings_yield_pct": 5.28,
+    "dgs10_pct": 6.89,
+    "erp_pp": -1.61
+  },
+  {
+    "date": "1997-05-01",
+    "pe": 20.6,
+    "earnings_yield_pct": 4.85,
+    "dgs10_pct": 6.71,
+    "erp_pp": -1.86
+  },
+  {
+    "date": "1997-06-01",
+    "pe": 21.61,
+    "earnings_yield_pct": 4.63,
+    "dgs10_pct": 6.49,
+    "erp_pp": -1.87
+  },
+  {
+    "date": "1997-07-01",
+    "pe": 22.8,
+    "earnings_yield_pct": 4.39,
+    "dgs10_pct": 6.22,
+    "erp_pp": -1.83
+  },
+  {
+    "date": "1997-08-01",
+    "pe": 22.83,
+    "earnings_yield_pct": 4.38,
+    "dgs10_pct": 6.3,
+    "erp_pp": -1.92
+  },
+  {
+    "date": "1997-09-01",
+    "pe": 23.06,
+    "earnings_yield_pct": 4.34,
+    "dgs10_pct": 6.21,
+    "erp_pp": -1.87
+  },
+  {
+    "date": "1997-10-01",
+    "pe": 23.58,
+    "earnings_yield_pct": 4.24,
+    "dgs10_pct": 6.03,
+    "erp_pp": -1.79
+  },
+  {
+    "date": "1997-11-01",
+    "pe": 23.46,
+    "earnings_yield_pct": 4.26,
+    "dgs10_pct": 5.88,
+    "erp_pp": -1.61
+  },
+  {
+    "date": "1997-12-01",
+    "pe": 24.23,
+    "earnings_yield_pct": 4.13,
+    "dgs10_pct": 5.81,
+    "erp_pp": -1.68
+  },
+  {
+    "date": "1998-01-01",
+    "pe": 24.29,
+    "earnings_yield_pct": 4.12,
+    "dgs10_pct": 5.54,
+    "erp_pp": -1.43
+  },
+  {
+    "date": "1998-02-01",
+    "pe": 25.85,
+    "earnings_yield_pct": 3.87,
+    "dgs10_pct": 5.57,
+    "erp_pp": -1.71
+  },
+  {
+    "date": "1998-03-01",
+    "pe": 27.23,
+    "earnings_yield_pct": 3.67,
+    "dgs10_pct": 5.65,
+    "erp_pp": -1.97
+  },
+  {
+    "date": "1998-04-01",
+    "pe": 28.26,
+    "earnings_yield_pct": 3.54,
+    "dgs10_pct": 5.64,
+    "erp_pp": -2.1
+  },
+  {
+    "date": "1998-05-01",
+    "pe": 28.3,
+    "earnings_yield_pct": 3.53,
+    "dgs10_pct": 5.65,
+    "erp_pp": -2.12
+  },
+  {
+    "date": "1998-06-01",
+    "pe": 28.44,
+    "earnings_yield_pct": 3.52,
+    "dgs10_pct": 5.5,
+    "erp_pp": -1.98
+  },
+  {
+    "date": "1998-07-01",
+    "pe": 29.9,
+    "earnings_yield_pct": 3.34,
+    "dgs10_pct": 5.46,
+    "erp_pp": -2.12
+  },
+  {
+    "date": "1998-08-01",
+    "pe": 28.0,
+    "earnings_yield_pct": 3.57,
+    "dgs10_pct": 5.34,
+    "erp_pp": -1.77
+  },
+  {
+    "date": "1998-09-01",
+    "pe": 26.8,
+    "earnings_yield_pct": 3.73,
+    "dgs10_pct": 4.81,
+    "erp_pp": -1.08
+  },
+  {
+    "date": "1998-10-01",
+    "pe": 27.2,
+    "earnings_yield_pct": 3.68,
+    "dgs10_pct": 4.53,
+    "erp_pp": -0.85
+  },
+  {
+    "date": "1998-11-01",
+    "pe": 30.25,
+    "earnings_yield_pct": 3.31,
+    "dgs10_pct": 4.83,
+    "erp_pp": -1.52
+  },
+  {
+    "date": "1998-12-01",
+    "pe": 31.56,
+    "earnings_yield_pct": 3.17,
+    "dgs10_pct": 4.64,
+    "erp_pp": -1.48
+  },
+  {
+    "date": "1999-01-01",
+    "pe": 32.92,
+    "earnings_yield_pct": 3.04,
+    "dgs10_pct": 4.72,
+    "erp_pp": -1.68
+  },
+  {
+    "date": "1999-02-01",
+    "pe": 32.67,
+    "earnings_yield_pct": 3.06,
+    "dgs10_pct": 5.0,
+    "erp_pp": -1.94
+  },
+  {
+    "date": "1999-03-01",
+    "pe": 33.39,
+    "earnings_yield_pct": 2.99,
+    "dgs10_pct": 5.23,
+    "erp_pp": -2.24
+  },
+  {
+    "date": "1999-04-01",
+    "pe": 34.0,
+    "earnings_yield_pct": 2.94,
+    "dgs10_pct": 5.18,
+    "erp_pp": -2.24
+  },
+  {
+    "date": "1999-05-01",
+    "pe": 33.19,
+    "earnings_yield_pct": 3.01,
+    "dgs10_pct": 5.54,
+    "erp_pp": -2.53
+  },
+  {
+    "date": "1999-06-01",
+    "pe": 32.24,
+    "earnings_yield_pct": 3.1,
+    "dgs10_pct": 5.9,
+    "erp_pp": -2.8
+  },
+  {
+    "date": "1999-07-01",
+    "pe": 32.88,
+    "earnings_yield_pct": 3.04,
+    "dgs10_pct": 5.79,
+    "erp_pp": -2.75
+  },
+  {
+    "date": "1999-08-01",
+    "pe": 30.89,
+    "earnings_yield_pct": 3.24,
+    "dgs10_pct": 5.94,
+    "erp_pp": -2.7
+  },
+  {
+    "date": "1999-09-01",
+    "pe": 29.99,
+    "earnings_yield_pct": 3.33,
+    "dgs10_pct": 5.92,
+    "erp_pp": -2.58
+  },
+  {
+    "date": "1999-10-01",
+    "pe": 28.66,
+    "earnings_yield_pct": 3.49,
+    "dgs10_pct": 6.11,
+    "erp_pp": -2.62
+  },
+  {
+    "date": "1999-11-01",
+    "pe": 29.74,
+    "earnings_yield_pct": 3.36,
+    "dgs10_pct": 6.03,
+    "erp_pp": -2.67
+  },
+  {
+    "date": "1999-12-01",
+    "pe": 29.66,
+    "earnings_yield_pct": 3.37,
+    "dgs10_pct": 6.28,
+    "erp_pp": -2.9
+  },
+  {
+    "date": "2000-01-01",
+    "pe": 29.04,
+    "earnings_yield_pct": 3.44,
+    "dgs10_pct": 6.66,
+    "erp_pp": -3.22
+  },
+  {
+    "date": "2000-02-01",
+    "pe": 27.76,
+    "earnings_yield_pct": 3.6,
+    "dgs10_pct": 6.52,
+    "erp_pp": -2.92
+  },
+  {
+    "date": "2000-03-01",
+    "pe": 28.31,
+    "earnings_yield_pct": 3.53,
+    "dgs10_pct": 6.26,
+    "erp_pp": -2.72
+  },
+  {
+    "date": "2000-04-01",
+    "pe": 28.5,
+    "earnings_yield_pct": 3.51,
+    "dgs10_pct": 5.99,
+    "erp_pp": -2.48
+  },
+  {
+    "date": "2000-05-01",
+    "pe": 27.49,
+    "earnings_yield_pct": 3.64,
+    "dgs10_pct": 6.44,
+    "erp_pp": -2.8
+  },
+  {
+    "date": "2000-06-01",
+    "pe": 28.16,
+    "earnings_yield_pct": 3.55,
+    "dgs10_pct": 6.1,
+    "erp_pp": -2.55
+  },
+  {
+    "date": "2000-07-01",
+    "pe": 28.05,
+    "earnings_yield_pct": 3.57,
+    "dgs10_pct": 6.05,
+    "erp_pp": -2.49
+  },
+  {
+    "date": "2000-08-01",
+    "pe": 27.97,
+    "earnings_yield_pct": 3.58,
+    "dgs10_pct": 5.83,
+    "erp_pp": -2.25
+  },
+  {
+    "date": "2000-09-01",
+    "pe": 27.34,
+    "earnings_yield_pct": 3.66,
+    "dgs10_pct": 5.8,
+    "erp_pp": -2.14
+  },
+  {
+    "date": "2000-10-01",
+    "pe": 26.5,
+    "earnings_yield_pct": 3.77,
+    "dgs10_pct": 5.74,
+    "erp_pp": -1.96
+  },
+  {
+    "date": "2000-11-01",
+    "pe": 26.9,
+    "earnings_yield_pct": 3.72,
+    "dgs10_pct": 5.72,
+    "erp_pp": -2.0
+  },
+  {
+    "date": "2000-12-01",
+    "pe": 26.62,
+    "earnings_yield_pct": 3.76,
+    "dgs10_pct": 5.24,
+    "erp_pp": -1.48
+  },
+  {
+    "date": "2001-01-01",
+    "pe": 27.55,
+    "earnings_yield_pct": 3.63,
+    "dgs10_pct": 5.16,
+    "erp_pp": -1.53
+  },
+  {
+    "date": "2001-02-01",
+    "pe": 27.81,
+    "earnings_yield_pct": 3.6,
+    "dgs10_pct": 5.1,
+    "erp_pp": -1.5
+  },
+  {
+    "date": "2001-03-01",
+    "pe": 26.1,
+    "earnings_yield_pct": 3.83,
+    "dgs10_pct": 4.89,
+    "erp_pp": -1.05
+  },
+  {
+    "date": "2001-04-01",
+    "pe": 27.96,
+    "earnings_yield_pct": 3.58,
+    "dgs10_pct": 5.14,
+    "erp_pp": -1.56
+  },
+  {
+    "date": "2001-05-01",
+    "pe": 32.02,
+    "earnings_yield_pct": 3.12,
+    "dgs10_pct": 5.39,
+    "erp_pp": -2.27
+  },
+  {
+    "date": "2001-06-01",
+    "pe": 33.67,
+    "earnings_yield_pct": 2.97,
+    "dgs10_pct": 5.28,
+    "erp_pp": -2.31
+  },
+  {
+    "date": "2001-07-01",
+    "pe": 35.46,
+    "earnings_yield_pct": 2.82,
+    "dgs10_pct": 5.24,
+    "erp_pp": -2.42
+  },
+  {
+    "date": "2001-08-01",
+    "pe": 37.85,
+    "earnings_yield_pct": 2.64,
+    "dgs10_pct": 4.97,
+    "erp_pp": -2.33
+  },
+  {
+    "date": "2001-09-01",
+    "pe": 36.9,
+    "earnings_yield_pct": 2.71,
+    "dgs10_pct": 4.73,
+    "erp_pp": -2.02
+  },
+  {
+    "date": "2001-10-01",
+    "pe": 39.72,
+    "earnings_yield_pct": 2.52,
+    "dgs10_pct": 4.57,
+    "erp_pp": -2.05
+  },
+  {
+    "date": "2001-11-01",
+    "pe": 43.62,
+    "earnings_yield_pct": 2.29,
+    "dgs10_pct": 4.65,
+    "erp_pp": -2.36
+  },
+  {
+    "date": "2001-12-01",
+    "pe": 46.37,
+    "earnings_yield_pct": 2.16,
+    "dgs10_pct": 5.09,
+    "erp_pp": -2.93
+  },
+  {
+    "date": "2002-01-01",
+    "pe": 46.17,
+    "earnings_yield_pct": 2.17,
+    "dgs10_pct": 5.04,
+    "erp_pp": -2.87
+  },
+  {
+    "date": "2002-02-01",
+    "pe": 44.57,
+    "earnings_yield_pct": 2.24,
+    "dgs10_pct": 4.91,
+    "erp_pp": -2.67
+  },
+  {
+    "date": "2002-03-01",
+    "pe": 46.71,
+    "earnings_yield_pct": 2.14,
+    "dgs10_pct": 5.28,
+    "erp_pp": -3.14
+  },
+  {
+    "date": "2002-04-01",
+    "pe": 43.81,
+    "earnings_yield_pct": 2.28,
+    "dgs10_pct": 5.21,
+    "erp_pp": -2.93
+  },
+  {
+    "date": "2002-05-01",
+    "pe": 41.41,
+    "earnings_yield_pct": 2.41,
+    "dgs10_pct": 5.16,
+    "erp_pp": -2.75
+  },
+  {
+    "date": "2002-06-01",
+    "pe": 37.92,
+    "earnings_yield_pct": 2.64,
+    "dgs10_pct": 4.93,
+    "erp_pp": -2.29
+  },
+  {
+    "date": "2002-07-01",
+    "pe": 32.46,
+    "earnings_yield_pct": 3.08,
+    "dgs10_pct": 4.65,
+    "erp_pp": -1.57
+  },
+  {
+    "date": "2002-08-01",
+    "pe": 31.53,
+    "earnings_yield_pct": 3.17,
+    "dgs10_pct": 4.26,
+    "erp_pp": -1.09
+  },
+  {
+    "date": "2002-09-01",
+    "pe": 28.89,
+    "earnings_yield_pct": 3.46,
+    "dgs10_pct": 3.87,
+    "erp_pp": -0.41
+  },
+  {
+    "date": "2002-10-01",
+    "pe": 29.24,
+    "earnings_yield_pct": 3.42,
+    "dgs10_pct": 3.94,
+    "erp_pp": -0.52
+  },
+  {
+    "date": "2002-11-01",
+    "pe": 32.03,
+    "earnings_yield_pct": 3.12,
+    "dgs10_pct": 4.05,
+    "erp_pp": -0.93
+  },
+  {
+    "date": "2002-12-01",
+    "pe": 32.59,
+    "earnings_yield_pct": 3.07,
+    "dgs10_pct": 4.03,
+    "erp_pp": -0.96
+  },
+  {
+    "date": "2003-01-01",
+    "pe": 31.43,
+    "earnings_yield_pct": 3.18,
+    "dgs10_pct": 4.05,
+    "erp_pp": -0.87
+  },
+  {
+    "date": "2003-02-01",
+    "pe": 28.46,
+    "earnings_yield_pct": 3.51,
+    "dgs10_pct": 3.9,
+    "erp_pp": -0.39
+  },
+  {
+    "date": "2003-03-01",
+    "pe": 27.92,
+    "earnings_yield_pct": 3.58,
+    "dgs10_pct": 3.81,
+    "erp_pp": -0.23
+  },
+  {
+    "date": "2003-04-01",
+    "pe": 28.05,
+    "earnings_yield_pct": 3.57,
+    "dgs10_pct": 3.96,
+    "erp_pp": -0.39
+  },
+  {
+    "date": "2003-05-01",
+    "pe": 28.24,
+    "earnings_yield_pct": 3.54,
+    "dgs10_pct": 3.57,
+    "erp_pp": -0.03
+  },
+  {
+    "date": "2003-06-01",
+    "pe": 28.6,
+    "earnings_yield_pct": 3.5,
+    "dgs10_pct": 3.33,
+    "erp_pp": 0.16
+  },
+  {
+    "date": "2003-07-01",
+    "pe": 27.65,
+    "earnings_yield_pct": 3.62,
+    "dgs10_pct": 3.98,
+    "erp_pp": -0.36
+  },
+  {
+    "date": "2003-08-01",
+    "pe": 26.57,
+    "earnings_yield_pct": 3.76,
+    "dgs10_pct": 4.45,
+    "erp_pp": -0.68
+  },
+  {
+    "date": "2003-09-01",
+    "pe": 26.42,
+    "earnings_yield_pct": 3.79,
+    "dgs10_pct": 4.27,
+    "erp_pp": -0.49
+  },
+  {
+    "date": "2003-10-01",
+    "pe": 24.75,
+    "earnings_yield_pct": 4.04,
+    "dgs10_pct": 4.29,
+    "erp_pp": -0.25
+  },
+  {
+    "date": "2003-11-01",
+    "pe": 23.15,
+    "earnings_yield_pct": 4.32,
+    "dgs10_pct": 4.3,
+    "erp_pp": 0.02
+  },
+  {
+    "date": "2003-12-01",
+    "pe": 22.17,
+    "earnings_yield_pct": 4.51,
+    "dgs10_pct": 4.27,
+    "erp_pp": 0.24
+  },
+  {
+    "date": "2004-01-01",
+    "pe": 22.73,
+    "earnings_yield_pct": 4.4,
+    "dgs10_pct": 4.15,
+    "erp_pp": 0.25
+  },
+  {
+    "date": "2004-02-01",
+    "pe": 22.46,
+    "earnings_yield_pct": 4.45,
+    "dgs10_pct": 4.08,
+    "erp_pp": 0.37
+  },
+  {
+    "date": "2004-03-01",
+    "pe": 21.61,
+    "earnings_yield_pct": 4.63,
+    "dgs10_pct": 3.83,
+    "erp_pp": 0.8
+  },
+  {
+    "date": "2004-04-01",
+    "pe": 21.23,
+    "earnings_yield_pct": 4.71,
+    "dgs10_pct": 4.35,
+    "erp_pp": 0.36
+  },
+  {
+    "date": "2004-05-01",
+    "pe": 20.14,
+    "earnings_yield_pct": 4.97,
+    "dgs10_pct": 4.72,
+    "erp_pp": 0.25
+  },
+  {
+    "date": "2004-06-01",
+    "pe": 20.17,
+    "earnings_yield_pct": 4.96,
+    "dgs10_pct": 4.73,
+    "erp_pp": 0.22
+  },
+  {
+    "date": "2004-07-01",
+    "pe": 19.51,
+    "earnings_yield_pct": 5.13,
+    "dgs10_pct": 4.5,
+    "erp_pp": 0.63
+  },
+  {
+    "date": "2004-08-01",
+    "pe": 19.03,
+    "earnings_yield_pct": 5.25,
+    "dgs10_pct": 4.28,
+    "erp_pp": 0.97
+  },
+  {
+    "date": "2004-09-01",
+    "pe": 19.35,
+    "earnings_yield_pct": 5.17,
+    "dgs10_pct": 4.13,
+    "erp_pp": 1.04
+  },
+  {
+    "date": "2004-10-01",
+    "pe": 19.25,
+    "earnings_yield_pct": 5.19,
+    "dgs10_pct": 4.1,
+    "erp_pp": 1.1
+  },
+  {
+    "date": "2004-11-01",
+    "pe": 20.05,
+    "earnings_yield_pct": 4.99,
+    "dgs10_pct": 4.19,
+    "erp_pp": 0.79
+  },
+  {
+    "date": "2004-12-01",
+    "pe": 20.48,
+    "earnings_yield_pct": 4.88,
+    "dgs10_pct": 4.23,
+    "erp_pp": 0.65
+  },
+  {
+    "date": "2005-01-01",
+    "pe": 19.99,
+    "earnings_yield_pct": 5.0,
+    "dgs10_pct": 4.22,
+    "erp_pp": 0.78
+  },
+  {
+    "date": "2005-02-01",
+    "pe": 20.11,
+    "earnings_yield_pct": 4.97,
+    "dgs10_pct": 4.17,
+    "erp_pp": 0.81
+  },
+  {
+    "date": "2005-03-01",
+    "pe": 19.84,
+    "earnings_yield_pct": 5.04,
+    "dgs10_pct": 4.5,
+    "erp_pp": 0.54
+  },
+  {
+    "date": "2005-04-01",
+    "pe": 19.02,
+    "earnings_yield_pct": 5.26,
+    "dgs10_pct": 4.34,
+    "erp_pp": 0.92
+  },
+  {
+    "date": "2005-05-01",
+    "pe": 18.93,
+    "earnings_yield_pct": 5.28,
+    "dgs10_pct": 4.14,
+    "erp_pp": 1.14
+  },
+  {
+    "date": "2005-06-01",
+    "pe": 19.0,
+    "earnings_yield_pct": 5.26,
+    "dgs10_pct": 4.0,
+    "erp_pp": 1.26
+  },
+  {
+    "date": "2005-07-01",
+    "pe": 19.0,
+    "earnings_yield_pct": 5.26,
+    "dgs10_pct": 4.18,
+    "erp_pp": 1.09
+  },
+  {
+    "date": "2005-08-01",
+    "pe": 18.72,
+    "earnings_yield_pct": 5.34,
+    "dgs10_pct": 4.26,
+    "erp_pp": 1.08
+  },
+  {
+    "date": "2005-09-01",
+    "pe": 18.44,
+    "earnings_yield_pct": 5.42,
+    "dgs10_pct": 4.2,
+    "erp_pp": 1.22
+  },
+  {
+    "date": "2005-10-01",
+    "pe": 17.64,
+    "earnings_yield_pct": 5.67,
+    "dgs10_pct": 4.46,
+    "erp_pp": 1.21
+  },
+  {
+    "date": "2005-11-01",
+    "pe": 18.01,
+    "earnings_yield_pct": 5.55,
+    "dgs10_pct": 4.54,
+    "erp_pp": 1.02
+  },
+  {
+    "date": "2005-12-01",
+    "pe": 18.07,
+    "earnings_yield_pct": 5.53,
+    "dgs10_pct": 4.47,
+    "erp_pp": 1.07
+  },
+  {
+    "date": "2006-01-01",
+    "pe": 18.07,
+    "earnings_yield_pct": 5.53,
+    "dgs10_pct": 4.42,
+    "erp_pp": 1.12
+  },
+  {
+    "date": "2006-02-01",
+    "pe": 17.8,
+    "earnings_yield_pct": 5.62,
+    "dgs10_pct": 4.57,
+    "erp_pp": 1.05
+  },
+  {
+    "date": "2006-03-01",
+    "pe": 17.8,
+    "earnings_yield_pct": 5.62,
+    "dgs10_pct": 4.72,
+    "erp_pp": 0.89
+  },
+  {
+    "date": "2006-04-01",
+    "pe": 17.77,
+    "earnings_yield_pct": 5.63,
+    "dgs10_pct": 4.99,
+    "erp_pp": 0.64
+  },
+  {
+    "date": "2006-05-01",
+    "pe": 17.46,
+    "earnings_yield_pct": 5.73,
+    "dgs10_pct": 5.11,
+    "erp_pp": 0.62
+  },
+  {
+    "date": "2006-06-01",
+    "pe": 16.82,
+    "earnings_yield_pct": 5.95,
+    "dgs10_pct": 5.11,
+    "erp_pp": 0.84
+  },
+  {
+    "date": "2006-07-01",
+    "pe": 16.61,
+    "earnings_yield_pct": 6.02,
+    "dgs10_pct": 5.09,
+    "erp_pp": 0.93
+  },
+  {
+    "date": "2006-08-01",
+    "pe": 16.67,
+    "earnings_yield_pct": 6.0,
+    "dgs10_pct": 4.88,
+    "erp_pp": 1.12
+  },
+  {
+    "date": "2006-09-01",
+    "pe": 16.77,
+    "earnings_yield_pct": 5.96,
+    "dgs10_pct": 4.72,
+    "erp_pp": 1.24
+  },
+  {
+    "date": "2006-10-01",
+    "pe": 17.14,
+    "earnings_yield_pct": 5.83,
+    "dgs10_pct": 4.73,
+    "erp_pp": 1.11
+  },
+  {
+    "date": "2006-11-01",
+    "pe": 17.24,
+    "earnings_yield_pct": 5.8,
+    "dgs10_pct": 4.6,
+    "erp_pp": 1.21
+  },
+  {
+    "date": "2006-12-01",
+    "pe": 17.38,
+    "earnings_yield_pct": 5.75,
+    "dgs10_pct": 4.56,
+    "erp_pp": 1.19
+  },
+  {
+    "date": "2007-01-01",
+    "pe": 17.36,
+    "earnings_yield_pct": 5.76,
+    "dgs10_pct": 4.76,
+    "erp_pp": 1.0
+  },
+  {
+    "date": "2007-02-01",
+    "pe": 17.49,
+    "earnings_yield_pct": 5.72,
+    "dgs10_pct": 4.72,
+    "erp_pp": 0.99
+  },
+  {
+    "date": "2007-03-01",
+    "pe": 16.92,
+    "earnings_yield_pct": 5.91,
+    "dgs10_pct": 4.56,
+    "erp_pp": 1.35
+  },
+  {
+    "date": "2007-04-01",
+    "pe": 17.48,
+    "earnings_yield_pct": 5.72,
+    "dgs10_pct": 4.69,
+    "erp_pp": 1.03
+  },
+  {
+    "date": "2007-05-01",
+    "pe": 17.92,
+    "earnings_yield_pct": 5.58,
+    "dgs10_pct": 4.75,
+    "erp_pp": 0.83
+  },
+  {
+    "date": "2007-06-01",
+    "pe": 17.83,
+    "earnings_yield_pct": 5.61,
+    "dgs10_pct": 5.1,
+    "erp_pp": 0.51
+  },
+  {
+    "date": "2007-07-01",
+    "pe": 18.36,
+    "earnings_yield_pct": 5.45,
+    "dgs10_pct": 5.0,
+    "erp_pp": 0.44
+  },
+  {
+    "date": "2007-08-01",
+    "pe": 18.02,
+    "earnings_yield_pct": 5.55,
+    "dgs10_pct": 4.67,
+    "erp_pp": 0.87
+  },
+  {
+    "date": "2007-09-01",
+    "pe": 19.05,
+    "earnings_yield_pct": 5.25,
+    "dgs10_pct": 4.52,
+    "erp_pp": 0.73
+  },
+  {
+    "date": "2007-10-01",
+    "pe": 20.68,
+    "earnings_yield_pct": 4.84,
+    "dgs10_pct": 4.53,
+    "erp_pp": 0.31
+  },
+  {
+    "date": "2007-11-01",
+    "pe": 20.81,
+    "earnings_yield_pct": 4.81,
+    "dgs10_pct": 4.15,
+    "erp_pp": 0.66
+  },
+  {
+    "date": "2007-12-01",
+    "pe": 22.35,
+    "earnings_yield_pct": 4.47,
+    "dgs10_pct": 4.1,
+    "erp_pp": 0.38
+  },
+  {
+    "date": "2008-01-01",
+    "pe": 21.46,
+    "earnings_yield_pct": 4.66,
+    "dgs10_pct": 3.74,
+    "erp_pp": 0.92
+  },
+  {
+    "date": "2008-02-01",
+    "pe": 21.74,
+    "earnings_yield_pct": 4.6,
+    "dgs10_pct": 3.74,
+    "erp_pp": 0.86
+  },
+  {
+    "date": "2008-03-01",
+    "pe": 21.81,
+    "earnings_yield_pct": 4.59,
+    "dgs10_pct": 3.51,
+    "erp_pp": 1.08
+  },
+  {
+    "date": "2008-04-01",
+    "pe": 23.88,
+    "earnings_yield_pct": 4.19,
+    "dgs10_pct": 3.67,
+    "erp_pp": 0.51
+  },
+  {
+    "date": "2008-05-01",
+    "pe": 25.81,
+    "earnings_yield_pct": 3.87,
+    "dgs10_pct": 3.88,
+    "erp_pp": -0.01
+  },
+  {
+    "date": "2008-06-01",
+    "pe": 26.11,
+    "earnings_yield_pct": 3.83,
+    "dgs10_pct": 4.1,
+    "erp_pp": -0.27
+  },
+  {
+    "date": "2008-07-01",
+    "pe": 25.37,
+    "earnings_yield_pct": 3.94,
+    "dgs10_pct": 4.01,
+    "erp_pp": -0.07
+  },
+  {
+    "date": "2008-08-01",
+    "pe": 26.83,
+    "earnings_yield_pct": 3.73,
+    "dgs10_pct": 3.89,
+    "erp_pp": -0.16
+  },
+  {
+    "date": "2008-09-01",
+    "pe": 26.48,
+    "earnings_yield_pct": 3.78,
+    "dgs10_pct": 3.69,
+    "erp_pp": 0.09
+  },
+  {
+    "date": "2008-10-01",
+    "pe": 27.22,
+    "earnings_yield_pct": 3.67,
+    "dgs10_pct": 3.81,
+    "erp_pp": -0.14
+  },
+  {
+    "date": "2008-11-01",
+    "pe": 34.99,
+    "earnings_yield_pct": 2.86,
+    "dgs10_pct": 3.53,
+    "erp_pp": -0.67
+  },
+  {
+    "date": "2008-12-01",
+    "pe": 58.98,
+    "earnings_yield_pct": 1.7,
+    "dgs10_pct": 2.42,
+    "erp_pp": -0.72
+  },
+  {
+    "date": "2009-01-01",
+    "pe": 70.91,
+    "earnings_yield_pct": 1.41,
+    "dgs10_pct": 2.52,
+    "erp_pp": -1.11
+  },
+  {
+    "date": "2009-02-01",
+    "pe": 84.46,
+    "earnings_yield_pct": 1.18,
+    "dgs10_pct": 2.87,
+    "erp_pp": -1.69
+  },
+  {
+    "date": "2009-03-01",
+    "pe": 110.37,
+    "earnings_yield_pct": 0.91,
+    "dgs10_pct": 2.82,
+    "erp_pp": -1.91
+  },
+  {
+    "date": "2009-04-01",
+    "pe": 119.85,
+    "earnings_yield_pct": 0.83,
+    "dgs10_pct": 2.93,
+    "erp_pp": -2.09
+  },
+  {
+    "date": "2009-05-01",
+    "pe": 123.73,
+    "earnings_yield_pct": 0.81,
+    "dgs10_pct": 3.29,
+    "erp_pp": -2.48
+  },
+  {
+    "date": "2009-06-01",
+    "pe": 123.32,
+    "earnings_yield_pct": 0.81,
+    "dgs10_pct": 3.72,
+    "erp_pp": -2.91
+  },
+  {
+    "date": "2009-07-01",
+    "pe": 101.87,
+    "earnings_yield_pct": 0.98,
+    "dgs10_pct": 3.56,
+    "erp_pp": -2.58
+  },
+  {
+    "date": "2009-08-01",
+    "pe": 92.95,
+    "earnings_yield_pct": 1.08,
+    "dgs10_pct": 3.59,
+    "erp_pp": -2.51
+  },
+  {
+    "date": "2009-09-01",
+    "pe": 83.3,
+    "earnings_yield_pct": 1.2,
+    "dgs10_pct": 3.4,
+    "erp_pp": -2.2
+  },
+  {
+    "date": "2009-10-01",
+    "pe": 42.12,
+    "earnings_yield_pct": 2.37,
+    "dgs10_pct": 3.39,
+    "erp_pp": -1.01
+  },
+  {
+    "date": "2009-11-01",
+    "pe": 28.51,
+    "earnings_yield_pct": 3.51,
+    "dgs10_pct": 3.4,
+    "erp_pp": 0.1
+  },
+  {
+    "date": "2009-12-01",
+    "pe": 21.78,
+    "earnings_yield_pct": 4.59,
+    "dgs10_pct": 3.59,
+    "erp_pp": 1.0
+  },
+  {
+    "date": "2010-01-01",
+    "pe": 20.7,
+    "earnings_yield_pct": 4.83,
+    "dgs10_pct": 3.73,
+    "erp_pp": 1.1
+  },
+  {
+    "date": "2010-02-01",
+    "pe": 18.91,
+    "earnings_yield_pct": 5.29,
+    "dgs10_pct": 3.69,
+    "erp_pp": 1.6
+  },
+  {
+    "date": "2010-03-01",
+    "pe": 18.91,
+    "earnings_yield_pct": 5.29,
+    "dgs10_pct": 3.73,
+    "erp_pp": 1.56
+  },
+  {
+    "date": "2010-04-01",
+    "pe": 19.01,
+    "earnings_yield_pct": 5.26,
+    "dgs10_pct": 3.85,
+    "erp_pp": 1.41
+  },
+  {
+    "date": "2010-05-01",
+    "pe": 17.3,
+    "earnings_yield_pct": 5.78,
+    "dgs10_pct": 3.42,
+    "erp_pp": 2.36
+  },
+  {
+    "date": "2010-06-01",
+    "pe": 16.15,
+    "earnings_yield_pct": 6.19,
+    "dgs10_pct": 3.2,
+    "erp_pp": 2.99
+  },
+  {
+    "date": "2010-07-01",
+    "pe": 15.72,
+    "earnings_yield_pct": 6.36,
+    "dgs10_pct": 3.01,
+    "erp_pp": 3.35
+  },
+  {
+    "date": "2010-08-01",
+    "pe": 15.47,
+    "earnings_yield_pct": 6.46,
+    "dgs10_pct": 2.7,
+    "erp_pp": 3.77
+  },
+  {
+    "date": "2010-09-01",
+    "pe": 15.61,
+    "earnings_yield_pct": 6.41,
+    "dgs10_pct": 2.65,
+    "erp_pp": 3.76
+  },
+  {
+    "date": "2010-10-01",
+    "pe": 15.9,
+    "earnings_yield_pct": 6.29,
+    "dgs10_pct": 2.54,
+    "erp_pp": 3.75
+  },
+  {
+    "date": "2010-11-01",
+    "pe": 15.88,
+    "earnings_yield_pct": 6.3,
+    "dgs10_pct": 2.76,
+    "erp_pp": 3.53
+  },
+  {
+    "date": "2010-12-01",
+    "pe": 16.05,
+    "earnings_yield_pct": 6.23,
+    "dgs10_pct": 3.29,
+    "erp_pp": 2.94
+  },
+  {
+    "date": "2011-01-01",
+    "pe": 16.3,
+    "earnings_yield_pct": 6.13,
+    "dgs10_pct": 3.39,
+    "erp_pp": 2.74
+  },
+  {
+    "date": "2011-02-01",
+    "pe": 16.52,
+    "earnings_yield_pct": 6.05,
+    "dgs10_pct": 3.58,
+    "erp_pp": 2.48
+  },
+  {
+    "date": "2011-03-01",
+    "pe": 16.04,
+    "earnings_yield_pct": 6.23,
+    "dgs10_pct": 3.41,
+    "erp_pp": 2.82
+  },
+  {
+    "date": "2011-04-01",
+    "pe": 16.21,
+    "earnings_yield_pct": 6.17,
+    "dgs10_pct": 3.45,
+    "erp_pp": 2.71
+  },
+  {
+    "date": "2011-05-01",
+    "pe": 16.12,
+    "earnings_yield_pct": 6.2,
+    "dgs10_pct": 3.17,
+    "erp_pp": 3.03
+  },
+  {
+    "date": "2011-06-01",
+    "pe": 15.35,
+    "earnings_yield_pct": 6.51,
+    "dgs10_pct": 3.0,
+    "erp_pp": 3.51
+  },
+  {
+    "date": "2011-07-01",
+    "pe": 15.61,
+    "earnings_yield_pct": 6.41,
+    "dgs10_pct": 3.0,
+    "erp_pp": 3.4
+  },
+  {
+    "date": "2011-08-01",
+    "pe": 13.79,
+    "earnings_yield_pct": 7.25,
+    "dgs10_pct": 2.3,
+    "erp_pp": 4.95
+  },
+  {
+    "date": "2011-09-01",
+    "pe": 13.5,
+    "earnings_yield_pct": 7.41,
+    "dgs10_pct": 1.98,
+    "erp_pp": 5.43
+  },
+  {
+    "date": "2011-10-01",
+    "pe": 13.88,
+    "earnings_yield_pct": 7.2,
+    "dgs10_pct": 2.15,
+    "erp_pp": 5.05
+  },
+  {
+    "date": "2011-11-01",
+    "pe": 14.1,
+    "earnings_yield_pct": 7.09,
+    "dgs10_pct": 2.01,
+    "erp_pp": 5.08
+  },
+  {
+    "date": "2011-12-01",
+    "pe": 14.3,
+    "earnings_yield_pct": 6.99,
+    "dgs10_pct": 1.98,
+    "erp_pp": 5.01
+  },
+  {
+    "date": "2012-01-01",
+    "pe": 14.87,
+    "earnings_yield_pct": 6.72,
+    "dgs10_pct": 1.97,
+    "erp_pp": 4.76
+  },
+  {
+    "date": "2012-02-01",
+    "pe": 15.37,
+    "earnings_yield_pct": 6.51,
+    "dgs10_pct": 1.97,
+    "erp_pp": 4.54
+  },
+  {
+    "date": "2012-03-01",
+    "pe": 15.69,
+    "earnings_yield_pct": 6.37,
+    "dgs10_pct": 2.17,
+    "erp_pp": 4.2
+  },
+  {
+    "date": "2012-04-01",
+    "pe": 15.7,
+    "earnings_yield_pct": 6.37,
+    "dgs10_pct": 2.05,
+    "erp_pp": 4.32
+  },
+  {
+    "date": "2012-05-01",
+    "pe": 15.22,
+    "earnings_yield_pct": 6.57,
+    "dgs10_pct": 1.8,
+    "erp_pp": 4.77
+  },
+  {
+    "date": "2012-06-01",
+    "pe": 15.05,
+    "earnings_yield_pct": 6.64,
+    "dgs10_pct": 1.62,
+    "erp_pp": 5.02
+  },
+  {
+    "date": "2012-07-01",
+    "pe": 15.55,
+    "earnings_yield_pct": 6.43,
+    "dgs10_pct": 1.53,
+    "erp_pp": 4.9
+  },
+  {
+    "date": "2012-08-01",
+    "pe": 16.14,
+    "earnings_yield_pct": 6.2,
+    "dgs10_pct": 1.68,
+    "erp_pp": 4.52
+  },
+  {
+    "date": "2012-09-01",
+    "pe": 16.69,
+    "earnings_yield_pct": 5.99,
+    "dgs10_pct": 1.72,
+    "erp_pp": 4.27
+  },
+  {
+    "date": "2012-10-01",
+    "pe": 16.62,
+    "earnings_yield_pct": 6.02,
+    "dgs10_pct": 1.75,
+    "erp_pp": 4.27
+  },
+  {
+    "date": "2012-11-01",
+    "pe": 16.12,
+    "earnings_yield_pct": 6.2,
+    "dgs10_pct": 1.65,
+    "erp_pp": 4.55
+  },
+  {
+    "date": "2012-12-01",
+    "pe": 16.44,
+    "earnings_yield_pct": 6.08,
+    "dgs10_pct": 1.72,
+    "erp_pp": 4.36
+  },
+  {
+    "date": "2013-01-01",
+    "pe": 17.03,
+    "earnings_yield_pct": 5.87,
+    "dgs10_pct": 1.91,
+    "erp_pp": 3.96
+  },
+  {
+    "date": "2013-02-01",
+    "pe": 17.32,
+    "earnings_yield_pct": 5.77,
+    "dgs10_pct": 1.98,
+    "erp_pp": 3.79
+  },
+  {
+    "date": "2013-03-01",
+    "pe": 17.68,
+    "earnings_yield_pct": 5.66,
+    "dgs10_pct": 1.96,
+    "erp_pp": 3.7
+  },
+  {
+    "date": "2013-04-01",
+    "pe": 17.69,
+    "earnings_yield_pct": 5.65,
+    "dgs10_pct": 1.76,
+    "erp_pp": 3.89
+  },
+  {
+    "date": "2013-05-01",
+    "pe": 18.25,
+    "earnings_yield_pct": 5.48,
+    "dgs10_pct": 1.93,
+    "erp_pp": 3.55
+  },
+  {
+    "date": "2013-06-01",
+    "pe": 17.8,
+    "earnings_yield_pct": 5.62,
+    "dgs10_pct": 2.3,
+    "erp_pp": 3.32
+  },
+  {
+    "date": "2013-07-01",
+    "pe": 18.12,
+    "earnings_yield_pct": 5.52,
+    "dgs10_pct": 2.58,
+    "erp_pp": 2.94
+  },
+  {
+    "date": "2013-08-01",
+    "pe": 17.91,
+    "earnings_yield_pct": 5.58,
+    "dgs10_pct": 2.74,
+    "erp_pp": 2.85
+  },
+  {
+    "date": "2013-09-01",
+    "pe": 17.88,
+    "earnings_yield_pct": 5.59,
+    "dgs10_pct": 2.81,
+    "erp_pp": 2.78
+  },
+  {
+    "date": "2013-10-01",
+    "pe": 17.86,
+    "earnings_yield_pct": 5.6,
+    "dgs10_pct": 2.62,
+    "erp_pp": 2.98
+  },
+  {
+    "date": "2013-11-01",
+    "pe": 18.15,
+    "earnings_yield_pct": 5.51,
+    "dgs10_pct": 2.72,
+    "erp_pp": 2.79
+  },
+  {
+    "date": "2013-12-01",
+    "pe": 18.04,
+    "earnings_yield_pct": 5.54,
+    "dgs10_pct": 2.9,
+    "erp_pp": 2.64
+  },
+  {
+    "date": "2014-01-01",
+    "pe": 18.15,
+    "earnings_yield_pct": 5.51,
+    "dgs10_pct": 2.86,
+    "erp_pp": 2.65
+  },
+  {
+    "date": "2014-02-01",
+    "pe": 18.06,
+    "earnings_yield_pct": 5.54,
+    "dgs10_pct": 2.71,
+    "erp_pp": 2.83
+  },
+  {
+    "date": "2014-03-01",
+    "pe": 18.48,
+    "earnings_yield_pct": 5.41,
+    "dgs10_pct": 2.72,
+    "erp_pp": 2.69
+  },
+  {
+    "date": "2014-04-01",
+    "pe": 18.35,
+    "earnings_yield_pct": 5.45,
+    "dgs10_pct": 2.71,
+    "erp_pp": 2.74
+  },
+  {
+    "date": "2014-05-01",
+    "pe": 18.46,
+    "earnings_yield_pct": 5.42,
+    "dgs10_pct": 2.56,
+    "erp_pp": 2.86
+  },
+  {
+    "date": "2014-06-01",
+    "pe": 18.88,
+    "earnings_yield_pct": 5.3,
+    "dgs10_pct": 2.6,
+    "erp_pp": 2.7
+  },
+  {
+    "date": "2014-07-01",
+    "pe": 18.96,
+    "earnings_yield_pct": 5.27,
+    "dgs10_pct": 2.54,
+    "erp_pp": 2.73
+  },
+  {
+    "date": "2014-08-01",
+    "pe": 18.68,
+    "earnings_yield_pct": 5.35,
+    "dgs10_pct": 2.42,
+    "erp_pp": 2.93
+  },
+  {
+    "date": "2014-09-01",
+    "pe": 18.81,
+    "earnings_yield_pct": 5.32,
+    "dgs10_pct": 2.53,
+    "erp_pp": 2.78
+  },
+  {
+    "date": "2014-10-01",
+    "pe": 18.5,
+    "earnings_yield_pct": 5.41,
+    "dgs10_pct": 2.3,
+    "erp_pp": 3.1
+  },
+  {
+    "date": "2014-11-01",
+    "pe": 19.75,
+    "earnings_yield_pct": 5.06,
+    "dgs10_pct": 2.33,
+    "erp_pp": 2.74
+  },
+  {
+    "date": "2014-12-01",
+    "pe": 20.08,
+    "earnings_yield_pct": 4.98,
+    "dgs10_pct": 2.21,
+    "erp_pp": 2.77
+  },
+  {
+    "date": "2015-01-01",
+    "pe": 20.02,
+    "earnings_yield_pct": 5.0,
+    "dgs10_pct": 1.88,
+    "erp_pp": 3.11
+  },
+  {
+    "date": "2015-02-01",
+    "pe": 20.77,
+    "earnings_yield_pct": 4.81,
+    "dgs10_pct": 1.98,
+    "erp_pp": 2.84
+  },
+  {
+    "date": "2015-03-01",
+    "pe": 20.96,
+    "earnings_yield_pct": 4.77,
+    "dgs10_pct": 2.04,
+    "erp_pp": 2.73
+  },
+  {
+    "date": "2015-04-01",
+    "pe": 21.42,
+    "earnings_yield_pct": 4.67,
+    "dgs10_pct": 1.94,
+    "erp_pp": 2.73
+  },
+  {
+    "date": "2015-05-01",
+    "pe": 21.92,
+    "earnings_yield_pct": 4.56,
+    "dgs10_pct": 2.2,
+    "erp_pp": 2.36
+  },
+  {
+    "date": "2015-06-01",
+    "pe": 22.12,
+    "earnings_yield_pct": 4.52,
+    "dgs10_pct": 2.36,
+    "erp_pp": 2.16
+  },
+  {
+    "date": "2015-07-01",
+    "pe": 22.4,
+    "earnings_yield_pct": 4.46,
+    "dgs10_pct": 2.32,
+    "erp_pp": 2.14
+  },
+  {
+    "date": "2015-08-01",
+    "pe": 22.15,
+    "earnings_yield_pct": 4.51,
+    "dgs10_pct": 2.17,
+    "erp_pp": 2.35
+  },
+  {
+    "date": "2015-09-01",
+    "pe": 21.45,
+    "earnings_yield_pct": 4.66,
+    "dgs10_pct": 2.17,
+    "erp_pp": 2.49
+  },
+  {
+    "date": "2015-10-01",
+    "pe": 22.68,
+    "earnings_yield_pct": 4.41,
+    "dgs10_pct": 2.07,
+    "erp_pp": 2.34
+  },
+  {
+    "date": "2015-11-01",
+    "pe": 23.67,
+    "earnings_yield_pct": 4.22,
+    "dgs10_pct": 2.26,
+    "erp_pp": 1.96
+  },
+  {
+    "date": "2015-12-01",
+    "pe": 23.74,
+    "earnings_yield_pct": 4.21,
+    "dgs10_pct": 2.24,
+    "erp_pp": 1.97
+  },
+  {
+    "date": "2016-01-01",
+    "pe": 22.18,
+    "earnings_yield_pct": 4.51,
+    "dgs10_pct": 2.09,
+    "erp_pp": 2.42
+  },
+  {
+    "date": "2016-02-01",
+    "pe": 22.02,
+    "earnings_yield_pct": 4.54,
+    "dgs10_pct": 1.78,
+    "erp_pp": 2.76
+  },
+  {
+    "date": "2016-03-01",
+    "pe": 23.39,
+    "earnings_yield_pct": 4.28,
+    "dgs10_pct": 1.89,
+    "erp_pp": 2.39
+  },
+  {
+    "date": "2016-04-01",
+    "pe": 23.97,
+    "earnings_yield_pct": 4.17,
+    "dgs10_pct": 1.81,
+    "erp_pp": 2.37
+  },
+  {
+    "date": "2016-05-01",
+    "pe": 23.81,
+    "earnings_yield_pct": 4.2,
+    "dgs10_pct": 1.81,
+    "erp_pp": 2.39
+  },
+  {
+    "date": "2016-06-01",
+    "pe": 23.97,
+    "earnings_yield_pct": 4.17,
+    "dgs10_pct": 1.64,
+    "erp_pp": 2.53
+  },
+  {
+    "date": "2016-07-01",
+    "pe": 24.52,
+    "earnings_yield_pct": 4.08,
+    "dgs10_pct": 1.5,
+    "erp_pp": 2.57
+  },
+  {
+    "date": "2016-08-01",
+    "pe": 24.57,
+    "earnings_yield_pct": 4.07,
+    "dgs10_pct": 1.56,
+    "erp_pp": 2.51
+  },
+  {
+    "date": "2016-09-01",
+    "pe": 24.22,
+    "earnings_yield_pct": 4.13,
+    "dgs10_pct": 1.63,
+    "erp_pp": 2.5
+  },
+  {
+    "date": "2016-10-01",
+    "pe": 23.57,
+    "earnings_yield_pct": 4.24,
+    "dgs10_pct": 1.76,
+    "erp_pp": 2.48
+  },
+  {
+    "date": "2016-11-01",
+    "pe": 23.35,
+    "earnings_yield_pct": 4.28,
+    "dgs10_pct": 2.14,
+    "erp_pp": 2.14
+  },
+  {
+    "date": "2016-12-01",
+    "pe": 23.76,
+    "earnings_yield_pct": 4.21,
+    "dgs10_pct": 2.49,
+    "erp_pp": 1.72
+  },
+  {
+    "date": "2017-01-01",
+    "pe": 23.59,
+    "earnings_yield_pct": 4.24,
+    "dgs10_pct": 2.43,
+    "erp_pp": 1.81
+  },
+  {
+    "date": "2017-02-01",
+    "pe": 23.68,
+    "earnings_yield_pct": 4.22,
+    "dgs10_pct": 2.42,
+    "erp_pp": 1.8
+  },
+  {
+    "date": "2017-03-01",
+    "pe": 23.6,
+    "earnings_yield_pct": 4.24,
+    "dgs10_pct": 2.48,
+    "erp_pp": 1.76
+  },
+  {
+    "date": "2017-04-01",
+    "pe": 23.24,
+    "earnings_yield_pct": 4.3,
+    "dgs10_pct": 2.3,
+    "erp_pp": 2.01
+  },
+  {
+    "date": "2017-05-01",
+    "pe": 23.31,
+    "earnings_yield_pct": 4.29,
+    "dgs10_pct": 2.3,
+    "erp_pp": 1.99
+  },
+  {
+    "date": "2017-06-01",
+    "pe": 23.4,
+    "earnings_yield_pct": 4.27,
+    "dgs10_pct": 2.19,
+    "erp_pp": 2.09
+  },
+  {
+    "date": "2017-07-01",
+    "pe": 23.36,
+    "earnings_yield_pct": 4.28,
+    "dgs10_pct": 2.32,
+    "erp_pp": 1.96
+  },
+  {
+    "date": "2017-08-01",
+    "pe": 23.16,
+    "earnings_yield_pct": 4.32,
+    "dgs10_pct": 2.21,
+    "erp_pp": 2.11
+  },
+  {
+    "date": "2017-09-01",
+    "pe": 23.28,
+    "earnings_yield_pct": 4.3,
+    "dgs10_pct": 2.2,
+    "erp_pp": 2.09
+  },
+  {
+    "date": "2017-10-01",
+    "pe": 23.67,
+    "earnings_yield_pct": 4.22,
+    "dgs10_pct": 2.36,
+    "erp_pp": 1.86
+  },
+  {
+    "date": "2017-11-01",
+    "pe": 23.81,
+    "earnings_yield_pct": 4.2,
+    "dgs10_pct": 2.35,
+    "erp_pp": 1.85
+  },
+  {
+    "date": "2017-12-01",
+    "pe": 24.25,
+    "earnings_yield_pct": 4.12,
+    "dgs10_pct": 2.4,
+    "erp_pp": 1.72
+  },
+  {
+    "date": "2018-01-01",
+    "pe": 24.97,
+    "earnings_yield_pct": 4.0,
+    "dgs10_pct": 2.58,
+    "erp_pp": 1.42
+  },
+  {
+    "date": "2018-02-01",
+    "pe": 23.82,
+    "earnings_yield_pct": 4.2,
+    "dgs10_pct": 2.86,
+    "erp_pp": 1.34
+  },
+  {
+    "date": "2018-03-01",
+    "pe": 23.41,
+    "earnings_yield_pct": 4.27,
+    "dgs10_pct": 2.84,
+    "erp_pp": 1.43
+  },
+  {
+    "date": "2018-04-01",
+    "pe": 22.53,
+    "earnings_yield_pct": 4.44,
+    "dgs10_pct": 2.87,
+    "erp_pp": 1.57
+  },
+  {
+    "date": "2018-05-01",
+    "pe": 22.49,
+    "earnings_yield_pct": 4.45,
+    "dgs10_pct": 2.98,
+    "erp_pp": 1.47
+  },
+  {
+    "date": "2018-06-01",
+    "pe": 22.49,
+    "earnings_yield_pct": 4.45,
+    "dgs10_pct": 2.91,
+    "erp_pp": 1.53
+  },
+  {
+    "date": "2018-07-01",
+    "pe": 22.33,
+    "earnings_yield_pct": 4.48,
+    "dgs10_pct": 2.89,
+    "erp_pp": 1.59
+  },
+  {
+    "date": "2018-08-01",
+    "pe": 22.37,
+    "earnings_yield_pct": 4.47,
+    "dgs10_pct": 2.89,
+    "erp_pp": 1.58
+  },
+  {
+    "date": "2018-09-01",
+    "pe": 22.25,
+    "earnings_yield_pct": 4.49,
+    "dgs10_pct": 3.0,
+    "erp_pp": 1.49
+  },
+  {
+    "date": "2018-10-01",
+    "pe": 21.25,
+    "earnings_yield_pct": 4.71,
+    "dgs10_pct": 3.15,
+    "erp_pp": 1.55
+  },
+  {
+    "date": "2018-11-01",
+    "pe": 20.67,
+    "earnings_yield_pct": 4.84,
+    "dgs10_pct": 3.12,
+    "erp_pp": 1.72
+  },
+  {
+    "date": "2018-12-01",
+    "pe": 19.39,
+    "earnings_yield_pct": 5.16,
+    "dgs10_pct": 2.83,
+    "erp_pp": 2.32
+  },
+  {
+    "date": "2019-01-01",
+    "pe": 19.6,
+    "earnings_yield_pct": 5.1,
+    "dgs10_pct": 2.71,
+    "erp_pp": 2.39
+  },
+  {
+    "date": "2019-02-01",
+    "pe": 20.6,
+    "earnings_yield_pct": 4.85,
+    "dgs10_pct": 2.68,
+    "erp_pp": 2.18
+  },
+  {
+    "date": "2019-03-01",
+    "pe": 20.86,
+    "earnings_yield_pct": 4.79,
+    "dgs10_pct": 2.57,
+    "erp_pp": 2.22
+  },
+  {
+    "date": "2019-04-01",
+    "pe": 21.56,
+    "earnings_yield_pct": 4.64,
+    "dgs10_pct": 2.53,
+    "erp_pp": 2.11
+  },
+  {
+    "date": "2019-05-01",
+    "pe": 21.15,
+    "earnings_yield_pct": 4.73,
+    "dgs10_pct": 2.4,
+    "erp_pp": 2.33
+  },
+  {
+    "date": "2019-06-01",
+    "pe": 21.37,
+    "earnings_yield_pct": 4.68,
+    "dgs10_pct": 2.07,
+    "erp_pp": 2.61
+  },
+  {
+    "date": "2019-07-01",
+    "pe": 22.28,
+    "earnings_yield_pct": 4.49,
+    "dgs10_pct": 2.06,
+    "erp_pp": 2.43
+  },
+  {
+    "date": "2019-08-01",
+    "pe": 21.67,
+    "earnings_yield_pct": 4.61,
+    "dgs10_pct": 1.63,
+    "erp_pp": 2.99
+  },
+  {
+    "date": "2019-09-01",
+    "pe": 22.44,
+    "earnings_yield_pct": 4.46,
+    "dgs10_pct": 1.7,
+    "erp_pp": 2.76
+  },
+  {
+    "date": "2019-10-01",
+    "pe": 22.04,
+    "earnings_yield_pct": 4.54,
+    "dgs10_pct": 1.71,
+    "erp_pp": 2.83
+  },
+  {
+    "date": "2019-11-01",
+    "pe": 22.62,
+    "earnings_yield_pct": 4.42,
+    "dgs10_pct": 1.81,
+    "erp_pp": 2.61
+  },
+  {
+    "date": "2019-12-01",
+    "pe": 22.78,
+    "earnings_yield_pct": 4.39,
+    "dgs10_pct": 1.86,
+    "erp_pp": 2.53
+  },
+  {
+    "date": "2020-01-01",
+    "pe": 24.88,
+    "earnings_yield_pct": 4.02,
+    "dgs10_pct": 1.76,
+    "erp_pp": 2.26
+  },
+  {
+    "date": "2020-02-01",
+    "pe": 26.42,
+    "earnings_yield_pct": 3.79,
+    "dgs10_pct": 1.5,
+    "erp_pp": 2.28
+  },
+  {
+    "date": "2020-03-01",
+    "pe": 22.8,
+    "earnings_yield_pct": 4.39,
+    "dgs10_pct": 0.87,
+    "erp_pp": 3.52
+  },
+  {
+    "date": "2020-04-01",
+    "pe": 24.97,
+    "earnings_yield_pct": 4.0,
+    "dgs10_pct": 0.66,
+    "erp_pp": 3.35
+  },
+  {
+    "date": "2020-05-01",
+    "pe": 27.82,
+    "earnings_yield_pct": 3.59,
+    "dgs10_pct": 0.67,
+    "erp_pp": 2.92
+  },
+  {
+    "date": "2020-06-01",
+    "pe": 31.29,
+    "earnings_yield_pct": 3.2,
+    "dgs10_pct": 0.73,
+    "erp_pp": 2.47
+  },
+  {
+    "date": "2020-07-01",
+    "pe": 32.44,
+    "earnings_yield_pct": 3.08,
+    "dgs10_pct": 0.62,
+    "erp_pp": 2.46
+  },
+  {
+    "date": "2020-08-01",
+    "pe": 34.41,
+    "earnings_yield_pct": 2.91,
+    "dgs10_pct": 0.65,
+    "erp_pp": 2.26
+  },
+  {
+    "date": "2020-09-01",
+    "pe": 34.27,
+    "earnings_yield_pct": 2.92,
+    "dgs10_pct": 0.68,
+    "erp_pp": 2.24
+  },
+  {
+    "date": "2020-10-01",
+    "pe": 35.3,
+    "earnings_yield_pct": 2.83,
+    "dgs10_pct": 0.79,
+    "erp_pp": 2.05
+  },
+  {
+    "date": "2020-11-01",
+    "pe": 37.16,
+    "earnings_yield_pct": 2.69,
+    "dgs10_pct": 0.87,
+    "erp_pp": 1.82
+  },
+  {
+    "date": "2020-12-01",
+    "pe": 39.26,
+    "earnings_yield_pct": 2.55,
+    "dgs10_pct": 0.93,
+    "erp_pp": 1.61
+  },
+  {
+    "date": "2021-01-01",
+    "pe": 35.96,
+    "earnings_yield_pct": 2.78,
+    "dgs10_pct": 1.08,
+    "erp_pp": 1.7
+  },
+  {
+    "date": "2021-02-01",
+    "pe": 33.24,
+    "earnings_yield_pct": 3.01,
+    "dgs10_pct": 1.26,
+    "erp_pp": 1.75
+  },
+  {
+    "date": "2021-03-01",
+    "pe": 30.5,
+    "earnings_yield_pct": 3.28,
+    "dgs10_pct": 1.61,
+    "erp_pp": 1.67
+  },
+  {
+    "date": "2021-04-01",
+    "pe": 29.92,
+    "earnings_yield_pct": 3.34,
+    "dgs10_pct": 1.64,
+    "erp_pp": 1.71
+  },
+  {
+    "date": "2021-05-01",
+    "pe": 28.05,
+    "earnings_yield_pct": 3.57,
+    "dgs10_pct": 1.62,
+    "erp_pp": 1.94
+  },
+  {
+    "date": "2021-06-01",
+    "pe": 26.7,
+    "earnings_yield_pct": 3.75,
+    "dgs10_pct": 1.52,
+    "erp_pp": 2.23
+  },
+  {
+    "date": "2021-07-01",
+    "pe": 26.56,
+    "earnings_yield_pct": 3.77,
+    "dgs10_pct": 1.32,
+    "erp_pp": 2.45
+  },
+  {
+    "date": "2021-08-01",
+    "pe": 26.23,
+    "earnings_yield_pct": 3.81,
+    "dgs10_pct": 1.28,
+    "erp_pp": 2.53
+  },
+  {
+    "date": "2021-09-01",
+    "pe": 25.35,
+    "earnings_yield_pct": 3.94,
+    "dgs10_pct": 1.37,
+    "erp_pp": 2.57
+  },
+  {
+    "date": "2021-10-01",
+    "pe": 24.39,
+    "earnings_yield_pct": 4.1,
+    "dgs10_pct": 1.58,
+    "erp_pp": 2.52
+  },
+  {
+    "date": "2021-11-01",
+    "pe": 24.52,
+    "earnings_yield_pct": 4.08,
+    "dgs10_pct": 1.56,
+    "erp_pp": 2.52
+  },
+  {
+    "date": "2021-12-01",
+    "pe": 23.63,
+    "earnings_yield_pct": 4.23,
+    "dgs10_pct": 1.46,
+    "erp_pp": 2.77
+  },
+  {
+    "date": "2022-01-01",
+    "pe": 23.11,
+    "earnings_yield_pct": 4.33,
+    "dgs10_pct": 1.76,
+    "erp_pp": 2.56
+  },
+  {
+    "date": "2022-02-01",
+    "pe": 22.42,
+    "earnings_yield_pct": 4.46,
+    "dgs10_pct": 1.93,
+    "erp_pp": 2.53
+  },
+  {
+    "date": "2022-03-01",
+    "pe": 22.19,
+    "earnings_yield_pct": 4.51,
+    "dgs10_pct": 2.13,
+    "erp_pp": 2.38
+  },
+  {
+    "date": "2022-04-01",
+    "pe": 22.4,
+    "earnings_yield_pct": 4.46,
+    "dgs10_pct": 2.75,
+    "erp_pp": 1.72
+  },
+  {
+    "date": "2022-05-01",
+    "pe": 20.81,
+    "earnings_yield_pct": 4.81,
+    "dgs10_pct": 2.9,
+    "erp_pp": 1.91
+  },
+  {
+    "date": "2022-06-01",
+    "pe": 20.28,
+    "earnings_yield_pct": 4.93,
+    "dgs10_pct": 3.14,
+    "erp_pp": 1.79
+  },
+  {
+    "date": "2022-07-01",
+    "pe": 20.53,
+    "earnings_yield_pct": 4.87,
+    "dgs10_pct": 2.9,
+    "erp_pp": 1.97
+  },
+  {
+    "date": "2022-08-01",
+    "pe": 22.03,
+    "earnings_yield_pct": 4.54,
+    "dgs10_pct": 2.9,
+    "erp_pp": 1.64
+  },
+  {
+    "date": "2022-09-01",
+    "pe": 20.58,
+    "earnings_yield_pct": 4.86,
+    "dgs10_pct": 3.52,
+    "erp_pp": 1.34
+  },
+  {
+    "date": "2022-10-01",
+    "pe": 20.44,
+    "earnings_yield_pct": 4.89,
+    "dgs10_pct": 3.98,
+    "erp_pp": 0.91
+  },
+  {
+    "date": "2022-11-01",
+    "pe": 22.07,
+    "earnings_yield_pct": 4.53,
+    "dgs10_pct": 3.89,
+    "erp_pp": 0.64
+  },
+  {
+    "date": "2022-12-01",
+    "pe": 22.65,
+    "earnings_yield_pct": 4.42,
+    "dgs10_pct": 3.62,
+    "erp_pp": 0.8
+  },
+  {
+    "date": "2023-01-01",
+    "pe": 22.82,
+    "earnings_yield_pct": 4.38,
+    "dgs10_pct": 3.53,
+    "erp_pp": 0.85
+  },
+  {
+    "date": "2023-02-01",
+    "pe": 23.4,
+    "earnings_yield_pct": 4.27,
+    "dgs10_pct": 3.75,
+    "erp_pp": 0.53
+  },
+  {
+    "date": "2023-03-01",
+    "pe": 22.66,
+    "earnings_yield_pct": 4.41,
+    "dgs10_pct": 3.66,
+    "erp_pp": 0.75
+  },
+  {
+    "date": "2023-04-01",
+    "pe": 23.27,
+    "earnings_yield_pct": 4.3,
+    "dgs10_pct": 3.46,
+    "erp_pp": 0.84
+  },
+  {
+    "date": "2023-05-01",
+    "pe": 23.15,
+    "earnings_yield_pct": 4.32,
+    "dgs10_pct": 3.57,
+    "erp_pp": 0.75
+  },
+  {
+    "date": "2023-06-01",
+    "pe": 24.01,
+    "earnings_yield_pct": 4.16,
+    "dgs10_pct": 3.75,
+    "erp_pp": 0.42
+  },
+  {
+    "date": "2023-07-01",
+    "pe": 24.76,
+    "earnings_yield_pct": 4.04,
+    "dgs10_pct": 3.9,
+    "erp_pp": 0.14
+  },
+  {
+    "date": "2023-08-01",
+    "pe": 24.16,
+    "earnings_yield_pct": 4.14,
+    "dgs10_pct": 4.17,
+    "erp_pp": -0.03
+  },
+  {
+    "date": "2023-09-01",
+    "pe": 23.93,
+    "earnings_yield_pct": 4.18,
+    "dgs10_pct": 4.38,
+    "erp_pp": -0.2
+  },
+  {
+    "date": "2023-10-01",
+    "pe": 22.78,
+    "earnings_yield_pct": 4.39,
+    "dgs10_pct": 4.8,
+    "erp_pp": -0.41
+  },
+  {
+    "date": "2023-11-01",
+    "pe": 23.51,
+    "earnings_yield_pct": 4.25,
+    "dgs10_pct": 4.5,
+    "erp_pp": -0.25
+  },
+  {
+    "date": "2023-12-01",
+    "pe": 24.35,
+    "earnings_yield_pct": 4.11,
+    "dgs10_pct": 4.02,
+    "erp_pp": 0.09
+  },
+  {
+    "date": "2024-01-01",
+    "pe": 25.01,
+    "earnings_yield_pct": 4.0,
+    "dgs10_pct": 4.06,
+    "erp_pp": -0.06
+  },
+  {
+    "date": "2024-02-01",
+    "pe": 26.14,
+    "earnings_yield_pct": 3.83,
+    "dgs10_pct": 4.21,
+    "erp_pp": -0.38
+  },
+  {
+    "date": "2024-03-01",
+    "pe": 27.02,
+    "earnings_yield_pct": 3.7,
+    "dgs10_pct": 4.21,
+    "erp_pp": -0.51
+  },
+  {
+    "date": "2024-04-01",
+    "pe": 26.41,
+    "earnings_yield_pct": 3.79,
+    "dgs10_pct": 4.54,
+    "erp_pp": -0.75
+  },
+  {
+    "date": "2024-05-01",
+    "pe": 26.93,
+    "earnings_yield_pct": 3.71,
+    "dgs10_pct": 4.48,
+    "erp_pp": -0.77
+  },
+  {
+    "date": "2024-06-01",
+    "pe": 27.64,
+    "earnings_yield_pct": 3.62,
+    "dgs10_pct": 4.31,
+    "erp_pp": -0.69
+  },
+  {
+    "date": "2024-07-01",
+    "pe": 28.08,
+    "earnings_yield_pct": 3.56,
+    "dgs10_pct": 4.25,
+    "erp_pp": -0.69
+  },
+  {
+    "date": "2024-08-01",
+    "pe": 27.67,
+    "earnings_yield_pct": 3.61,
+    "dgs10_pct": 3.87,
+    "erp_pp": -0.26
+  },
+  {
+    "date": "2024-09-01",
+    "pe": 28.09,
+    "earnings_yield_pct": 3.56,
+    "dgs10_pct": 3.72,
+    "erp_pp": -0.16
+  },
+  {
+    "date": "2024-10-01",
+    "pe": 28.45,
+    "earnings_yield_pct": 3.51,
+    "dgs10_pct": 4.1,
+    "erp_pp": -0.58
+  },
+  {
+    "date": "2024-11-01",
+    "pe": 28.66,
+    "earnings_yield_pct": 3.49,
+    "dgs10_pct": 4.36,
+    "erp_pp": -0.87
+  },
+  {
+    "date": "2024-12-01",
+    "pe": 28.6,
+    "earnings_yield_pct": 3.5,
+    "dgs10_pct": 4.39,
+    "erp_pp": -0.89
+  },
+  {
+    "date": "2025-01-01",
+    "pe": 28.16,
+    "earnings_yield_pct": 3.55,
+    "dgs10_pct": 4.63,
+    "erp_pp": -1.08
+  },
+  {
+    "date": "2025-02-01",
+    "pe": 28.15,
+    "earnings_yield_pct": 3.55,
+    "dgs10_pct": 4.45,
+    "erp_pp": -0.9
+  },
+  {
+    "date": "2025-03-01",
+    "pe": 26.23,
+    "earnings_yield_pct": 3.81,
+    "dgs10_pct": 4.28,
+    "erp_pp": -0.47
+  },
+  {
+    "date": "2025-04-01",
+    "pe": 24.56,
+    "earnings_yield_pct": 4.07,
+    "dgs10_pct": 4.28,
+    "erp_pp": -0.21
+  },
+  {
+    "date": "2025-05-01",
+    "pe": 26.34,
+    "earnings_yield_pct": 3.8,
+    "dgs10_pct": 4.42,
+    "erp_pp": -0.63
+  },
+  {
+    "date": "2025-06-01",
+    "pe": 27.1,
+    "earnings_yield_pct": 3.69,
+    "dgs10_pct": 4.38,
+    "erp_pp": -0.69
+  },
+  {
+    "date": "2025-07-01",
+    "pe": 27.81,
+    "earnings_yield_pct": 3.6,
+    "dgs10_pct": 4.39,
+    "erp_pp": -0.8
+  },
+  {
+    "date": "2025-08-01",
+    "pe": 27.84,
+    "earnings_yield_pct": 3.59,
+    "dgs10_pct": 4.26,
+    "erp_pp": -0.67
+  },
+  {
+    "date": "2025-09-01",
+    "pe": 28.13,
+    "earnings_yield_pct": 3.55,
+    "dgs10_pct": 4.12,
+    "erp_pp": -0.57
+  },
+  {
+    "date": "2025-10-01",
+    "pe": 28.42,
+    "earnings_yield_pct": 3.52,
+    "dgs10_pct": 4.06,
+    "erp_pp": -0.54
+  },
+  {
+    "date": "2025-11-01",
+    "pe": 28.22,
+    "earnings_yield_pct": 3.54,
+    "dgs10_pct": 4.09,
+    "erp_pp": -0.55
+  },
+  {
+    "date": "2025-12-01",
+    "pe": 28.48,
+    "earnings_yield_pct": 3.51,
+    "dgs10_pct": 4.14,
+    "erp_pp": -0.63
+  },
+  {
+    "date": "2026-01-01",
+    "pe": 27.98,
+    "earnings_yield_pct": 3.57,
+    "dgs10_pct": 4.21,
+    "erp_pp": -0.64
+  },
+  {
+    "date": "2026-02-01",
+    "pe": 27.07,
+    "earnings_yield_pct": 3.69,
+    "dgs10_pct": 4.13,
+    "erp_pp": -0.43
+  },
+  {
+    "date": "2026-03-01",
+    "pe": 25.43,
+    "earnings_yield_pct": 3.93,
+    "dgs10_pct": 4.25,
+    "erp_pp": -0.31
+  },
+  {
+    "date": "2026-04-01",
+    "pe": 25.49,
+    "earnings_yield_pct": 3.92,
+    "dgs10_pct": 4.32,
+    "erp_pp": -0.4
+  },
+  {
+    "date": "2026-05-01",
+    "pe": 26.09,
+    "earnings_yield_pct": 3.83,
+    "dgs10_pct": 4.48,
+    "erp_pp": -0.65
+  },
+  {
+    "date": "2026-06-01",
+    "pe": 25.22,
+    "earnings_yield_pct": 3.97,
+    "dgs10_pct": 4.47,
+    "erp_pp": -0.51
+  },
+  {
+    "date": "2026-07-01",
+    "pe": 25.33,
+    "earnings_yield_pct": 3.95,
+    "dgs10_pct": 4.6,
+    "erp_pp": -0.65
+  },
+  {
+    "date": "2026-08-01",
+    "pe": 26.11,
+    "earnings_yield_pct": 3.83,
+    "dgs10_pct": 4.68,
+    "erp_pp": -0.85
+  },
+  {
+    "date": "2026-09-01",
+    "pe": 25.96,
+    "earnings_yield_pct": 3.85,
+    "dgs10_pct": 4.99,
+    "erp_pp": -1.14
+  },
+  {
+    "date": "2026-10-01",
+    "pe": 26.16,
+    "earnings_yield_pct": 3.82,
+    "dgs10_pct": 5.13,
+    "erp_pp": -1.31
+  },
+  {
+    "date": "2026-11-01",
+    "pe": 25.73,
+    "earnings_yield_pct": 3.89,
+    "dgs10_pct": 4.99,
+    "erp_pp": -1.11
+  },
+  {
+    "date": "2026-11-20",
+    "pe": 23.55,
+    "earnings_yield_pct": 4.25,
+    "dgs10_pct": 4.99,
+    "erp_pp": -0.75
+  }
+]

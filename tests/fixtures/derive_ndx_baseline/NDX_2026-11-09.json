@@ -1,0 +1,1580 @@
+{
+  "ticker": "NDX",
+  "as_of": "2026-11-09",
+  "index_ticker": "^NDX",
+  "etf_proxy": "QQQ",
+  "window_start": "2025-11-09",
+  "universe_size": 101,
+  "price_stats": {
+    "latest_close": 26989.99,
+    "bars": 250,
+    "last_bar_date": "2026-11-06",
+    "unclosed_bar_date": "2026-11-09",
+    "unclosed_bar_close": 27799.05,
+    "unclosed_bar_dropped": true,
+    "unclosed_drop_reason": "session_in_progress",
+    "unclosed_volume_ratio": 7.8,
+    "ret_5d": -4.91,
+    "ret_20d": -12.61,
+    "ret_60d": -10.29,
+    "ret_120d": -6.91,
+    "high_52w": 31361.37,
+    "low_52w": 22841.42,
+    "avg_vol_20d": 8573870500
+  },
+  "breadth": {
+    "n_universe": 101,
+    "n_valid": 98,
+    "excluded": [
+      {
+        "ticker": "HONA",
+        "reason": "历史不足：103 根 < 180，多为新成分股"
+      },
+      {
+        "ticker": "SPCX",
+        "reason": "历史不足：104 根 < 180，多为新成分股"
+      },
+      {
+        "ticker": "WBD",
+        "reason": "历史不足：1 根 < 180，多为新成分股"
+      }
+    ],
+    "pct_above_200sma": 49.0,
+    "pct_above_50sma": 53.1,
+    "pct_up_20d": 51.0,
+    "pct_up_60d": 39.8,
+    "pct_up_120d": 44.9,
+    "median_ret20": 0.15,
+    "median_ret60": -2.85,
+    "equal_weight_ret20": -4.22,
+    "equal_weight_ret60": -7.34,
+    "dispersion_ret20": 18.65
+  },
+  "valuation": {
+    "n_total": 101,
+    "n_missing": 0,
+    "missing": [],
+    "total_market_cap": 39697038026752.0,
+    "agg_pe": 27.64,
+    "agg_forward_pe": 18.97,
+    "agg_pb": 8.39,
+    "agg_ps": 6.24,
+    "agg_roe_pct": 30.54,
+    "agg_net_margin_pct": 22.1,
+    "agg_gross_margin_pct": 59.1,
+    "agg_op_margin_pct": 34.85,
+    "agg_div_yield_pct": 0.52,
+    "agg_rev_growth_pct": 47.67,
+    "agg_eps_growth_pct": 112.04,
+    "agg_rev_growth_median_pct": 16.7,
+    "agg_eps_growth_median_pct": 32.45,
+    "agg_beta": 1.41,
+    "median_beta": 1.15,
+    "earnings_yield_pct": 3.62,
+    "excluded_pe_tickers": [
+      "CRWV",
+      "GILD",
+      "INTC",
+      "KHC",
+      "LITE",
+      "MSTR",
+      "RKLB",
+      "TTWO",
+      "WBD"
+    ],
+    "excluded_pb_range": [
+      "ASML(1298.54)",
+      "BKNG(-11.5878)",
+      "HONA(-20.1436)",
+      "MAR(-21.3311)",
+      "ORLY(-34.4483)",
+      "SBUX(-16.2747)"
+    ],
+    "excluded_ps_range": [],
+    "n_pe_used": 92,
+    "sector_weights": [
+      [
+        "Technology",
+        55.98
+      ],
+      [
+        "Communication Services",
+        15.2
+      ],
+      [
+        "Consumer Cyclical",
+        13.31
+      ],
+      [
+        "Industrials",
+        6.46
+      ],
+      [
+        "Consumer Defensive",
+        4.9
+      ],
+      [
+        "Healthcare",
+        2.51
+      ],
+      [
+        "Utilities",
+        0.66
+      ],
+      [
+        "Basic Materials",
+        0.6
+      ],
+      [
+        "Energy",
+        0.25
+      ],
+      [
+        "Financial Services",
+        0.13
+      ]
+    ],
+    "top10_by_weight": [
+      {
+        "ticker": "AAPL",
+        "name": "Apple Inc.",
+        "marketCap": 5096072544256.0,
+        "weight_pct": 12.84,
+        "pe": 39.05067,
+        "fpe": 33.233604,
+        "pb": 45.465446
+      },
+      {
+        "ticker": "NVDA",
+        "name": "NVIDIA Corporation",
+        "marketCap": 4252528017408.0,
+        "weight_pct": 10.71,
+        "pe": 22.264223,
+        "fpe": 11.060463,
+        "pb": 18.571127
+      },
+      {
+        "ticker": "MSFT",
+        "name": "Microsoft Corporation",
+        "marketCap": 4013004161024.0,
+        "weight_pct": 10.11,
+        "pe": 28.203812,
+        "fpe": 22.333937,
+        "pb": 8.530015
+      },
+      {
+        "ticker": "GOOGL",
+        "name": "Alphabet Inc.",
+        "marketCap": 3584376963072.0,
+        "weight_pct": 9.03,
+        "pe": 15.224804,
+        "fpe": 18.889078,
+        "pb": 5.4347944
+      },
+      {
+        "ticker": "AMZN",
+        "name": "Amazon.com, Inc.",
+        "marketCap": 2900948680704.0,
+        "weight_pct": 7.31,
+        "pe": 21.687954,
+        "fpe": 24.604628,
+        "pb": 4.7268176
+      },
+      {
+        "ticker": "SPCX",
+        "name": "Space Exploration Technologies ",
+        "marketCap": 1924981325824.0,
+        "weight_pct": 4.85,
+        "pe": 616.2613,
+        "fpe": 53.21553,
+        "pb": 10.888009
+      },
+      {
+        "ticker": "META",
+        "name": "Meta Platforms, Inc.",
+        "marketCap": 1639313571840.0,
+        "weight_pct": 4.13,
+        "pe": 21.874788,
+        "fpe": 18.015982,
+        "pb": 6.016403
+      },
+      {
+        "ticker": "AVGO",
+        "name": "Broadcom Inc.",
+        "marketCap": 1527346757632.0,
+        "weight_pct": 3.85,
+        "pe": 40.862705,
+        "fpe": 16.437391,
+        "pb": 15.322047
+      },
+      {
+        "ticker": "TSLA",
+        "name": "Tesla, Inc.",
+        "marketCap": 1495921328128.0,
+        "weight_pct": 3.77,
+        "pe": 415.87912,
+        "fpe": 175.27164,
+        "pb": 16.754473
+      },
+      {
+        "ticker": "WMT",
+        "name": "Walmart Inc.",
+        "marketCap": 984379555840.0,
+        "weight_pct": 2.48,
+        "pe": 44.95471,
+        "fpe": 38.455578,
+        "pb": 10.031126
+      }
+    ],
+    "top10_weight_pct": 69.07,
+    "top20_weight_pct": 80.78,
+    "hhi": 615.3
+  },
+  "top_holdings": [
+    {
+      "symbol": "AAPL",
+      "name": "Apple Inc",
+      "weight_pct": 8.16
+    },
+    {
+      "symbol": "NVDA",
+      "name": "NVIDIA Corp",
+      "weight_pct": 8.0
+    },
+    {
+      "symbol": "MSFT",
+      "name": "Microsoft Corp",
+      "weight_pct": 6.29
+    },
+    {
+      "symbol": "MU",
+      "name": "Micron Technology Inc",
+      "weight_pct": 4.47
+    },
+    {
+      "symbol": "AMZN",
+      "name": "Amazon.com Inc",
+      "weight_pct": 4.21
+    },
+    {
+      "symbol": "AMD",
+      "name": "Advanced Micro Devices Inc",
+      "weight_pct": 3.69
+    },
+    {
+      "symbol": "TSLA",
+      "name": "Tesla Inc",
+      "weight_pct": 3.41
+    },
+    {
+      "symbol": "META",
+      "name": "Meta Platforms Inc Class A",
+      "weight_pct": 2.97
+    },
+    {
+      "symbol": "WMT",
+      "name": "Walmart Inc",
+      "weight_pct": 2.69
+    },
+    {
+      "symbol": "GOOGL",
+      "name": "Alphabet Inc Class A",
+      "weight_pct": 2.66
+    }
+  ],
+  "insiders": [
+    {
+      "ticker": "AMZN",
+      "status": "ok",
+      "buy_shares": 0,
+      "sell_shares": 26927504,
+      "buy_value": 0.0,
+      "sell_value": 6168262830.0
+    },
+    {
+      "ticker": "NVDA",
+      "status": "ok",
+      "buy_shares": 0,
+      "sell_shares": 20625945,
+      "buy_value": 0.0,
+      "sell_value": 3784266197.0
+    },
+    {
+      "ticker": "WMT",
+      "status": "ok",
+      "buy_shares": 0,
+      "sell_shares": 29934443,
+      "buy_value": 0.0,
+      "sell_value": 3468524256.0
+    },
+    {
+      "ticker": "AVGO",
+      "status": "ok",
+      "buy_shares": 5550,
+      "sell_shares": 4412304,
+      "buy_value": 1926569.0,
+      "sell_value": 1346951183.0
+    },
+    {
+      "ticker": "TSLA",
+      "status": "ok",
+      "buy_shares": 2572732,
+      "sell_shares": 2173607,
+      "buy_value": 1000984274.0,
+      "sell_value": 762794707.0
+    },
+    {
+      "ticker": "AAPL",
+      "status": "ok",
+      "buy_shares": 0,
+      "sell_shares": 1534754,
+      "buy_value": 0.0,
+      "sell_value": 408877231.0
+    },
+    {
+      "ticker": "MSFT",
+      "status": "ok",
+      "buy_shares": 8842,
+      "sell_shares": 575335,
+      "buy_value": 3436971.0,
+      "sell_value": 275723665.0
+    },
+    {
+      "ticker": "META",
+      "status": "ok",
+      "buy_shares": 0,
+      "sell_shares": 421309,
+      "buy_value": 0.0,
+      "sell_value": 273219590.0
+    },
+    {
+      "ticker": "SPCX",
+      "status": "ok",
+      "buy_shares": 0,
+      "sell_shares": 353560,
+      "buy_value": 0.0,
+      "sell_value": 53746065.0
+    },
+    {
+      "ticker": "GOOGL",
+      "status": "ok",
+      "buy_shares": 0,
+      "sell_shares": 236332,
+      "buy_value": 0.0,
+      "sell_value": 44765713.0
+    },
+    {
+      "ticker": "MELI",
+      "status": "ok",
+      "buy_shares": 781,
+      "sell_shares": 1186,
+      "buy_value": 1293635.0,
+      "sell_value": 2408037.0
+    },
+    {
+      "ticker": "ASML",
+      "status": "ok",
+      "buy_shares": 0,
+      "sell_shares": 0,
+      "buy_value": 0.0,
+      "sell_value": 0.0
+    }
+  ],
+  "option_structure": {
+    "etf": "QQQ",
+    "spot": 676.45,
+    "source": "yfinance",
+    "source_note": "2026-11-09 11:18 美东（常规交易时段）⇒ 用 yfinance 主源",
+    "rate_used": 0.0488,
+    "div_yield_used": 0.0052,
+    "div_note": "股息率采用**成分股聚合加权已知真值**（0.52%），避免 put-call parity 求解器把 spot/价差误差吸收进股息率导致 ATM/偏斜失真。",
+    "freshness": {
+      "etf": "QQQ",
+      "expiries_checked": 30,
+      "min_age_days": 0.0,
+      "n_fresh": 7633,
+      "n_quoted": 9129,
+      "stale": false,
+      "ages_days": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "in_session": true,
+      "session_note": "采集时点 2026-11-09 11:19 美东，处于常规交易时段，期权链应实时刷新",
+      "session_phase": "in_session"
+    },
+    "stale_note": null,
+    "by_expiry": [
+      {
+        "expiry": "2026-11-20",
+        "days": 11,
+        "call_oi": 969096,
+        "put_oi": 975095,
+        "pc_oi": 1.006,
+        "call_volume": 70577,
+        "put_volume": 84973,
+        "pc_volume": 1.204,
+        "n_quoted_call": 163,
+        "n_quoted_put": 171,
+        "n_raw_call": 288,
+        "n_raw_put": 332,
+        "atm_call_iv": 30.85,
+        "atm_put_iv": 26.51,
+        "n_atm_call": 18,
+        "n_atm_put": 15,
+        "atm_basis": "delta",
+        "otm_put_iv": 42.07,
+        "otm_call_iv": 22.84,
+        "n_otm_put": 27,
+        "n_otm_call": 21,
+        "skew_25d_pp": 5.9,
+        "skew_25d_band": "|Δ|∈[0.2,0.3]",
+        "n_skew_put": 14,
+        "n_skew_call": 8,
+        "skew_25d_mn": -3.5,
+        "skew_25d_call_mn": 3.4,
+        "skew_10pct_pp": 19.23,
+        "skew_pp": 5.9,
+        "skew_basis": "25delta"
+      },
+      {
+        "expiry": "2026-12-11",
+        "days": 32,
+        "call_oi": 30908,
+        "put_oi": 28010,
+        "pc_oi": 0.906,
+        "call_volume": 15531,
+        "put_volume": 5469,
+        "pc_volume": 0.352,
+        "n_quoted_call": 131,
+        "n_quoted_put": 81,
+        "n_raw_call": 147,
+        "n_raw_put": 118,
+        "atm_call_iv": 25.76,
+        "atm_put_iv": 23.67,
+        "n_atm_call": 16,
+        "n_atm_put": 15,
+        "atm_basis": "delta",
+        "otm_put_iv": 34.29,
+        "otm_call_iv": 20.65,
+        "n_otm_put": 5,
+        "n_otm_call": 27,
+        "skew_25d_pp": 7.12,
+        "skew_25d_band": "|Δ|∈[0.2,0.3]",
+        "n_skew_put": 4,
+        "n_skew_call": 10,
+        "skew_25d_mn": -5.0,
+        "skew_25d_call_mn": 5.5,
+        "skew_10pct_pp": 13.64,
+        "skew_pp": 7.12,
+        "skew_basis": "25delta"
+      },
+      {
+        "expiry": "2026-11-19",
+        "days": 10,
+        "call_oi": 7257,
+        "put_oi": 4746,
+        "pc_oi": 0.654,
+        "call_volume": 2539,
+        "put_volume": 2073,
+        "pc_volume": 0.816,
+        "n_quoted_call": 42,
+        "n_quoted_put": 60,
+        "n_raw_call": 46,
+        "n_raw_put": 70,
+        "atm_call_iv": 30.76,
+        "atm_put_iv": 26.41,
+        "n_atm_call": 4,
+        "n_atm_put": 2,
+        "atm_basis": "delta",
+        "otm_put_iv": 41.5,
+        "otm_call_iv": 22.97,
+        "n_otm_put": 17,
+        "n_otm_call": 3,
+        "skew_25d_pp": 6.37,
+        "skew_25d_band": "|Δ|∈[0.2,0.3]",
+        "n_skew_put": 5,
+        "n_skew_call": 2,
+        "skew_25d_mn": -3.9,
+        "skew_25d_call_mn": 3.1,
+        "skew_10pct_pp": 18.53,
+        "skew_pp": 6.37,
+        "skew_basis": "25delta"
+      }
+    ],
+    "n_expiries_scanned": 30,
+    "n_expiries_total": 30,
+    "iv_available": true,
+    "iv_grade": "FULL",
+    "atm_available": true,
+    "skew_available": true,
+    "skew_basis": "25delta",
+    "one_sided_put_iv": 42.07,
+    "put_skew_ratio": 1.587,
+    "term_structure": {
+      "near_expiry": "2026-11-10",
+      "near_days": 1,
+      "near_atm_iv": 36.4,
+      "far_expiry": "2029-01-19",
+      "far_days": 802,
+      "far_atm_iv": 25.18,
+      "slope_pp": 11.22,
+      "contango": false,
+      "atm_series": [
+        {
+          "expiry": "2026-11-10",
+          "days": 1,
+          "atm_iv": 36.4
+        },
+        {
+          "expiry": "2026-11-11",
+          "days": 2,
+          "atm_iv": 33.21
+        },
+        {
+          "expiry": "2026-11-12",
+          "days": 3,
+          "atm_iv": 32.21
+        },
+        {
+          "expiry": "2026-11-13",
+          "days": 4,
+          "atm_iv": 32.0
+        },
+        {
+          "expiry": "2026-11-16",
+          "days": 7,
+          "atm_iv": 27.1
+        },
+        {
+          "expiry": "2026-11-17",
+          "days": 8,
+          "atm_iv": 28.07
+        },
+        {
+          "expiry": "2026-11-18",
+          "days": 9,
+          "atm_iv": 28.53
+        },
+        {
+          "expiry": "2026-11-19",
+          "days": 10,
+          "atm_iv": 28.59
+        },
+        {
+          "expiry": "2026-11-20",
+          "days": 11,
+          "atm_iv": 28.68
+        },
+        {
+          "expiry": "2026-11-27",
+          "days": 18,
+          "atm_iv": 25.41
+        },
+        {
+          "expiry": "2026-11-30",
+          "days": 21,
+          "atm_iv": 25.14
+        },
+        {
+          "expiry": "2026-12-04",
+          "days": 25,
+          "atm_iv": 24.91
+        },
+        {
+          "expiry": "2026-12-11",
+          "days": 32,
+          "atm_iv": 24.72
+        },
+        {
+          "expiry": "2026-12-18",
+          "days": 39,
+          "atm_iv": 24.79
+        },
+        {
+          "expiry": "2026-12-24",
+          "days": 45,
+          "atm_iv": 24.12
+        },
+        {
+          "expiry": "2026-12-31",
+          "days": 52,
+          "atm_iv": 24.37
+        },
+        {
+          "expiry": "2027-01-15",
+          "days": 67,
+          "atm_iv": 24.09
+        },
+        {
+          "expiry": "2027-01-29",
+          "days": 81,
+          "atm_iv": 23.79
+        },
+        {
+          "expiry": "2027-02-19",
+          "days": 102,
+          "atm_iv": 23.69
+        },
+        {
+          "expiry": "2027-03-19",
+          "days": 130,
+          "atm_iv": 23.8
+        },
+        {
+          "expiry": "2027-03-31",
+          "days": 142,
+          "atm_iv": 23.55
+        },
+        {
+          "expiry": "2027-06-17",
+          "days": 220,
+          "atm_iv": 23.78
+        },
+        {
+          "expiry": "2027-06-30",
+          "days": 233,
+          "atm_iv": 23.86
+        },
+        {
+          "expiry": "2027-09-17",
+          "days": 312,
+          "atm_iv": 24.02
+        },
+        {
+          "expiry": "2027-09-30",
+          "days": 325,
+          "atm_iv": 23.86
+        },
+        {
+          "expiry": "2027-12-17",
+          "days": 403,
+          "atm_iv": 24.17
+        },
+        {
+          "expiry": "2028-01-21",
+          "days": 438,
+          "atm_iv": 24.3
+        },
+        {
+          "expiry": "2028-06-16",
+          "days": 585,
+          "atm_iv": 24.55
+        },
+        {
+          "expiry": "2028-12-15",
+          "days": 767,
+          "atm_iv": 25.12
+        },
+        {
+          "expiry": "2029-01-19",
+          "days": 802,
+          "atm_iv": 25.18
+        }
+      ],
+      "hump": null
+    },
+    "oi_note": null,
+    "used_fallback": false,
+    "fallback_note": null,
+    "iv_note": null,
+    "quote_age_filter_days": 5.0,
+    "all_expiry_scan": [
+      {
+        "expiry": "2026-11-10",
+        "days": 1,
+        "n_quoted_call": 76,
+        "n_quoted_put": 78,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-11",
+        "days": 2,
+        "n_quoted_call": 89,
+        "n_quoted_put": 96,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-12",
+        "days": 3,
+        "n_quoted_call": 97,
+        "n_quoted_put": 94,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-13",
+        "days": 4,
+        "n_quoted_call": 117,
+        "n_quoted_put": 105,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-16",
+        "days": 7,
+        "n_quoted_call": 107,
+        "n_quoted_put": 111,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-17",
+        "days": 8,
+        "n_quoted_call": 93,
+        "n_quoted_put": 99,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-18",
+        "days": 9,
+        "n_quoted_call": 90,
+        "n_quoted_put": 99,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-19",
+        "days": 10,
+        "n_quoted_call": 42,
+        "n_quoted_put": 60,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-20",
+        "days": 11,
+        "n_quoted_call": 163,
+        "n_quoted_put": 171,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-27",
+        "days": 18,
+        "n_quoted_call": 126,
+        "n_quoted_put": 70,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-11-30",
+        "days": 21,
+        "n_quoted_call": 154,
+        "n_quoted_put": 91,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-12-04",
+        "days": 25,
+        "n_quoted_call": 129,
+        "n_quoted_put": 76,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-12-11",
+        "days": 32,
+        "n_quoted_call": 131,
+        "n_quoted_put": 81,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-12-18",
+        "days": 39,
+        "n_quoted_call": 200,
+        "n_quoted_put": 172,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-12-24",
+        "days": 45,
+        "n_quoted_call": 62,
+        "n_quoted_put": 71,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2026-12-31",
+        "days": 52,
+        "n_quoted_call": 211,
+        "n_quoted_put": 137,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-01-15",
+        "days": 67,
+        "n_quoted_call": 103,
+        "n_quoted_put": 89,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-01-29",
+        "days": 81,
+        "n_quoted_call": 150,
+        "n_quoted_put": 122,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-02-19",
+        "days": 102,
+        "n_quoted_call": 87,
+        "n_quoted_put": 82,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-03-19",
+        "days": 130,
+        "n_quoted_call": 109,
+        "n_quoted_put": 96,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-03-31",
+        "days": 142,
+        "n_quoted_call": 88,
+        "n_quoted_put": 95,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-06-17",
+        "days": 220,
+        "n_quoted_call": 127,
+        "n_quoted_put": 97,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-06-30",
+        "days": 233,
+        "n_quoted_call": 79,
+        "n_quoted_put": 59,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-09-17",
+        "days": 312,
+        "n_quoted_call": 110,
+        "n_quoted_put": 91,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-09-30",
+        "days": 325,
+        "n_quoted_call": 77,
+        "n_quoted_put": 45,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2027-12-17",
+        "days": 403,
+        "n_quoted_call": 138,
+        "n_quoted_put": 97,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2028-01-21",
+        "days": 438,
+        "n_quoted_call": 109,
+        "n_quoted_put": 86,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2028-06-16",
+        "days": 585,
+        "n_quoted_call": 108,
+        "n_quoted_put": 75,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2028-12-15",
+        "days": 767,
+        "n_quoted_call": 129,
+        "n_quoted_put": 75,
+        "grade": "FULL"
+      },
+      {
+        "expiry": "2029-01-19",
+        "days": 802,
+        "n_quoted_call": 109,
+        "n_quoted_put": 69,
+        "grade": "FULL"
+      }
+    ]
+  },
+  "cross_asset": {
+    "proxies": [
+      {
+        "ticker": "NQ=F",
+        "label": "纳斯达克100 E-mini 期货（主力连续）",
+        "bars": [
+          {
+            "date": "2026-11-02",
+            "open": 28587.75,
+            "high": 28891.25,
+            "low": 28101.75,
+            "close": 28127.5,
+            "volume": 759285,
+            "intraday_range_pct": 2.809
+          },
+          {
+            "date": "2026-11-03",
+            "open": 28201.0,
+            "high": 28449.5,
+            "low": 28038.25,
+            "close": 28305.75,
+            "volume": 653606,
+            "intraday_range_pct": 1.467
+          },
+          {
+            "date": "2026-11-04",
+            "open": 28410.0,
+            "high": 28969.0,
+            "low": 27615.75,
+            "close": 28566.75,
+            "volume": 1004813,
+            "intraday_range_pct": 4.9
+          },
+          {
+            "date": "2026-11-05",
+            "open": 28663.0,
+            "high": 28668.5,
+            "low": 26570.0,
+            "close": 26752.0,
+            "volume": 1276465,
+            "intraday_range_pct": 7.898
+          },
+          {
+            "date": "2026-11-06",
+            "open": 26640.25,
+            "high": 27425.0,
+            "low": 26366.5,
+            "close": 27085.25,
+            "volume": 1276465,
+            "intraday_range_pct": 4.015
+          },
+          {
+            "date": "2026-11-08",
+            "open": 27104.5,
+            "high": 27319.0,
+            "low": 26882.25,
+            "close": 27217.5,
+            "volume": 81662,
+            "intraday_range_pct": 1.625
+          },
+          {
+            "date": "2026-11-09",
+            "open": 26878.5,
+            "high": 28014.75,
+            "low": 26751.25,
+            "close": 27923.25,
+            "volume": 467628,
+            "intraday_range_pct": 4.723
+          }
+        ],
+        "last_date": "2026-11-06",
+        "last_close": 27085.25,
+        "age_days": 0,
+        "fresh": true,
+        "partial_bars": [
+          {
+            "date": "2026-11-08",
+            "open": 27104.5,
+            "high": 27319.0,
+            "low": 26882.25,
+            "close": 27217.5,
+            "volume": 81662,
+            "intraday_range_pct": 1.625
+          },
+          {
+            "date": "2026-11-09",
+            "open": 26878.5,
+            "high": 28014.75,
+            "low": 26751.25,
+            "close": 27923.25,
+            "volume": 467628,
+            "intraday_range_pct": 4.723
+          }
+        ]
+      },
+      {
+        "ticker": "CL=F",
+        "label": "WTI 原油期货（主力连续）",
+        "bars": [
+          {
+            "date": "2026-11-02",
+            "open": 102.39,
+            "high": 102.75,
+            "low": 95.15,
+            "close": 96.46,
+            "volume": 390924,
+            "intraday_range_pct": 7.987
+          },
+          {
+            "date": "2026-11-03",
+            "open": 96.3,
+            "high": 98.82,
+            "low": 93.59,
+            "close": 96.09,
+            "volume": 376081,
+            "intraday_range_pct": 5.588
+          },
+          {
+            "date": "2026-11-04",
+            "open": 96.81,
+            "high": 97.15,
+            "low": 87.13,
+            "close": 88.12,
+            "volume": 454113,
+            "intraday_range_pct": 11.5
+          },
+          {
+            "date": "2026-11-05",
+            "open": 88.05,
+            "high": 91.32,
+            "low": 86.65,
+            "close": 90.52,
+            "volume": 335754,
+            "intraday_range_pct": 5.389
+          },
+          {
+            "date": "2026-11-06",
+            "open": 91.2,
+            "high": 92.53,
+            "low": 89.07,
+            "close": 90.83,
+            "volume": 335754,
+            "intraday_range_pct": 3.885
+          },
+          {
+            "date": "2026-11-08",
+            "open": 90.39,
+            "high": 91.42,
+            "low": 90.11,
+            "close": 91.31,
+            "volume": 15540,
+            "intraday_range_pct": 1.454
+          },
+          {
+            "date": "2026-11-09",
+            "open": 90.83,
+            "high": 91.42,
+            "low": 86.19,
+            "close": 88.13,
+            "volume": 178311,
+            "intraday_range_pct": 6.068
+          }
+        ],
+        "last_date": "2026-11-06",
+        "last_close": 90.83,
+        "age_days": 0,
+        "fresh": true,
+        "partial_bars": [
+          {
+            "date": "2026-11-08",
+            "open": 90.39,
+            "high": 91.42,
+            "low": 90.11,
+            "close": 91.31,
+            "volume": 15540,
+            "intraday_range_pct": 1.454
+          },
+          {
+            "date": "2026-11-09",
+            "open": 90.83,
+            "high": 91.42,
+            "low": 86.19,
+            "close": 88.13,
+            "volume": 178311,
+            "intraday_range_pct": 6.068
+          }
+        ]
+      },
+      {
+        "ticker": "BZ=F",
+        "label": "布伦特原油期货（主力连续）",
+        "bars": [
+          {
+            "date": "2026-11-02",
+            "open": 111.84,
+            "high": 112.38,
+            "low": 103.29,
+            "close": 104.77,
+            "volume": 54347,
+            "intraday_range_pct": 8.8
+          },
+          {
+            "date": "2026-11-03",
+            "open": 104.51,
+            "high": 107.21,
+            "low": 100.8,
+            "close": 103.6,
+            "volume": 60942,
+            "intraday_range_pct": 6.359
+          },
+          {
+            "date": "2026-11-04",
+            "open": 104.37,
+            "high": 104.87,
+            "low": 93.4,
+            "close": 94.62,
+            "volume": 64348,
+            "intraday_range_pct": 12.281
+          },
+          {
+            "date": "2026-11-05",
+            "open": 94.59,
+            "high": 99.25,
+            "low": 93.44,
+            "close": 98.29,
+            "volume": 53411,
+            "intraday_range_pct": 6.218
+          },
+          {
+            "date": "2026-11-06",
+            "open": 99.24,
+            "high": 100.92,
+            "low": 96.65,
+            "close": 98.32,
+            "volume": 53411,
+            "intraday_range_pct": 4.418
+          },
+          {
+            "date": "2026-11-08",
+            "open": 97.53,
+            "high": 98.42,
+            "low": 97.08,
+            "close": 98.34,
+            "volume": 2101,
+            "intraday_range_pct": 1.38
+          },
+          {
+            "date": "2026-11-09",
+            "open": 98.06,
+            "high": 98.42,
+            "low": 92.8,
+            "close": 94.52,
+            "volume": 25704,
+            "intraday_range_pct": 6.056
+          }
+        ],
+        "last_date": "2026-11-06",
+        "last_close": 98.32,
+        "age_days": 0,
+        "fresh": true,
+        "partial_bars": [
+          {
+            "date": "2026-11-08",
+            "open": 97.53,
+            "high": 98.42,
+            "low": 97.08,
+            "close": 98.34,
+            "volume": 2101,
+            "intraday_range_pct": 1.38
+          },
+          {
+            "date": "2026-11-09",
+            "open": 98.06,
+            "high": 98.42,
+            "low": 92.8,
+            "close": 94.52,
+            "volume": 25704,
+            "intraday_range_pct": 6.056
+          }
+        ]
+      },
+      {
+        "ticker": "^TNX",
+        "label": "美债 10 年期收益率（CBOE）",
+        "bars": [
+          {
+            "date": "2026-10-29",
+            "open": 5.026,
+            "high": 5.032,
+            "low": 4.949,
+            "close": 4.989,
+            "volume": 0,
+            "intraday_range_pct": 1.677
+          },
+          {
+            "date": "2026-10-30",
+            "open": 4.921,
+            "high": 4.958,
+            "low": 4.908,
+            "close": 4.929,
+            "volume": 0,
+            "intraday_range_pct": 1.019
+          },
+          {
+            "date": "2026-11-02",
+            "open": 4.904,
+            "high": 4.921,
+            "low": 4.869,
+            "close": 4.894,
+            "volume": 0,
+            "intraday_range_pct": 1.068
+          },
+          {
+            "date": "2026-11-03",
+            "open": 4.931,
+            "high": 4.968,
+            "low": 4.894,
+            "close": 4.952,
+            "volume": 0,
+            "intraday_range_pct": 1.512
+          },
+          {
+            "date": "2026-11-04",
+            "open": 4.919,
+            "high": 4.964,
+            "low": 4.884,
+            "close": 4.894,
+            "volume": 0,
+            "intraday_range_pct": 1.638
+          },
+          {
+            "date": "2026-11-05",
+            "open": 4.904,
+            "high": 4.917,
+            "low": 4.814,
+            "close": 4.837,
+            "volume": 0,
+            "intraday_range_pct": 2.14
+          },
+          {
+            "date": "2026-11-06",
+            "open": 4.874,
+            "high": 4.903,
+            "low": 4.814,
+            "close": 4.859,
+            "volume": 0,
+            "intraday_range_pct": 1.849
+          },
+          {
+            "date": "2026-11-09",
+            "open": 4.839,
+            "high": 4.884,
+            "low": 4.831,
+            "close": 4.88,
+            "volume": 0,
+            "intraday_range_pct": 1.097
+          }
+        ],
+        "last_date": "2026-11-06",
+        "last_close": 4.859,
+        "age_days": 0,
+        "fresh": true,
+        "partial_bars": [
+          {
+            "date": "2026-11-09",
+            "open": 4.839,
+            "high": 4.884,
+            "low": 4.831,
+            "close": 4.88,
+            "volume": 0,
+            "intraday_range_pct": 1.097
+          }
+        ]
+      },
+      {
+        "ticker": "^FVX",
+        "label": "美债 5 年期收益率（CBOE）",
+        "bars": [
+          {
+            "date": "2026-10-29",
+            "open": 4.85,
+            "high": 4.898,
+            "low": 4.768,
+            "close": 4.801,
+            "volume": 0,
+            "intraday_range_pct": 2.727
+          },
+          {
+            "date": "2026-10-30",
+            "open": 4.716,
+            "high": 4.761,
+            "low": 4.702,
+            "close": 4.721,
+            "volume": 0,
+            "intraday_range_pct": 1.255
+          },
+          {
+            "date": "2026-11-02",
+            "open": 4.709,
+            "high": 4.729,
+            "low": 4.672,
+            "close": 4.693,
+            "volume": 0,
+            "intraday_range_pct": 1.22
+          },
+          {
+            "date": "2026-11-03",
+            "open": 4.725,
+            "high": 4.764,
+            "low": 4.682,
+            "close": 4.743,
+            "volume": 0,
+            "intraday_range_pct": 1.751
+          },
+          {
+            "date": "2026-11-04",
+            "open": 4.714,
+            "high": 4.757,
+            "low": 4.677,
+            "close": 4.689,
+            "volume": 0,
+            "intraday_range_pct": 1.71
+          },
+          {
+            "date": "2026-11-05",
+            "open": 4.714,
+            "high": 4.721,
+            "low": 4.58,
+            "close": 4.608,
+            "volume": 0,
+            "intraday_range_pct": 3.079
+          },
+          {
+            "date": "2026-11-06",
+            "open": 4.643,
+            "high": 4.679,
+            "low": 4.601,
+            "close": 4.648,
+            "volume": 0,
+            "intraday_range_pct": 1.695
+          },
+          {
+            "date": "2026-11-09",
+            "open": 4.632,
+            "high": 4.686,
+            "low": 4.624,
+            "close": 4.684,
+            "volume": 0,
+            "intraday_range_pct": 1.341
+          }
+        ],
+        "last_date": "2026-11-06",
+        "last_close": 4.648,
+        "age_days": 0,
+        "fresh": true,
+        "partial_bars": [
+          {
+            "date": "2026-11-09",
+            "open": 4.632,
+            "high": 4.686,
+            "low": 4.624,
+            "close": 4.684,
+            "volume": 0,
+            "intraday_range_pct": 1.341
+          }
+        ]
+      },
+      {
+        "ticker": "^TYX",
+        "label": "美债 30 年期收益率（CBOE）",
+        "bars": [
+          {
+            "date": "2026-10-29",
+            "open": 5.348,
+            "high": 5.354,
+            "low": 5.288,
+            "close": 5.329,
+            "volume": 0,
+            "intraday_range_pct": 1.248
+          },
+          {
+            "date": "2026-10-30",
+            "open": 5.292,
+            "high": 5.329,
+            "low": 5.277,
+            "close": 5.309,
+            "volume": 0,
+            "intraday_range_pct": 0.985
+          },
+          {
+            "date": "2026-11-02",
+            "open": 5.274,
+            "high": 5.286,
+            "low": 5.24,
+            "close": 5.269,
+            "volume": 0,
+            "intraday_range_pct": 0.878
+          },
+          {
+            "date": "2026-11-03",
+            "open": 5.304,
+            "high": 5.337,
+            "low": 5.278,
+            "close": 5.324,
+            "volume": 0,
+            "intraday_range_pct": 1.118
+          },
+          {
+            "date": "2026-11-04",
+            "open": 5.296,
+            "high": 5.345,
+            "low": 5.277,
+            "close": 5.282,
+            "volume": 0,
+            "intraday_range_pct": 1.289
+          },
+          {
+            "date": "2026-11-05",
+            "open": 5.282,
+            "high": 5.295,
+            "low": 5.239,
+            "close": 5.251,
+            "volume": 0,
+            "intraday_range_pct": 1.069
+          },
+          {
+            "date": "2026-11-06",
+            "open": 5.289,
+            "high": 5.307,
+            "low": 5.224,
+            "close": 5.26,
+            "volume": 0,
+            "intraday_range_pct": 1.589
+          },
+          {
+            "date": "2026-11-09",
+            "open": 5.241,
+            "high": 5.273,
+            "low": 5.233,
+            "close": 5.271,
+            "volume": 0,
+            "intraday_range_pct": 0.764
+          }
+        ],
+        "last_date": "2026-11-06",
+        "last_close": 5.26,
+        "age_days": 0,
+        "fresh": true,
+        "partial_bars": [
+          {
+            "date": "2026-11-09",
+            "open": 5.241,
+            "high": 5.273,
+            "low": 5.233,
+            "close": 5.271,
+            "volume": 0,
+            "intraday_range_pct": 0.764
+          }
+        ]
+      }
+    ],
+    "notes": [
+      "NQ=F 缺失整行日线的日期 2026-11-08 已用同日 1 分钟 bar 聚合补齐（口径：当日全部 1 分钟 bar（期货近乎 23 小时交易）；yfinance 日线聚合当日漏行，非本项目编造）",
+      "CL=F 缺失整行日线的日期 2026-11-08 已用同日 1 分钟 bar 聚合补齐（口径：当日全部 1 分钟 bar（期货近乎 23 小时交易）；yfinance 日线聚合当日漏行，非本项目编造）",
+      "BZ=F 缺失整行日线的日期 2026-11-08 已用同日 1 分钟 bar 聚合补齐（口径：当日全部 1 分钟 bar（期货近乎 23 小时交易）；yfinance 日线聚合当日漏行，非本项目编造）"
+    ],
+    "as_of": "2026-11-09",
+    "ref_date": "2026-11-06",
+    "group_status": {
+      "cross_asset:nq_futures": {
+        "status": "ok",
+        "missing": [],
+        "stale": []
+      },
+      "cross_asset:crude": {
+        "status": "ok",
+        "missing": [],
+        "stale": []
+      },
+      "cross_asset:treasury": {
+        "status": "ok",
+        "missing": [],
+        "stale": []
+      }
+    }
+  },
+  "channel_health": {
+    "index:get_stock_data": "ok",
+    "index:indicator:close_50_sma": "ok",
+    "index:indicator:close_200_sma": "ok",
+    "index:indicator:close_10_ema": "ok",
+    "index:indicator:macd": "ok",
+    "index:indicator:macds": "ok",
+    "index:indicator:macdh": "ok",
+    "index:indicator:rsi": "ok",
+    "index:indicator:boll": "ok",
+    "index:indicator:boll_ub": "ok",
+    "index:indicator:boll_lb": "ok",
+    "index:indicator:atr": "ok",
+    "index:indicator:vwma": "ok",
+    "etf:get_fundamentals": "ok",
+    "breadth": "ok",
+    "constituents:info": "ok",
+    "aggregate_valuation": "ok",
+    "etf:top_holdings": "ok",
+    "constituents:insiders": "ok",
+    "index:get_news": "ok",
+    "get_global_news": "ok",
+    "social:StockTwits": "ok",
+    "social:Reddit": "ok",
+    "prediction:Fed rate cut": "ok",
+    "prediction:US recession": "ok",
+    "macro:fed_funds_rate": "ok",
+    "macro:10y_treasury": "ok",
+    "macro:cpi": "ok",
+    "macro:unemployment": "ok",
+    "macro:vix": "ok",
+    "vol_proxies": "ok",
+    "etf:option_structure": "ok",
+    "etf:option_iv": "ok",
+    "etf:option_skew": "ok",
+    "etf:option_quote_freshness": "ok",
+    "cross_asset:nq_futures": "ok",
+    "cross_asset:crude": "ok",
+    "cross_asset:treasury": "ok"
+  },
+  "evidence_md": "D:\\Antigravity\\TradingAgents\\wb_analysis\\evidence\\NDX_2026-11-09.md"
+}
