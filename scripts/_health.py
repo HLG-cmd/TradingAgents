@@ -636,6 +636,9 @@ BASELINE_K = "not DeepSeekLive"
 #   做 `when:Nd` 检索 + 本地 pubDate 硬过滤；锁「窗口外条目必弃」「窗口内 0 条必抛错」
 #   「无 pubDate 不放行」「标题去重」「期权报价页不算新闻」
 #   「news.json 补救副档有效且不改主通道状态」）。
+# 2026-12-01（第五笔）：1643 → 1647。依据＝`test_wb_wrap_derived.py` 4 项（P3 首个模块）。
+#   另含 2 个 xfail（strict）记录 `wrap_derived` 的换行边界脆弱点，修复后会自动转为 XPASS 并失败，
+#   提醒删除标记。
 # 2026-12-01（第四笔）：1635 → 1643。依据＝P2 收尾，+8 项：
 #   `test_wb_gen_supplement.py` 4（`_selfcalc_section` 的假值过滤/正常拼接/两条异常兜底）
 #   `test_wb_nasdaq_official.py` 4（main 的正常/空 rows 返回 0/网络异常返回 1/默认参数）
@@ -652,7 +655,7 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_wb_verify_report.py` 7 项（报告树反读校验器，此前零覆盖）
 #   `test_wb_verify_edgar_raw.py` 23 项（SEC 全量 companyfacts 复核，0% → 89%）
 #   `test_wb_index_valuation.py` 14 项（按市值加权的调和口径聚合，11% → 55%）
-BASELINE_PASSED = 1643
+BASELINE_PASSED = 1647
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
