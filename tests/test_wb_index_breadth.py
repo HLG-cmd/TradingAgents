@@ -129,3 +129,105 @@ def test_nan_prices_are_dropped_before_metrics(stub_download):
     reasons = {e["ticker"]: e["reason"] for e in out["excluded"]}
     assert "B" in reasons and "历史不足" in reasons["B"]
     assert out["n_valid"] == 1
+
+
+# ── _download_close_chunked：分块与整轮重试 ────────────────────────────
+#
+# 为什么单测这段：一次性传 101 只会稳定触发 yfinance 批量限流（实测约 27 只返回
+# `possibly delisted`，含 AAPL/AMZN 这类不可能退市的代码），广度样本从 95 只缩到
+# 70 只左右且不可复现。分块 20 + 失败整轮重试 2 次是对该问题的修复，
+# 这里的用例锁住「分块粒度、重试轮次、全失败降级、全 NaN 列丢弃」四条性质。
+
+def _multi(tickers: list[str], rows: int = 250, base: float = 100.0) -> pd.DataFrame:
+    """构造 yf.download 多代码返回形状：列是 (字段, 代码) 的 MultiIndex。"""
+    idx = pd.date_range("2025-01-01", periods=rows, freq="B")
+    data = {("Close", t): [base + i * 0.1 for i in range(rows)] for t in tickers}
+    return pd.DataFrame(data, index=idx)
+
+
+@pytest.fixture()
+def fake_yf(monkeypatch):
+    """按 `batches` 里记录的顺序返回预设结果；结果可以是 DataFrame 或异常。"""
+    calls: list[list[str]] = []
+
+    def _install(script):
+        def _download(batch, **kwargs):
+            calls.append(list(batch))
+            return script(batch, len(calls))
+
+        monkeypatch.setattr("yfinance.download", _download)
+        monkeypatch.setattr("tradingagents.dataflows.nan_daily_fix.patch_download_nan",
+                            lambda df, tk: (df, []))
+        monkeypatch.setattr(ib.time, "sleep", lambda _s: None)
+        return calls
+
+    return _install
+
+
+@pytest.mark.unit
+def test_single_batch_returns_all_columns(fake_yf):
+    calls = fake_yf(lambda batch, n: _multi(batch))
+    out = ib._download_close_chunked(["AAA", "BBB"], chunk=20)
+
+    assert calls == [["AAA", "BBB"]], "不足一批时应只请求一次"
+    assert sorted(out.columns) == ["AAA", "BBB"]
+
+
+@pytest.mark.unit
+def test_large_universe_is_chunked_by_twenty(fake_yf):
+    tickers = [f"T{i:02d}" for i in range(45)]
+    calls = fake_yf(lambda batch, n: _multi(batch))
+    out = ib._download_close_chunked(tickers, chunk=20)
+
+    assert [len(c) for c in calls] == [20, 20, 5], "分块粒度必须是 20"
+    assert len(out.columns) == 45
+
+
+@pytest.mark.unit
+def test_only_failed_subset_is_retried(fake_yf):
+    """首轮缺一只 ⇒ 第二轮只重试这一只，而不是整批重下。"""
+    def _script(batch, n):
+        if n == 1:
+            return _multi(["AAA"])          # 只回了 AAA，BBB 视为失败
+        return _multi(batch)
+
+    calls = fake_yf(_script)
+    out = ib._download_close_chunked(["AAA", "BBB"], chunk=20, retries=2)
+
+    assert calls == [["AAA", "BBB"], ["BBB"]], "重试应只针对失败代码"
+    assert sorted(out.columns) == ["AAA", "BBB"]
+
+
+@pytest.mark.unit
+def test_all_rounds_failing_returns_none(fake_yf):
+    def _boom(batch, n):
+        raise RuntimeError("rate limited")
+
+    calls = fake_yf(_boom)
+    assert ib._download_close_chunked(["AAA"], retries=2) is None
+    assert len(calls) == 3, "retries=2 ⇒ 首轮 + 2 次重试 = 3 轮"
+
+
+@pytest.mark.unit
+def test_all_nan_column_is_dropped(fake_yf):
+    """全 NaN 的代码等同没数据，不能混进收盘矩阵（否则均线覆盖率静默失真）。"""
+    def _script(batch, n):
+        df = _multi(batch)
+        df[("Close", batch[-1])] = float("nan")
+        return df
+
+    fake_yf(_script)
+    out = ib._download_close_chunked(["AAA", "BBB"], chunk=20)
+    assert list(out.columns) == ["AAA"]
+
+
+@pytest.mark.unit
+def test_single_ticker_series_shape_is_normalized(fake_yf):
+    """yf 对单代码返回 Series 而非 DataFrame，须转成单列帧。"""
+    def _script(batch, n):
+        return pd.DataFrame({"Close": [100.0, 101.0, 102.0]},
+                            index=pd.date_range("2025-01-01", periods=3, freq="B"))
+
+    fake_yf(_script)
+    out = ib._download_close_chunked(["AAA"], chunk=20)
+    assert list(out.columns) == ["AAA"]

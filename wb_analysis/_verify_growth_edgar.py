@@ -149,7 +149,12 @@ def main() -> int:
         if row.get("口径不可用"):
             return "D 口径不可用（净利 > 营收）"
         c = row["edgar_3yCAGR%"]
-        if c is None:
+        # ★ 2026-12-01 修：经 pd.DataFrame(rows) 构造后，Python 的 None 在数值列里
+        #   会被静默转成 float('nan')，而 `nan is None` 永远是 False —— 导致本分支
+        #   在真实生产路径（df.apply(verdict, axis=1)）里从未被触发，EDGAR 取数失败
+        #   /年度序列不足的标的被错误落入下面的"弱增长"分支，而不是"无法判定"。
+        #   用 pd.isna() 同时覆盖 None 与 NaN 两种输入形式。
+        if pd.isna(c):
             return "D 无法判定（年度序列不足）"
         if c >= STRONG * 100:
             return "A 成长被证实"

@@ -140,3 +140,79 @@ def test_limit_truncates_after_dedup():
 def test_empty_pool_when_nothing_qualifies():
     radar = _radar([{"Ticker": "LOW", "growth_score": 10.0}])
     assert _pick(radar) == []
+
+
+# ── main()：裁定分类（回归锁） ──────────────────────────────────────────
+#
+# ★ 2026-12-01 独立发现的真实缺陷：`verdict()` 原先写 `if c is None` 判「年度序列不足」。
+#   但 `rows` 经 `pd.DataFrame(rows)` 后，数值列的 Python `None` 会被静默转成
+#   `float('nan')`，而 `nan is None` 恒为 False ⇒ 该分支在真实生产路径
+#   （`df.apply(verdict, axis=1)`）中**从未触发**，EDGAR 取数失败的标的被误判成
+#   「B 弱增长」。已修成 `pd.isna(c)`。
+#
+#   ⚠️ 这条测试必须走完整 `main()`（内含 DataFrame + apply）。若直接
+#   `verdict({"edgar_3yCAGR%": None})` 调用，`None is None` 成立、分支正常命中，
+#   **测不出这个 bug** —— 这正是它潜伏至今的原因。
+
+
+def _pit(cagr3: float | None) -> dict:
+    """构造 get_point_in_time 的返回值（只保留 main() 会读的字段）。"""
+    return {
+        "revenue_growth": 0.10,
+        "revenue_cagr_3y": cagr3,
+        "revenue_cagr_5y": cagr3,
+        "revenue_cagr_3y_levels": 4 if cagr3 is not None else 0,
+        "revenue_ttm": 1.2e10,
+        "margin": 0.18,
+        "revenue_tag": "Revenues",
+        "revenue_tag_implausible": False,
+    }
+
+
+@pytest.mark.unit
+def test_missing_edgar_cagr_is_judged_D_not_B(tmp_path, monkeypatch, capsys):
+    """EDGAR 3y CAGR 缺失 ⇒ 必须判「D 无法判定」，不得落入「B 弱增长」。"""
+    import sys
+
+    monkeypatch.setattr(vg, "ROOT", tmp_path)
+    monkeypatch.setattr(vg._clock, "iso_today", lambda: "2026-11-30")
+    monkeypatch.setattr(vg, "get_point_in_time",
+                        lambda tk, as_of: {"FAIL": _pit(None), "GROW": _pit(0.90)}[tk])
+    monkeypatch.setattr(sys, "argv",
+                        ["prog", "--tickers", "FAIL,GROW", "--as-of", "2026-11-30"])
+
+    assert vg.main() == 0
+    out = capsys.readouterr().out
+
+    assert "D 无法判定（年度序列不足）" in out, "缺失 CAGR 未被判为 D"
+    assert "B 弱增长" not in out, "缺失 CAGR 被错误落入 B（bug 复现）"
+    assert "A 成长被证实" in out, "正常达标标的应判 A"
+
+    csv = tmp_path / "reports" / "_datasets" / "growth_verify_edgar_2026-11-30.csv"
+    assert csv.exists(), "原始表应落盘（裁定列在导出之后追加，故 CSV 不含裁定）"
+
+
+@pytest.mark.unit
+def test_verdict_thresholds_still_map_four_buckets(tmp_path, monkeypatch, capsys):
+    """修复不得改变原有四档阈值：A ≥STRONG(8%)、C ≤WEAK(3%)、B 介于其间、D 口径不可用。"""
+    import sys
+
+    monkeypatch.setattr(vg, "ROOT", tmp_path)
+    monkeypatch.setattr(vg._clock, "iso_today", lambda: "2026-11-30")
+
+    def _fake(tk, as_of):
+        return {
+            "STRONG": _pit(0.80),      # ≥ STRONG*100 ⇒ A
+            "MID": _pit(0.05),         # 3% < 5% < 8% ⇒ B
+            "WEAK": _pit(0.01),        # ≤ WEAK*100 ⇒ C
+            "BANK": {**_pit(0.50), "revenue_tag_implausible": True},  # ⇒ D 口径
+        }[tk]
+
+    monkeypatch.setattr(vg, "get_point_in_time", _fake)
+    monkeypatch.setattr(sys, "argv", ["prog", "--tickers", "STRONG,MID,WEAK,BANK",
+                                      "--as-of", "2026-11-30"])
+    assert vg.main() == 0
+    out = capsys.readouterr().out
+
+    for label in ("A 成长被证实", "B 弱增长", "C 成长未获证实", "D 口径不可用（净利 > 营收）"):
+        assert label in out, f"缺少档位：{label}"
