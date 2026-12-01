@@ -1,6 +1,8 @@
 """Unit tests for tradingagents.dataflows.nan_daily_fix (Iron Law 58 + look-ahead guard)."""
 from __future__ import annotations
 
+import logging
+
 import pandas as pd
 import pytest
 
@@ -169,3 +171,35 @@ class TestPatchDownloadNan:
         out, notes = ndf.patch_download_nan(df, ["AAPL"])
         assert float(out.loc["2026-05-07", ("Close", "AAPL")]) == 154.0
         assert len(notes) == 1
+
+
+@pytest.mark.unit
+class TestYfNoiseSilencing:
+    """休市日的批量 1 分钟请求必然整批失败，yfinance 会逐只打印
+    `possibly delisted`（2026-12-02 实测：一次采集刷 26 行，读起来像标的退市）。
+    这些日志对本项目无信息量，只在单次 download 期间压制，且必须恢复。"""
+
+    def test_level_raised_during_download_and_restored_after(self, monkeypatch):
+        seen: dict[str, int] = {}
+
+        def fake_download(*_a, **_k):
+            seen["level"] = logging.getLogger("yfinance").level
+            return None
+
+        monkeypatch.setattr("yfinance.download", fake_download)
+        before = logging.getLogger("yfinance").level
+
+        ndf._agg_multi_1m(["AAA"], "2026-05-07")
+
+        assert seen["level"] == logging.CRITICAL, "下载期间应压制 ERROR 日志"
+        assert logging.getLogger("yfinance").level == before, "退出后必须恢复原级别"
+
+    def test_level_restored_even_when_download_raises(self, monkeypatch):
+        def boom(*_a, **_k):
+            raise RuntimeError("upstream down")
+
+        monkeypatch.setattr("yfinance.download", boom)
+        before = logging.getLogger("yfinance").level
+
+        assert ndf._agg_multi_1m(["AAA"], "2026-05-07") == {}
+        assert logging.getLogger("yfinance").level == before, "异常路径也必须恢复级别"

@@ -636,6 +636,8 @@ BASELINE_K = "not DeepSeekLive"
 #   做 `when:Nd` 检索 + 本地 pubDate 硬过滤；锁「窗口外条目必弃」「窗口内 0 条必抛错」
 #   「无 pubDate 不放行」「标题去重」「期权报价页不算新闻」
 #   「news.json 补救副档有效且不改主通道状态」）。
+# 2026-12-02（第十一笔）：1678 → 1680。依据＝压制 yfinance 休市日 1 分钟告警，+2 项
+#   （`nan_daily_fix._yf_error_logs_silenced`：批量下载期间压制、退出/异常均恢复）。
 # 2026-12-02（第十笔）：1674 → 1678。依据＝`_derive_ndx` 解析层结构错误翻译，+4 项
 #   （缺段命名 / 段内字段命名 / 晚段字段 / JSON 损坏；合法证据包输出经基准与 SPX 差分确认未变）。
 # 2026-12-01（第九笔）：1666 → 1674。依据＝+8 项：
@@ -671,7 +673,7 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_wb_verify_report.py` 7 项（报告树反读校验器，此前零覆盖）
 #   `test_wb_verify_edgar_raw.py` 23 项（SEC 全量 companyfacts 复核，0% → 89%）
 #   `test_wb_index_valuation.py` 14 项（按市值加权的调和口径聚合，11% → 55%）
-BASELINE_PASSED = 1678
+BASELINE_PASSED = 1680
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

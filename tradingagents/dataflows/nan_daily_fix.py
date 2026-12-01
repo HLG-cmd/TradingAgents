@@ -27,6 +27,7 @@ AAPL / MSFT / SPY / ^GSPC / ^NDX / QQQ 全部中招，且 `Ticker.history` 与
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import logging
 from zoneinfo import ZoneInfo
@@ -132,6 +133,29 @@ def _is_futures(canonical: str) -> bool:
     return str(canonical).strip().endswith("=F")
 
 
+@contextlib.contextmanager
+def _yf_error_logs_silenced():
+    """临时把 yfinance 的 ERROR 日志提到 CRITICAL，只包住一次 download 调用。
+
+    为什么需要（2026-12-02 实测）：对**单个休市日**做批量 1 分钟请求时必然整批失败
+    （2026-11-26 感恩节），yfinance 会为每只标打印
+    `$XXX: possibly delisted; no price data found (1m ... -> ...)`，再汇总
+    `N Failed downloads`。一次采集因此刷出 26 行 —— 措辞会被读成「这些标的退市了」，
+    把真正的失败淹没，且这些行与本项目的数据质量无关。
+
+    调用方（`patch_download_nan`）在拿到空结果时已按缺口处理，无需该日志；
+    真实失败仍由上层 `log_gap` / 证据包缺口台账呈现。故此处只压制本调用期间，
+    绝不全局修改日志级别（退出即恢复，异常路径同样恢复）。
+    """
+    yf_log = logging.getLogger("yfinance")
+    prev = yf_log.level
+    yf_log.setLevel(logging.CRITICAL)
+    try:
+        yield
+    finally:
+        yf_log.setLevel(prev)
+
+
 def agg_1m_daily(canonical: str, date_str: str) -> dict | None:
     """把某标的某日的 1 分钟 bar 聚合成日线一行；失败返回 None（不编造）。"""
     import yfinance as yf
@@ -142,9 +166,10 @@ def agg_1m_daily(canonical: str, date_str: str) -> dict | None:
     except ValueError:
         return None
     try:
-        h = yf.Ticker(canonical).history(
-            start=date_str, end=(d + dt.timedelta(days=1)).isoformat(),
-            interval="1m", auto_adjust=False)
+        with _yf_error_logs_silenced():
+            h = yf.Ticker(canonical).history(
+                start=date_str, end=(d + dt.timedelta(days=1)).isoformat(),
+                interval="1m", auto_adjust=False)
     except Exception as exc:  # noqa: BLE001 — 限流/网络异常都按「补不动」处理
         logger.debug("agg_1m_daily history failed for %s %s: %s", canonical, date_str, exc)
         return None
@@ -403,10 +428,11 @@ def _agg_multi_1m(tickers: list[str], date_str: str) -> dict[str, dict]:
     out: dict[str, dict] = {}
     try:
         d = dt.date.fromisoformat(date_str)
-        df = yf.download(list(tickers), start=date_str,
-                         end=(d + dt.timedelta(days=1)).isoformat(),
-                         interval="1m", progress=False, threads=False,
-                         auto_adjust=False)
+        with _yf_error_logs_silenced():
+            df = yf.download(list(tickers), start=date_str,
+                             end=(d + dt.timedelta(days=1)).isoformat(),
+                             interval="1m", progress=False, threads=False,
+                             auto_adjust=False)
     except Exception as exc:  # noqa: BLE001
         logger.debug("_agg_multi_1m download failed for %s (%d tickers): %s", date_str, len(tickers), exc)
         return out
