@@ -155,7 +155,7 @@ def test_empty_pool_when_nothing_qualifies():
 #   **测不出这个 bug** —— 这正是它潜伏至今的原因。
 
 
-def _pit(cagr3: float | None) -> dict:
+def _pit(cagr3: float | None, tag: str | None = "Revenues", implausible: bool = False) -> dict:
     """构造 get_point_in_time 的返回值（只保留 main() 会读的字段）。"""
     return {
         "revenue_growth": 0.10,
@@ -164,8 +164,8 @@ def _pit(cagr3: float | None) -> dict:
         "revenue_cagr_3y_levels": 4 if cagr3 is not None else 0,
         "revenue_ttm": 1.2e10,
         "margin": 0.18,
-        "revenue_tag": "Revenues",
-        "revenue_tag_implausible": False,
+        "revenue_tag": tag,
+        "revenue_tag_implausible": implausible,
     }
 
 
@@ -177,9 +177,11 @@ def test_missing_edgar_cagr_is_judged_D_not_B(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(vg, "ROOT", tmp_path)
     monkeypatch.setattr(vg._clock, "iso_today", lambda: "2026-11-30")
     monkeypatch.setattr(vg, "get_point_in_time",
-                        lambda tk, as_of: {"FAIL": _pit(None), "GROW": _pit(0.90)}[tk])
+                        lambda tk, as_of: {"FAIL": _pit(None),
+                                           "NOTAG": _pit(None, tag=None),
+                                           "GROW": _pit(0.90)}[tk])
     monkeypatch.setattr(sys, "argv",
-                        ["prog", "--tickers", "FAIL,GROW", "--as-of", "2026-11-30"])
+                        ["prog", "--tickers", "FAIL,NOTAG,GROW", "--as-of", "2026-11-30"])
 
     assert vg.main() == 0
     out = capsys.readouterr().out
@@ -188,8 +190,16 @@ def test_missing_edgar_cagr_is_judged_D_not_B(tmp_path, monkeypatch, capsys):
     assert "B 弱增长" not in out, "缺失 CAGR 被错误落入 B（bug 复现）"
     assert "A 成长被证实" in out, "正常达标标的应判 A"
 
+    # D 档两种成因必须分组打印，标题各自准确（原先混在"营收口径不可用"下）
+    assert "=== D 类：无法判定（EDGAR 取数失败或年度序列不足）: 2 只 ===" in out
+    # tag=None 经 pd.DataFrame 变成 NaN，bool(nan) 为 True ⇒ 不能用 `if r['tag']`
+    assert "(n/a)" in out and "nan" not in out.lower()
+
     csv = tmp_path / "reports" / "_datasets" / "growth_verify_edgar_2026-11-30.csv"
-    assert csv.exists(), "原始表应落盘（裁定列在导出之后追加，故 CSV 不含裁定）"
+    assert csv.exists(), "原始表应落盘"
+    table = pd.read_csv(csv)
+    assert "裁定" in table.columns, "CSV 必须带「裁定」列（裁定需在导出前算好）"
+    assert table.set_index("Ticker").loc["FAIL", "裁定"] == "D 无法判定（年度序列不足）"
 
 
 @pytest.mark.unit

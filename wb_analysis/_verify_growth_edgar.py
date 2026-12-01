@@ -84,6 +84,31 @@ def select_candidates(radar: pd.DataFrame, g: float, v: float, q: float,
     return tickers[:limit] if limit else tickers
 
 
+def _print_d_groups(df: pd.DataFrame) -> None:
+    """打印 D 档两组：口径不可用 / 无法判定，标题各自对应成因。
+
+    ★ 2026-12-01：D 档现在有两种成因（口径不可用、年度序列不足）。此前所有 D 档
+      共用一个写死的"营收口径不可用"标题，混进"年度序列不足"的标的后标题与内容
+      不符。按裁定文案拆成两组，标题各自准确。
+    """
+    implausible = df[df["裁定"] == "D 口径不可用（净利 > 营收）"]
+    if not implausible.empty:
+        print(f"\n=== D 类：营收口径不可用（净利率 > 100%，增速不可采信）: {len(implausible)} 只 ===")
+        print("  " + ", ".join(f"{r['Ticker']}({r['净利率%']:.0f}%, {str(r['tag'])[:34]})"
+                               for _, r in implausible.iterrows()))
+
+    undeterminable = df[df["裁定"] == "D 无法判定（年度序列不足）"]
+    if not undeterminable.empty:
+        print(f"\n=== D 类：无法判定（EDGAR 取数失败或年度序列不足）: {len(undeterminable)} 只 ===")
+        # ⚠️ 不要写 `if r['tag'] else 'n/a'`：tag 经 pd.DataFrame 构造后，
+        #   None 会变成 float('nan')，而 bool(nan) 是 True —— 这正是本文件刚
+        #   修过的同一种"None→NaN→真值判断失效"陷阱，这里用 pd.isna 规避。
+        print("  " + ", ".join(
+            f"{r['Ticker']}({'n/a' if pd.isna(r['tag']) else str(r['tag'])[:34]})"
+            for _, r in undeterminable.iterrows()
+        ))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--from-radar", default="reports/radar_sp1500_2026-09-20.csv")
@@ -137,11 +162,8 @@ def main() -> int:
             print(f"  [{i}/{len(tickers)}] {tk:<6} ✗ {type(exc).__name__}")
 
     df = pd.DataFrame(rows)
-    out_dir = ROOT / "reports" / "_datasets"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"growth_verify_edgar_{_clock.iso_today()}.csv"
-    df.to_csv(out, index=False, encoding="utf-8-sig", lineterminator="\r\n")
-    print(f"\n[verify] 已导出 {out.name}")
+    # ★ 2026-12-01 修：裁定必须在导出 CSV 之前算好，否则下游拿到的 CSV
+    #   没有「裁定」列，还得自己重套一遍这套分类规则。
 
     # ── 三分类裁定 ────────────────────────────────────────────────────
     def verdict(row):
@@ -163,15 +185,17 @@ def main() -> int:
         return "B 弱增长"
     df["裁定"] = df.apply(verdict, axis=1)
 
+    out_dir = ROOT / "reports" / "_datasets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"growth_verify_edgar_{_clock.iso_today()}.csv"
+    df.to_csv(out, index=False, encoding="utf-8-sig", lineterminator="\r\n")
+    print(f"\n[verify] 已导出 {out.name}（含「裁定」列）")
+
     print("\n=== 裁定分布 ===")
     for k, n in df["裁定"].value_counts().sort_index().items():
         print(f"  {k:<28}{n:>4} 只  {n / len(df) * 100:>5.0f}%")
 
-    implausible = df[df["裁定"].str.startswith("D")]
-    if not implausible.empty:
-        print(f"\n=== D 类：营收口径不可用（净利率 > 100%，增速不可采信）: {len(implausible)} 只 ===")
-        print("  " + ", ".join(f"{r['Ticker']}({r['净利率%']:.0f}%, {str(r['tag'])[:34]})"
-                               for _, r in implausible.iterrows()))
+    _print_d_groups(df)
 
     ok = df[df["裁定"].str.startswith("A")]
     if not ok.empty:
