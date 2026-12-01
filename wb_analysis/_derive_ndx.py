@@ -62,6 +62,49 @@ def _print_index_kdj(series_fn) -> None:
     _print_kdj_summary(series_fn)
 
 
+def _official_top10_pct(top_holdings: list, index: str) -> tuple[float, bool]:
+    """官方前十大权重：从证据包 `top_holdings` 实时求和；缺失时回退兜底常量。
+
+    ★ 2026-10-16 修：原为 `OFFICIAL_TOP10 = {"NDX": 46.28}` 硬编码快照。
+      实测 NDX_20261013 那轮证据包里该值已是 46.68%（`top_holdings` 前10权重
+      合计，逐日随行情/调样漂移），但派生层仍写出 46.28% ⇒ 与真实值差
+      0.40pp，并被下游 11 个角色文件照抄引用（market.md 的「官方 QQQ 口径
+      前十大 46.28%」、差 21.63pp 等）。
+
+      现在统一改为：一律从证据包的 `top_holdings` 实时求和（与 collect_index.py
+      的 hold_sum 同源），取不到时才回退到常量。这样「官方口径」不再是会漂移
+      的魔法数，也消除了 NDX 与 SPX 两条代码路径的分歧。
+
+    ``derive()`` 内此函数只搬运原地计算，未改变任何数值与格式（2026-12-01）。
+    返回 (百分比, 是否走了兜底)。
+    """
+    if len(top_holdings) >= 2:
+        # 与 collect_index.py 的 hold_sum 同源：ETF 代理公布的真实前十大权重合计。
+        return round(sum(h.get("weight_pct", 0.0) for h in top_holdings[:10]), 2), False
+    return OFFICIAL_TOP10_FALLBACK.get(index, 0.0), True
+
+
+def _nq_futures_basis_line(index: str, nq: dict | None, latest_close: float | None) -> str | None:
+    """NQ 期货/指数期现差那一行的渲染；非 NDX 指数不适用，说明理由而非瞎算。
+
+    ★ 2026-10-31：只有 NDX 才能算 NQ 期现差。NQ 跟踪纳斯达克100，拿它除
+      标普500 指数会得到 +276.435% 这种没有意义的数（实测 SPX 2026-10-31）。
+      缺 ES=F 时只能声明缺口，不得用 NQ 顶替。
+
+    ``derive()`` 内此函数只搬运原地计算，未改变任何数值与格式（2026-12-01）。
+    返回 None 表示 nq 或 latest_close 缺失（调用方维持原判断，不打印这一行）。
+    """
+    if not (nq and nq.get("last_close") and latest_close):
+        return None
+    if index == "NDX":
+        basis = (nq["last_close"] / latest_close - 1) * 100
+        return (f"  NQ期货/指数 期现差 {basis:+.3f}%"
+                f"（含展期与分红时点因素，**不等于精确理论基差**，只用于方向与量级）")
+    return (f"  NQ期货/指数 期现差 **不适用** —— NQ 跟踪纳斯达克100，"
+            f"与本指数（{index}）不是同一标的，相除无意义；"
+            f"本指数对应的期货基准（ES=F）**该项数据缺失**，不得用 NQ 代替")
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         description="从指数证据包导出派生指标（支持 NDX / SPX，默认 NDX）")
@@ -90,11 +133,10 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
     #   实测 NDX_20261013 那轮证据包已是 46.68%，派生层仍写 46.28%（差 0.40pp），
     #   并被下游 11 个角色文件照抄。⇒ 改为读证据包，常量只作取不到时的兜底。
     _th = d.get("top_holdings") or []
-    if len(_th) >= 2:
-        # 与 collect_index.py 的 hold_sum 同源：ETF 代理公布的真实前十大权重合计。
-        OFFICIAL_TOP10_PCT = round(sum(h.get("weight_pct", 0.0) for h in _th[:10]), 2)
-    else:
-        OFFICIAL_TOP10_PCT = OFFICIAL_TOP10_FALLBACK.get(INDEX, 0.0)
+    # ★ 2026-12-01：计算逻辑已搬到 `_official_top10_pct()`（见上方，带完整
+    #   历史修复说明），此处只搬运调用，未改变任何数值。
+    OFFICIAL_TOP10_PCT, _used_top10_fallback = _official_top10_pct(_th, INDEX)
+    if _used_top10_fallback:
         print(f"  ⚠ 证据包缺 top_holdings ⇒ 官方前十回退到兜底常量 {OFFICIAL_TOP10_PCT}%"
               f"（该值可能已漂移，引用需声明）")
 
@@ -318,18 +360,11 @@ def derive(index: str = "NDX", date: str = "2026-09-16", ev_dir: Path | None = N
                 if p.get("partial_bars") else ""
             print(f"  {tkr:<6} {label:<10} 收 {p['last_close']:>10}  ({p['last_date']} {flag}){chg}{part}")
         nq = proxies.get("NQ=F")
-        if nq and nq.get("last_close") and ps.get("latest_close"):
-            # ★ 2026-10-31：**只有 NDX 才能算 NQ 期现差**。NQ 跟踪纳斯达克100，
-            #   拿它除标普500 指数会得到 +276.435% 这种没有意义的数（实测 SPX
-            #   2026-10-31）。缺 ES=F 时只能声明缺口，不得用 NQ 顶替。
-            if INDEX == "NDX":
-                basis = (nq["last_close"] / ps["latest_close"] - 1) * 100
-                print(f"  NQ期货/指数 期现差 {basis:+.3f}%"
-                      f"（含展期与分红时点因素，**不等于精确理论基差**，只用于方向与量级）")
-            else:
-                print(f"  NQ期货/指数 期现差 **不适用** —— NQ 跟踪纳斯达克100，"
-                      f"与本指数（{INDEX}）不是同一标的，相除无意义；"
-                      f"本指数对应的期货基准（ES=F）**该项数据缺失**，不得用 NQ 代替")
+        # ★ 2026-12-01：计算与文案已搬到 `_nq_futures_basis_line()`（见上方，
+        #   带完整历史修复说明），此处只搬运调用，未改变任何数值与格式。
+        _nq_line = _nq_futures_basis_line(INDEX, nq, ps.get("latest_close"))
+        if _nq_line:
+            print(_nq_line)
         y10 = (proxies.get("^TNX") or {}).get("last_close")
         y5 = (proxies.get("^FVX") or {}).get("last_close")
         y30 = (proxies.get("^TYX") or {}).get("last_close")
