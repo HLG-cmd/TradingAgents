@@ -22,6 +22,8 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 EV = ROOT / "wb_analysis" / "evidence"
 
 # ── 铁律 24 自检表：指标名 → 该指标**声称**的窗口长度（单位：K 线根数）──────
