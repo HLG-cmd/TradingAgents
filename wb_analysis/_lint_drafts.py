@@ -36,11 +36,13 @@ if hasattr(sys.stdout, "reconfigure"):
 #   历史：本文件曾自持一份「五档 + 大写变体」的正则，而 `_gen_meta.py` 自持一份
 #   大小写敏感的 → 同一个 trader.md 在两道门禁里被判定成不同事实（详见 `_contract.py` 抬头）。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wb_analysis._bull_gate import BULL_GATE_BLOCK, parse_bull_gate_status  # noqa: E402
 from wb_analysis._contract import (  # noqa: E402
     DOC_FILES as _DOC_ALL,
     FINAL_ALLOWED_FILES,
     FINAL_PROPOSAL,
     FIVE_RE as RATING_RE,
+    LABEL_PATTERNS,
     PROPOSAL_STRICT_RE,
     RATING_ALLOWED_FILES,
 )
@@ -389,10 +391,35 @@ def _check_structured_contract(text: str, fname: str) -> list[str]:
     return issues
 
 
-# --- 4a. 铁律 #45 / #46（原属第 4 段）---
-def _check_iron_laws(text: str, fname: str) -> list[str]:
-    """#46：买入必须带止损与目标，且盈亏比 ≥ 2.0；#45：跌破支撑时禁臆造底背离抄底。"""
+# --- 4a. 铁律 #45 / #46 / #62（原属第 4 段）---
+def _check_iron_laws(
+    text: str,
+    fname: str,
+    bull_gate_blocked: bool = False,
+    bull_gate_reasons: tuple[str, ...] = (),
+) -> list[str]:
+    """#46：买入必须带止损与目标，且盈亏比 ≥ 2.0；#45：跌破支撑禁臆造底背离；#62：多头门控拦截。"""
     issues: list[str] = []
+    if bull_gate_blocked:
+        reason_s = "；".join(bull_gate_reasons[:2]) if bull_gate_reasons else "趋势/相对强弱/追高/高波门控未过"
+        if fname == "manager.md":
+            m = LABEL_PATTERNS["Recommendation"].search(text)
+            if m and m.group(1) in ("Buy", "Overweight"):
+                issues.append(
+                    f"  ✗ 铁律 #62 违规：多头前置门控已阻断（{reason_s}），manager.md 不得输出 {m.group(1)}，须封顶 Hold 并改写为条件单"
+                )
+        elif fname == "portfolio_manager.md":
+            m = LABEL_PATTERNS["Rating"].search(text)
+            if m and m.group(1) in ("Buy", "Overweight"):
+                issues.append(
+                    f"  ✗ 铁律 #62 违规：多头前置门控已阻断（{reason_s}），portfolio_manager.md 不得输出 {m.group(1)}，须封顶 Hold 并改写为条件单"
+                )
+        elif fname == "trader.md":
+            m = LABEL_PATTERNS["Action"].search(text)
+            if m and m.group(1).upper() == "BUY":
+                issues.append(
+                    f"  ✗ 铁律 #62 违规：多头前置门控已阻断（{reason_s}），trader.md 不得输出 Action: Buy，须改写为 Hold + 右侧条件单"
+                )
     if fname == "trader.md":
         # 铁律 #46：买入操作必须具备止损与目标位，且盈亏比必须 >= 2.0
         act_m = re.search(r"\*\*Action(?:\*\*\s*[:：]|[:：]\*\*)\s*\**\s*(Buy|Long)", text, re.I)
@@ -584,7 +611,15 @@ def _check_truncation(text: str) -> list[str]:
     return [f"  ✗ 疑似**截断**：末行不以句末标点结尾 → {last[:80]!r}"]
 
 
-def _lint_one(text: str, fname: str, allowed: set[str], pool: set[float]) -> list[str]:
+def _lint_one(
+    text: str,
+    fname: str,
+    allowed: set[str],
+    pool: set[float],
+    *,
+    bull_gate_blocked: bool = False,
+    bull_gate_reasons: tuple[str, ...] = (),
+) -> list[str]:
     """对一份角色稿跑完全部校验，按**原顺序**返回问题清单。
 
     顺序即输出顺序，改动会改变人眼看到的优先级，故此处固定为
@@ -603,7 +638,9 @@ def _lint_one(text: str, fname: str, allowed: set[str], pool: set[float]) -> lis
     issues += _check_bare_rating_words(text, fname, fin_lines)
 
     issues += _check_structured_contract(text, fname)
-    issues += _check_iron_laws(text, fname)
+    issues += _check_iron_laws(
+        text, fname, bull_gate_blocked=bull_gate_blocked, bull_gate_reasons=bull_gate_reasons
+    )
     issues += _check_arithmetic(text)
     issues += _check_cross_round(text)
     issues += _check_repetition(text)
@@ -626,6 +663,17 @@ def main() -> int:
     print(f"[证据源] {len(sources)} 个文件，原始数值 {len(allowed_raw)} 个，展开后 {len(allowed)} 个"
           f"（可复算池 {len(pool)} 个）\n")
 
+    # 读取 0_derived.md 中的机算多头门控（铁律 62），无标记时默认放行以兼容旧草稿与测试夹具
+    derived_path = draft_dir / "0_derived.md"
+    bull_gate_blocked = False
+    bull_gate_reasons: tuple[str, ...] = ()
+    if derived_path.exists():
+        _bg_status, _bg_reasons = parse_bull_gate_status(
+            derived_path.read_text(encoding="utf-8", errors="replace")
+        )
+        bull_gate_blocked = _bg_status == BULL_GATE_BLOCK
+        bull_gate_reasons = tuple(_bg_reasons)
+
     problems = 0
     scanned = 0
     hard_total = 0          # 契约违规数（✗）—— 只有它才阻断交付
@@ -633,7 +681,14 @@ def main() -> int:
         scanned += 1
         text = f.read_text(encoding="utf-8")
         rel = f.relative_to(draft_dir)
-        issues = _lint_one(text, f.name, allowed, pool)
+        issues = _lint_one(
+            text,
+            f.name,
+            allowed,
+            pool,
+            bull_gate_blocked=bull_gate_blocked,
+            bull_gate_reasons=bull_gate_reasons,
+        )
 
         status = "OK" if not issues else "需复核"
         print(f"{str(rel):<34} {len(text):>7,} 字符  {status}")

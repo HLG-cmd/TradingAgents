@@ -1751,17 +1751,103 @@ def _collect_indicators_section(route, ticker: str, as_of: str) -> tuple[dict[st
     return sec_health, "## 2. 技术指标\n\n" + "\n\n".join(ind_lines)
 
 
+def _benchmark_rs_lines(ticker: str, stats: dict) -> str:
+    """计算标的相对所属市场基准的 5/20 日超额收益（铁律 59：严格对齐 `last_bar_date`）。"""
+    last_bar = str(stats.get("last_bar_date") or "").strip()
+    if not last_bar or (stats.get("ret_5d") is None and stats.get("ret_20d") is None):
+        return ""
+    try:
+        from wb_analysis._outcome_tracker import resolve_yf_symbol  # noqa: PLC0415
+
+        yf_sym, _, bench = resolve_yf_symbol(ticker)
+        if not bench or yf_sym.upper() == bench.upper():
+            return ""
+        import yfinance as yf  # noqa: PLC0415
+
+        end_d = dt.date.fromisoformat(last_bar)
+        start_d = end_d - dt.timedelta(days=50)
+        df = yf.download(
+            bench,
+            start=start_d.isoformat(),
+            end=(end_d + dt.timedelta(days=1)).isoformat(),
+            progress=False,
+            auto_adjust=False,
+        )
+        if df is None or df.empty:
+            log_gap("collect.benchmark_rs", f"基准 {bench} 日线为空")
+            return ""
+        close_col = df["Close"]
+        if hasattr(close_col, "iloc") and getattr(close_col, "ndim", 1) > 1:
+            close_col = close_col.iloc[:, 0]
+        close_col = close_col.dropna()
+        # 严格截断至 <= last_bar（防前视与未收盘 bar 混入）
+        close_col = close_col[[str(idx)[:10] <= last_bar for idx in close_col.index]]
+        if len(close_col) < 6:
+            return ""
+        b_last = float(close_col.iloc[-1])
+        out_lines = [f"  - bench_symbol: {bench}"]
+        if stats.get("ret_5d") is not None and len(close_col) > 5:
+            b5 = round((b_last / float(close_col.iloc[-6]) - 1.0) * 100.0, 2)
+            rs5 = round(float(stats["ret_5d"]) - b5, 2)
+            stats["bench_ret_5d"] = b5
+            stats["rs_5d"] = rs5
+            out_lines.append(f"  - bench_ret_5d: {b5}")
+            out_lines.append(f"  - rs_5d: {rs5}")
+        if stats.get("ret_20d") is not None and len(close_col) > 20:
+            b20 = round((b_last / float(close_col.iloc[-21]) - 1.0) * 100.0, 2)
+            rs20 = round(float(stats["ret_20d"]) - b20, 2)
+            stats["bench_ret_20d"] = b20
+            stats["rs_20d"] = rs20
+            out_lines.append(f"  - bench_ret_20d: {b20}")
+            out_lines.append(f"  - rs_20d: {rs20}")
+        return "\n".join(out_lines) if len(out_lines) > 1 else ""
+    except Exception as exc:  # noqa: BLE001 — 基准相对强弱为增强通道，失败记缺口不阻断主采集
+        log_gap("collect.benchmark_rs", exc)
+        return ""
+
+
+def _eps_revisions_block(ticker: str) -> str:
+    """拉取卖方一致预期 EPS 趋势与 30 日修正计数（前瞻 Alpha，失败留痕降级）。"""
+    try:
+        import yfinance as yf  # noqa: PLC0415
+
+        tk = yf.Ticker(ticker)
+        rev = getattr(tk, "eps_revisions", None)
+        trd = getattr(tk, "eps_trend", None)
+        parts: list[str] = []
+        net_30: int | None = None
+        if rev is not None and not getattr(rev, "empty", True):
+            up_col = next((c for c in rev.columns if c.lower() == "uplast30days"), None)
+            dn_col = next((c for c in rev.columns if c.lower() == "downlast30days"), None)
+            if up_col and dn_col:
+                up_sum = int(rev[up_col].fillna(0).sum())
+                dn_sum = int(rev[dn_col].fillna(0).sum())
+                net_30 = up_sum - dn_sum
+                parts.append(f"- eps_rev_up_30d: {up_sum} | eps_rev_down_30d: {dn_sum} | eps_rev_net_30d: {net_30:+d}")
+            parts.append("EPS 修正计数（eps_revisions）:\n" + rev.to_string())
+        if trd is not None and not getattr(trd, "empty", True):
+            parts.append("EPS 一致预期演进（eps_trend）:\n" + trd.to_string())
+        if not parts:
+            return ""
+        return "\n### 3.1 卖方一致预期修正（前瞻 Alpha）\n\n```\n" + "\n\n".join(parts) + "\n```\n"
+    except Exception as exc:  # noqa: BLE001 — ETF/指数或网络异常时留痕降级
+        log_gap("collect.eps_revisions", exc)
+        return ""
+
+
 def _collect_fundamentals_section(route, ticker: str, as_of: str) -> tuple[dict[str, str], str]:
     st, txt = _safe_call("get_fundamentals", route, "get_fundamentals", ticker, as_of)
     if st == "ok" and re.search(r"withheld|拒答|point-in-time fundamentals", str(txt), re.I):
         st = "withheld"
     sanity = _fundamentals_sanity(txt)
+    eps_rev = _eps_revisions_block(ticker)
     block = (
         "## 3. 基本面快照\n\n"
         "> **口径提示**：本表为 yfinance `info` 的**快照字段**；其「52 周高低」按 info 自身滚动窗口计算，"
         "与 §1「行情与价格结构」的**日线自算**口径可能相差数个点位。两者**不可混用**，引用时须声明来源。\n\n"
         f"```\n{txt}\n```\n"
         + (f"\n```\n{sanity.strip()}\n```\n" if sanity else "")
+        + eps_rev
     )
     return {"get_fundamentals": st}, block
 
@@ -2076,6 +2162,9 @@ def collect_one(
     # --- §1 行情（先完成以便将 session_close 传入 §11 期权口径对账）---
     status, text = _safe_call("get_stock_data", route, "get_stock_data", ticker, start, as_of)
     price_block, stats = _price_summary(text, ticker)
+    rs_lines = _benchmark_rs_lines(ticker, stats)
+    if rs_lines and "关键统计:\n" in price_block:
+        price_block = price_block.replace("\n\n最近 20 根 K 线:", f"\n{rs_lines}\n\n最近 20 根 K 线:", 1)
     health["get_stock_data"] = status
     blocks.append(f"## 1. 行情与价格结构\n\n```\n{price_block}\n```")
 

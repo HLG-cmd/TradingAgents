@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-12-02 03:09
+- 生成时间：2026-12-02 03:37
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -29,6 +29,7 @@
 | `scripts/_settlement.py` | 历史决策回溯结算工具（吸收上游 TauricResearch v0.6.0 settlement 思想） | ./.venv/Scripts/python.exe scripts/_settlement.py |
 | `scripts/_verify_pack_tree.py` | 验证「交付树」与「审计包 _source.zip」**逐项内容一致**（通用版）。 | 任意标的 / 任意轮次 |
 | `wb_analysis/_audit_empty_sections.py` | 审计证据包的「**小节正文为空**」—— 抓「通道全绿但内容是空」这类静默失败。 | ./.venv/Scripts/python.exe wb_analysis/_audit_empty_sections.py <evidence.md> [--strict] |
+| `wb_analysis/_bull_gate.py` | 铁律 62「多头评级前置门控」的**唯一定义源**（Bullish Regime Gate）。 | from wb_analysis._bull_gate import evaluate_bull_gate, format_bull_gate_block, parse_bull_gate_status   （库；不单独运行） |
 | `wb_analysis/_caliber_gate.py` | 口径闸门：统一处理「盘中采集 ⇒ 基准日回退」的公共模块。 | from wb_analysis import _caliber_gate |
 | `wb_analysis/_calibrate_options.py` | 期权延迟快照校准与口径说明生成器。 | ./.venv/Scripts/python.exe wb_analysis/_calibrate_options.py SOFI 2026-10-28 |
 | `wb_analysis/_channel.py` | 采集通道健康度判据的**唯一定义源**（Single source of truth for channel ok_of）。 | from wb_analysis._channel import ok_of   （库；被各采集器 import，不单独运行） |
@@ -110,6 +111,7 @@
 | `wb_analysis/_audit_gaps.py` | 数据缺口审计：把证据包的每个通道逐条分类为「真实缺失 / 阈值误伤 / 采集器 bug」。 | ./.venv/Scripts/python.exe wb_analysis/_audit_gaps.py |
 | `wb_analysis/_audit_values.py` | 简报/草稿「口径一致性」审计器 —— 把已作废的旧值当成黑名单扫全文。 | ./.venv/Scripts/python.exe wb_analysis/_audit_values.py |
 | `wb_analysis/_check_freshness.py` | 流水线新鲜度校验 —— 防止「上游重采了、下游没重跑」造成的陈旧扩散。 | ./.venv/Scripts/python.exe wb_analysis/_check_freshness.py |
+| `wb_analysis/_dedup_reports.py` | 短时间间隔重复报告树清理器（只保留每窗口内质量最高的一份）。 | ./.venv/Scripts/python.exe wb_analysis/_dedup_reports.py [--window-days 2] [--plan | --apply] |
 | `wb_analysis/_gap_ledger.py` | 数据缺口台账：把「缺什么」变成**可检查的结构化记录**，而不是散落在文字里的声明。 | ./.venv/Scripts/python.exe wb_analysis/_gap_ledger.py |
 | `wb_analysis/_lint_drafts.py` | 草稿防伪与契约校验器 —— 在渲染前拦住「编造数据」与格式违规。 | ./.venv/Scripts/python.exe wb_analysis/_lint_drafts.py |
 | `wb_analysis/_outcome_tracker.py` | 历史报告「建议后验回测与胜率追踪器」（Outcome Scorecard / Hit-Rate Tracker）。 | ./.venv/Scripts/python.exe wb_analysis/_outcome_tracker.py [--refresh | --offline] [--summary] |

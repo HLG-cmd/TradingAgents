@@ -265,6 +265,12 @@ def build(ticker: str, date: str, role: str) -> tuple[int, str]:
              "不写死任何具体数值**——硬编码会让上一轮标的的数字渗入本轮，正是本项目禁止的跨轮污染）。")
     L.append("- 必须单独列一节「不利证据」，至少 3 条，针对你自己的结论做反向检验。")
     L.append("- 结论必须**条件式**：写清「若 A 则 X；若 B 则 Y」，不得给无条件方向。")
+    if role in ("manager", "trader", "portfolio_manager"):
+        L.append(
+            "- **多头评级硬前置门控（铁律 62）**：先核对 `0_derived.md` 中的 `[BULL_GATE: ...]` 机算结果——"
+            "若为 `BLOCK_BULL_CAP_NEUTRAL`（未满足 `Close>MA20 且 MA5>=MA20`、`RS_20D>=-2%`、`5日/乖离<=+10%`、`HV20<=65%` 任一条），"
+            "**严禁**给出 `Buy` 或 `Overweight`（必须封顶 `Hold` 或更谨慎档位，把看多思路改写为右侧放量/回踩条件单；违者 `_lint_drafts` 直接拦截）。"
+        )
     _fname = ROLE_FILES[role].rsplit("/", 1)[-1]
     _lo, _hi = bounds_for(_fname)
     _hard = hard_min_for(_fname)

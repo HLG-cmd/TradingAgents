@@ -681,7 +681,9 @@ BASELINE_K = "not DeepSeekLive"
 # 2026-12-02（第二笔）：1685 → 1744。依据＝规则税减负 (+35) + 历史报告后验胜率追踪器 (+24)：
 #   `test_length_and_role_check.py` 35 项（`_length` 两段式硬底线/建议区间、冒号内外同口径、`_role_prompt` 档位）
 #   `test_outcome_tracker.py` 24 项（`_outcome_tracker` 标的映射、噪声过滤、零前视偏差回测、止损洗盘审计与离线回退）
-BASELINE_PASSED = 1744
+# 2026-12-02（第三笔）：1744 → 1759。依据＝铁律 62 多头硬门控 + 卖方 EPS 修正 + 短间隔重复报告去重，+15 项：
+#   `test_bull_gate_and_dedup.py` 15 项（`_bull_gate` 四条硬门控/零评级词泄露、`_lint_drafts` 铁律 62 拦截、`_dedup_reports` 有界分桶与安全护栏）
+BASELINE_PASSED = 1759
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

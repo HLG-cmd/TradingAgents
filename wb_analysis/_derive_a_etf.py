@@ -249,11 +249,21 @@ def build(ticker: str, date: str) -> int:
                 atr = statistics.fmean([highs[i] - lows[i]
                                         for i in range(len(closes) - w, len(closes))])
                 L.append(f"   近 {w} 日平均日内振幅（ATR 代理）: {atr:.6g} = 现价 {atr / close * 100:.3f}%")
+    hv20_val: float | None = None
     if len(closes) >= 21:
         rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
-        L.append(f"   HV20: {math.sqrt(252) * statistics.stdev(rets[-20:]) * 100:.3f}%")
+        hv20_val = math.sqrt(252) * statistics.stdev(rets[-20:]) * 100
+        L.append(f"   HV20: {hv20_val:.3f}%")
         if len(rets) >= 60:
             L.append(f"   HV60: {math.sqrt(252) * statistics.stdev(rets[-60:]) * 100:.3f}%")
+    L.append("")
+
+    # ---- D2. 多头评级前置门控（铁律 62） ----
+    from wb_analysis._bull_gate import evaluate_bull_gate, format_bull_gate_block  # noqa: PLC0415
+
+    bg_verdict = evaluate_bull_gate(closes, hv20_pct=round(hv20_val, 2) if hv20_val is not None else None)
+    L.append("D2. 多头评级前置门控（机算，铁律 62；见 wb_analysis/_bull_gate.py）")
+    L.append(format_bull_gate_block(bg_verdict))
     L.append("")
 
     # ---- E. 收益与回撤 ----

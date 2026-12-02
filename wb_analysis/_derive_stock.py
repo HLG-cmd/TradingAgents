@@ -117,6 +117,28 @@ def _extract_latest_extended(md: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
+def _print_bull_gate(rows: list, stat_fn, md: str, hv20: float | None) -> None:
+    """打印铁律 62 多头评级前置门控（机算硬绑定，防止下行趋势/追高/高波看多误判）。"""
+    from wb_analysis._bull_gate import (  # noqa: PLC0415
+        evaluate_bull_gate,
+        format_bull_gate_block,
+        parse_eps_revision_net,
+    )
+
+    closes = [r[4] for r in rows if r[4] and r[4] > 0]
+    verdict = evaluate_bull_gate(
+        closes,
+        ret_5d_pct=stat_fn("ret_5d"),
+        ret_20d_pct=stat_fn("ret_20d"),
+        bench_ret_20d_pct=stat_fn("bench_ret_20d"),
+        rs_20d_pct=stat_fn("rs_20d"),
+        hv20_pct=hv20,
+        eps_rev_net_30d=parse_eps_revision_net(md),
+    )
+    print("\nA1b. 多头评级前置门控（机算，铁律 62；见 wb_analysis/_bull_gate.py）")
+    print(format_bull_gate_block(verdict))
+
+
 def _print_hv_summary(stat_fn) -> float | None:
     """打印 20/60 日年化历史波动率及 HV20 一年历史分位（并返回 HV20 供 VRP 计算）。"""
     hv20 = stat_fn("hv_20d")
@@ -270,6 +292,9 @@ def report(ticker: str, date: str) -> None:
     hv20 = _print_hv_summary(stat)
     print(f"  收益 5日 {stat('ret_5d')}% | 20日 {stat('ret_20d')}% | "
           f"60日 {stat('ret_60d')}% | 120日 {stat('ret_120d')}%")
+    if stat("rs_20d") is not None:
+        print(f"  相对基准({stat('bench_symbol') or '基准'}) 超额收益 5日 {stat('rs_5d')}% | 20日 {stat('rs_20d')}%")
+    _print_bull_gate(rows, stat, md, hv20)
 
     # ── 铁律 24 自检：可用 K 线根数 vs 指标窗口 ──────────────────────────
     #   ⚠️ 根数**必须**取自 §1 的 `- bars:` 字段，不能用 K 线表行数：

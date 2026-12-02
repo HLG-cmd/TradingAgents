@@ -19,6 +19,8 @@
 | `_reports_index.py` | 报告索引 + 卫生检查 |
 | `_scorecard.py` | 质量记分卡（写 `reports/QUALITY.csv`；封存后跑一次） |
 | `_outcome_tracker.py` | 历史建议后验回测与胜率追踪器（写 `reports/_audit/OUTCOMES.csv` 与 `OUTCOMES.md`） |
+| `_bull_gate.py` | 多头评级硬前置门控唯一定义源（铁律 62：趋势/RS/防追高/HV20，供派生脚本与 `_lint_drafts` 共用） |
+| `_dedup_reports.py` | 短间隔重复报告树清理器（有界非链式窗口，按记分卡口径只留质量最高者；默认 `--plan` 只读） |
 | `FRAMEWORK.md` | 12 角色输出契约（子智能体读它） |
 
 ## 两条硬规矩（2026-10-19 起）
