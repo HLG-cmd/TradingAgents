@@ -1263,7 +1263,11 @@ def _render_option_block(ticker: str, opts: dict) -> str:
     lines.extend(["```", "", "**全部未来到期日扫描结果（证明「不是没取，是真的没有」）**", "```"])
     for x in opts.get("all_expiry_scan", []):
         lines.append(f"  {x['expiry']}（{x['days']:>4}天） 有效 C{x['n_quoted_call']:>3}/P{x['n_quoted_put']:>3}  等级 {x['grade'] or '—'}")
-    lines.extend(["```", ""])
+    lines.extend(["```"])
+    from wb_analysis._option_levels import format_oi_walls_markdown  # noqa: PLC0415
+
+    lines.extend(format_oi_walls_markdown(opts.get("oi_walls"), oi_unreliable=bool(opts.get("oi_note"))))
+    lines.append("")
     lines.extend(_render_option_notes(opts, fresh, grade))
     return "\n".join(lines)
 

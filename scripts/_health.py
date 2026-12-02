@@ -683,7 +683,9 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_outcome_tracker.py` 24 项（`_outcome_tracker` 标的映射、噪声过滤、零前视偏差回测、止损洗盘审计与离线回退）
 # 2026-12-02（第三笔）：1744 → 1759。依据＝铁律 62 多头硬门控 + 卖方 EPS 修正 + 短间隔重复报告去重，+15 项：
 #   `test_bull_gate_and_dedup.py` 15 项（`_bull_gate` 四条硬门控/零评级词泄露、`_lint_drafts` 铁律 62 拦截、`_dedup_reports` 有界分桶与安全护栏）
-BASELINE_PASSED = 1759
+# 2026-12-02（第四笔）：1759 → 1766。依据＝期权 OI 墙 / Max Pain 机算模块，+7 项：
+#   `test_option_levels.py` 7 项（Max Pain 精确解、活跃带 ±25% 过滤深虚值彩票、Gamma 磁吸、OI 不可信屏蔽、45天汇总与派生输出）
+BASELINE_PASSED = 1766
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

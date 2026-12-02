@@ -583,6 +583,9 @@ def _build_index_option_notes(opts: dict, fresh: dict, grade: str) -> list[str]:
         notes.append(f"- 💰 **股息率参数**：{opts['div_note']}")
     if opts.get("fallback_note"):
         notes.append(f"- 📌 **回退说明**：{opts['fallback_note']}")
+    from wb_analysis._option_levels import format_oi_walls_markdown  # noqa: PLC0415
+
+    notes.extend(format_oi_walls_markdown(opts.get("oi_walls"), oi_unreliable=bool(opts.get("oi_note"))))
     if opts.get("oi_note"):
         notes.append(f"- ⚠️ **持仓量（OI）口径不可信**：{opts['oi_note']}")
     return notes

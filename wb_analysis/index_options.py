@@ -19,6 +19,11 @@ from concurrent.futures import ThreadPoolExecutor
 from wb_analysis import _clock
 from wb_analysis._clock import market_date
 from wb_analysis._log import get_logger
+from wb_analysis._option_levels import (
+    compute_expiry_oi_levels,
+    extract_oi_and_gamma_maps,
+    summarize_option_oi_walls,
+)
 from wb_analysis._thresholds import (
     HUMP_MIN_PP,
     MAX_QUOTE_AGE_DAYS,
@@ -352,6 +357,9 @@ def _build_chain_profile(t, exp: str, today: dt.date, spot: float, rate: float, 
 
     c_oi, p_oi = _sum(c_raw, "openInterest"), _sum(p_raw, "openInterest")
     c_vol, p_vol = _sum(c_raw, "volume"), _sum(p_raw, "volume")
+    c_oi_map, c_g_map = extract_oi_and_gamma_maps(c_raw)
+    p_oi_map, p_g_map = extract_oi_and_gamma_maps(p_raw)
+    oi_levels = compute_expiry_oi_levels(c_oi_map, p_oi_map, spot, call_gamma=c_g_map or None, put_gamma=p_g_map or None)
     skew_25d, skew_n, skew_mn, skew_band = None, (0, 0), (None, None), None
     for lo, hi in ((0.20, 0.30), (0.15, 0.35), (0.10, 0.45)):
         pv, pn, pmn = _pick_delta(p, lo, hi)
@@ -388,6 +396,9 @@ def _build_chain_profile(t, exp: str, today: dt.date, spot: float, rate: float, 
         "skew_10pct_pp": skew_10pct,
         "skew_pp": skew_25d if skew_25d is not None else skew_10pct,
         "skew_basis": "25delta" if skew_25d is not None else ("10pct" if skew_10pct is not None else None),
+        "oi_levels": oi_levels,
+        "_call_oi_map": c_oi_map, "_put_oi_map": p_oi_map,
+        "_call_gamma_map": c_g_map, "_put_gamma_map": p_g_map,
     }, ages_c + ages_p
 
 
@@ -593,6 +604,7 @@ def fetch_option_structure(etf: str = ETF_PROXY_DEFAULT, known_div_yield: float 
             None,
         )
         freshness, stale_note = _build_freshness_from_scan(etf, len(profiles), all_ages, use_cboe, cboe_ok, session_note)
+        oi_walls = summarize_option_oi_walls(profiles, spot, oi_unreliable=bool(oi_note))
         return {
             "etf": etf, "spot": round(spot, 2),
             "source": "cboe_delayed" if cboe_ok else "yfinance",
@@ -607,6 +619,7 @@ def fetch_option_structure(etf: str = ETF_PROXY_DEFAULT, known_div_yield: float 
             "one_sided_put_iv": next((r["otm_put_iv"] for r in picked_rows if r["otm_put_iv"] is not None), None),
             "put_skew_ratio": put_skew_ratio,
             "term_structure": _build_term_structure(profiles),
+            "oi_walls": oi_walls,
             "oi_note": oi_note, "used_fallback": used_fallback, "fallback_note": fallback_note,
             "iv_note": None if (iv_sane and grade != "NONE") else "无有效双边报价，或自解 IV 落在垃圾区间，已屏蔽全部 IV/偏斜字段。",
             "quote_age_filter_days": MAX_QUOTE_AGE_DAYS,

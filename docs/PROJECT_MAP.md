@@ -88,6 +88,10 @@
 | `collect_hk_index.py` | **采集器**：港股指数（走 westock CLI） | 代码，长期 |
 | `collect_treasury.py` | **采集器**：美债专题（宏观曲线，不服务单一标的） | 代码，长期 |
 | `_option_source.py` | **期权数据源适配器**：把 CBOE 官方延迟报价适配成 yfinance 同形接口。**盘前/盘后自动启用**（见下方 §3.1） | 代码，长期 |
+| `_option_levels.py` | **期权 OI 墙 / Max Pain 机算**：零额外请求计算活跃带 Call/Put 持仓墙、Max Pain 与 Gamma 磁吸位 | 代码，长期 |
+| `_bull_gate.py` | **多头评级硬前置门控（铁律 62）**：机算趋势/RS/防追高/HV20 四项门控，供派生脚本与 `_lint_drafts` 共用 | 代码，长期 |
+| `_outcome_tracker.py` | **历史报告后验回测与胜率追踪器**：对照真实 OHLCV 计算 `+5D/+10D/+20D` 胜率、Alpha 与止损洗盘率 | 代码，长期 |
+| `_dedup_reports.py` | **短间隔重复报告清理器**：有界非链式窗口内只留记分卡质量最高 1 棵（默认 `--plan` 只读） | 代码，长期 |
 | `_derive_stock.py` / `_derive_ndx.py` / `_derive_a_etf.py` | **派生指标**：均线、ATR、分位等（分别对个股 / 指数 / A股ETF） | 代码，长期 |
 | `_gen_derived_stock.py` / `_gen_derived_ndx.py` | **派生指标落盘器**（把上一步的 stdout 写成 `0_derived.md`；`_derive_a_etf.py` 自行落盘，无需此步） | 代码，长期 |
 | `_gen_meta.py` | **运行清单生成**（缺 `meta.json` ⇒ 渲染退出码 2） | 代码，长期 |

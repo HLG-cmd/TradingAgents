@@ -9,6 +9,7 @@
 | `collect.py` / `collect_index.py` / `collect_a_etf.py` / `collect_a_stock.py` / `collect_hk_index.py` | 采集器：美股个股 / 指数 / A 股 ETF / A 股个股 / 港股指数（精确通道数以证据包末尾健康度汇总为准） |
 | `_caliber_gate.py` | **口径闸门**：统一处理「盘中采集 ⇒ 指标基准日回退」；两个 A 股采集器共用（美股走「剔除未收盘 bar」的另一条路径） |
 | `_option_source.py` | **期权数据源适配器**：CBOE 官方延迟报价 → yfinance 同形接口。**盘前/盘后自动启用**（拿的是「上一时段收盘快照」，非实时报价；**仅美股个股与主要 ETF 有效**） |
+| `_option_levels.py` | **期权 OI 墙 / Max Pain 机算模块**：零额外请求计算 Call/Put 持仓墙、Max Pain 磁吸中枢与峰值 Gamma 位（供 `index_options` / `collect` / `_derive_stock` 共用） |
 | `_derive_stock.py` / `_derive_ndx.py` / `_derive_a_etf.py`（落盘器：`_gen_derived_stock.py` / `_gen_derived_ndx.py`） | 派生指标（均线、ATR、分位、聚合估值、折溢价等） |
 | `assemble.py` | 渲染器：12 个角色的 md → 报告树 |
 | `_precheck.py` | **交付门禁**（项数以脚本自报为准；含缺口台账、小节正文、快照自洽、收益质量、评级契约、口径对账、数字溯源、时序、报告树反读） |

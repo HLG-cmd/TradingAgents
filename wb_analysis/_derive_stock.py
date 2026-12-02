@@ -139,6 +139,28 @@ def _print_bull_gate(rows: list, stat_fn, md: str, hv20: float | None) -> None:
     print(format_bull_gate_block(verdict))
 
 
+def _print_option_oi_walls(md: str, close: float) -> None:
+    """从证据包 §11 摘取机算期权 OI 墙与 Max Pain，并复算相对日线收盘的距离。"""
+    from wb_analysis._option_levels import parse_oi_walls_summary  # noqa: PLC0415
+
+    w = parse_oi_walls_summary(md)
+    if not w or not close or close <= 0:
+        return
+
+    def _fd(val: float | None) -> str:
+        return f"{val:.2f}（{(val / close - 1.0) * 100.0:+.2f}%）" if val is not None else "—"
+
+    print(
+        f"  ⇒ 期权主力到期日 {w['primary_expiry']}（{w['primary_days']}天）OI 墙与 Max Pain（距日线收盘 {close:.2f}）："
+        f"Put 支撑墙 {_fd(w['put_wall'])} | Max Pain {_fd(w['max_pain'])} | Call 阻力墙 {_fd(w['call_wall'])}"
+    )
+    if any(w[k] is not None for k in ("agg_put_wall", "agg_max_pain", "agg_call_wall")):
+        print(
+            f"  ⇒ 45天聚合期权结构：Put 支撑墙 {_fd(w['agg_put_wall'])} | "
+            f"Max Pain {_fd(w['agg_max_pain'])} | Call 阻力墙 {_fd(w['agg_call_wall'])}"
+        )
+
+
 def _print_hv_summary(stat_fn) -> float | None:
     """打印 20/60 日年化历史波动率及 HV20 一年历史分位（并返回 HV20 供 VRP 计算）。"""
     hv20 = stat_fn("hv_20d")
@@ -490,6 +512,7 @@ def report(ticker: str, date: str) -> None:
         if _iv > 50.0:
             print("  ⚠️ 该 IV 处于高位，事件后回落风险显著；"
                   "⛔ 本脚本**不假设**任何「历史中枢」，回落幅度须由期权市场定价给出。")
+    _print_option_oi_walls(md, close)
 
     # ---------- 财务报表 ----------
     print("\nE. 三大报表（FY，最新期在前）")
