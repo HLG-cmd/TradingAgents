@@ -68,3 +68,21 @@ class TestCleanDataframeAcrossVersions:
         df["close_5_sma"]  # triggers calculation
         assert "close_5_sma" in df.columns
         assert df["close_5_sma"].notna().any()
+
+
+@pytest.mark.unit
+class TestOhlcvCacheAtomicity:
+    """并发读写缓存 CSV 不能抛 EmptyDataError，也不能残留 .tmp 文件（2026-12-01 GLD 事故）。"""
+
+    def test_empty_cache_file_returns_none_not_raise(self, tmp_path):
+        empty = tmp_path / "GLD-YFin-data-2021-12-01-2026-12-02.csv"
+        empty.write_text("", encoding="utf-8")
+        assert su._read_ohlcv_cache(str(empty)) is None
+
+    def test_atomic_write_replaces_target_without_leftover_tmp(self, tmp_path):
+        target = tmp_path / "GLD-YFin-data.csv"
+        su._write_ohlcv_cache_atomic(_ohlcv("Date"), str(target))
+        assert target.exists()
+        assert list(tmp_path.glob("*.tmp")) == []
+        loaded = su._read_ohlcv_cache(str(target))
+        assert loaded is not None and len(loaded) == 10

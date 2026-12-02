@@ -519,18 +519,29 @@ def report(ticker: str, date: str) -> None:
         ocf, capex, fcf = (g(cfs, "Operating Cash Flow", 0), g(cfs, "Capital Expenditure", 0),
                            g(cfs, "Free Cash Flow", 0))
         ni0 = g(inc, "Net Income", 0) if inc else None
-        if ocf and ni0:
-            # ★ 2026-10-30：括号里的判读**必须随数值变化**。原文无条件印
-            #   「（>1 说明利润有现金支撑）」，实测 NVDA 为 0.856（<1）时，
-            #   括号在说反话 —— 读者会以为利润有现金支撑，实际是营运资本在吃现金。
-            _r = ocf / ni0
-            _verdict = ("利润有现金支撑" if _r >= 1.0
-                        else "利润未完全转化为现金，营运资本在占用")
-            print(f"    ⇒ 现金流质量 OCF/净利 = {_r:.3f}（{'≥' if _r >= 1.0 else '<'}1：{_verdict}）")
-        if fcf and ni0:
-            print(f"    ⇒ FCF/净利 = {fcf / ni0:.3f}")
-        if capex and ocf:
-            print(f"    ⇒ 资本开支/OCF = {abs(capex) / ocf * 100:.1f}%")
+        if ocf is not None and ni0:
+            if ni0 < 0:
+                # 2026-12-01 ANT 实测：亏损企业净利与 OCF 同为负，负负得正会算出 0.063
+                # 并误判为「利润未完全转化为现金」，必须声明比值不适用。
+                print(f"    ⇒ 现金流质量 OCF/净利 = N/A（净利为负 {bn(ni0)}，比值口径不适用；OCF={bn(ocf)}）")
+            else:
+                # ★ 2026-10-30：括号里的判读**必须随数值变化**。原文无条件印
+                #   「（>1 说明利润有现金支撑）」，实测 NVDA 为 0.856（<1）时，
+                #   括号在说反话 —— 读者会以为利润有现金支撑，实际是营运资本在吃现金。
+                _r = ocf / ni0
+                _verdict = ("利润有现金支撑" if _r >= 1.0
+                            else "利润未完全转化为现金，营运资本在占用")
+                print(f"    ⇒ 现金流质量 OCF/净利 = {_r:.3f}（{'≥' if _r >= 1.0 else '<'}1：{_verdict}）")
+        if fcf is not None and ni0:
+            if ni0 < 0:
+                print(f"    ⇒ FCF/净利 = N/A（净利为负 {bn(ni0)}，比值口径不适用；FCF={bn(fcf)}）")
+            else:
+                print(f"    ⇒ FCF/净利 = {fcf / ni0:.3f}")
+        if capex is not None and ocf:
+            if ocf <= 0:
+                print(f"    ⇒ 资本开支/OCF = N/A（OCF 为负 {bn(ocf)}，资本开支由现金储备或外部融资覆盖）")
+            else:
+                print(f"    ⇒ 资本开支/OCF = {abs(capex) / ocf * 100:.1f}%")
 
     # ---------- 内部人 ----------
     print("\nF. 内部人交易")

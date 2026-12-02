@@ -519,13 +519,19 @@ def _drop_unclosed_bar_if_needed(df, ticker: str) -> tuple[object, str, dict]:
 
     unclosed_note = ""
     unclosed_info: dict = {}
-    if "Volume" not in df.columns or len(df) < 21:
+    # 至少保留 2 根 K 线才能安全剔除末根；不再把 len(df) < 21 当作跳过「时点优先」的理由
+    # （2026-12-01 ANT 新股实测：上市仅 8 根 K 线，旧版因 len<21 跳过剔除，导致 §1 含盘中未收盘 bar 而 §2 已剔除）。
+    if len(df) < 2:
         return df, unclosed_note, unclosed_info
     try:
-        vol = pd.to_numeric(df["Volume"], errors="coerce")
-        last_vol = float(vol.iloc[-1])
-        avg20 = float(vol.iloc[-21:-1].mean())   # 前 20 日（不含末根）
-        ratio = (last_vol / avg20) if avg20 > 0 else float("nan")
+        has_vol = "Volume" in df.columns
+        has_20d = has_vol and len(df) >= 21
+        ratio = float("nan")
+        if has_vol:
+            vol = pd.to_numeric(df["Volume"], errors="coerce")
+            last_vol = float(vol.iloc[-1])
+            avg_base = float(vol.iloc[-21:-1].mean()) if has_20d else float(vol.iloc[:-1].mean())
+            ratio = (last_vol / avg_base) if avg_base > 0 else float("nan")
         _last_date = df["Date"].iloc[-1] if "Date" in df.columns else df.index[-1]
         if _session_in_progress(_last_date, ticker):
             d0 = df.tail(1).iloc[0]
@@ -537,8 +543,9 @@ def _drop_unclosed_bar_if_needed(df, ticker: str) -> tuple[object, str, dict]:
             }
             if not math.isnan(ratio):
                 unclosed_info["unclosed_volume_ratio"] = round(ratio * 100, 1)
+            _base_lbl = "20 日均量" if has_20d else f"前 {len(df) - 1} 日均量"
             _ratio_txt = (
-                f"，量为 20 日均量的 {ratio * 100:.1f}%"
+                f"，量为{_base_lbl}的 {ratio * 100:.1f}%"
                 if not math.isnan(ratio) else "（该通道无有效成交量字段）"
             )
             unclosed_note = (
@@ -550,7 +557,7 @@ def _drop_unclosed_bar_if_needed(df, ticker: str) -> tuple[object, str, dict]:
                 "   本证据包的价格与技术指标均基于**已收盘** bar。\n"
             )
             df = df.iloc[:-1]
-        elif not math.isnan(ratio) and ratio < 0.60:
+        elif has_20d and not math.isnan(ratio) and ratio < 0.60:
             unclosed_note = (
                 f"ℹ️ 末根 bar {_last_date} 的量为 20 日均量的 {ratio * 100:.1f}%，"
                 "但其交易日已过完美东 16:00 ⇒ 判为**已收盘**，不剔除。\n"
@@ -1508,16 +1515,19 @@ _HN_NAME_ALIASES: dict[str, tuple[str, ...]] = {
     "NDX": ("Nasdaq", "Nasdaq 100"),
     "PDD": ("PDD Holdings", "Pinduoduo", "Temu"),
     "SPY": ("S&P 500", "SPDR", "S&P 500 ETF"),
+    "ANT": ("Anthropic", "Claude"),
 }
 
 #: 裸代码本身在 HN 上**歧义过大**的标的：代码同时是常见英文单词或技术缩写，
 #: 裸 token 命中的大量是无关内容。实测：
 #: - `PDD` 命中 "Probabilistic De-Duplication"、"Pizza Driven Development"、pdd 日期工具；
 #: - `SPY` 命中 "Jensen Huang Spy Story"、"spy balloons"、"Slope Spy"、"Congress Watch" 等
-#:   （2026-11-29 轮 8 条命中里仅 1 条真与 ETF 相关）。
+#:   （2026-11-29 轮 8 条命中里仅 1 条真与 ETF 相关）；
+#: - `ANT` 命中 "Sydney Fire Ant Infestation"、"Show HN: Ant – A scripting language"
+#:   （2026-12-01 Anthropic 轮，漏掉 30 条真实 Anthropic/Claude 热帖）。
 #: 这些标的只认 `$CODE` 或公司名/指数名别名，**不认裸代码**——宁可判「无讨论」，
 #: 也不把噪声当情绪。
-_HN_AMBIGUOUS_SYMBOLS: frozenset[str] = frozenset({"PDD", "SPY"})
+_HN_AMBIGUOUS_SYMBOLS: frozenset[str] = frozenset({"PDD", "SPY", "ANT"})
 
 
 def _hackernews_block(ticker: str, start: str, end: str) -> str:

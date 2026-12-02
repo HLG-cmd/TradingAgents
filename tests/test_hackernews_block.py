@@ -214,10 +214,32 @@ class TestHackerNewsAmbiguousSymbols:
         assert "$SPY hits record high" in out
         assert "SPDR" in out
 
+    def test_ant_common_word_noise_is_filtered(self, monkeypatch):
+        """ANT 是英文常用词（蚂蚁）也是软件名：2026-12-01 Anthropic 轮实测命中火蚁与脚本语言。"""
+        stories = [
+            {"title": "Sydney Fire Ant Infestation",
+             "points": 114, "num_comments": 92, "created_at": "2026-11-26T10:00:00Z"},
+            {"title": "Show HN: Ant – A scripting language with goroutines and static types",
+             "points": 16, "num_comments": 5, "created_at": "2026-11-24T10:00:00Z"},
+            {"title": "Anthropic has made a major breakthrough in theoretical cryptanalysis",
+             "points": 645, "num_comments": 616, "created_at": "2026-11-29T10:00:00Z"},
+            {"title": "$ANT rebounds above $105 after IPO dip",
+             "points": 42, "num_comments": 19, "created_at": "2026-11-30T10:00:00Z"},
+        ]
+        monkeypatch.setattr("urllib.request.urlopen", _feed(stories, []))
+        out = _hackernews_block("ANT", "2026-11-24", "2026-12-01")
+        assert "Fire Ant" not in out
+        assert "scripting language" not in out
+        assert "Stories mentioning ANT: 2" in out
+        assert "Anthropic" in out
+        assert "$ANT rebounds" in out
+
     def test_alias_table_declares_pdd(self):
         assert "PDD" in collect._HN_NAME_ALIASES
         assert "PDD" in collect._HN_AMBIGUOUS_SYMBOLS
         assert "SPY" in collect._HN_AMBIGUOUS_SYMBOLS
+        assert "ANT" in collect._HN_NAME_ALIASES
+        assert "ANT" in collect._HN_AMBIGUOUS_SYMBOLS
         # 非歧义标的仍按原规则放行裸代码（不能因新增约束误伤 NVDA 等）
         assert "NVDA" not in collect._HN_AMBIGUOUS_SYMBOLS
 

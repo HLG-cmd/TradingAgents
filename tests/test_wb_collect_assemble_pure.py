@@ -389,3 +389,55 @@ class TestSecFilingsAndFullStatements:
             "</MyReports></FilingSummary>"
         )
         assert parse_filing_summary_reports(xml) == [("Statements of Income", "R2.htm")]
+
+
+@pytest.mark.unit
+class TestShortIpoUnclosedBarDrop:
+    """新股 K 线不足 21 根时仍须按「时点优先」剔除盘中未收盘 bar（2026-12-01 ANT 事故）。"""
+
+    def test_drops_in_session_bar_when_len_below_21(self, monkeypatch):
+        import pandas as pd
+
+        from wb_analysis import collect
+
+        df = pd.DataFrame({
+            "Date": [f"2026-11-{d:02d}" for d in (19, 20, 23, 24, 25, 27, 30)] + ["2026-12-01"],
+            "Open": [100.0] * 8,
+            "High": [110.0] * 8,
+            "Low": [90.0] * 8,
+            "Close": [97.17, 88.91, 87.64, 81.91, 82.79, 91.88, 106.45, 110.33],
+            "Volume": [8e8, 4e8, 2.5e8, 3.1e8, 2.9e8, 1.4e8, 3.8e8, 1.2e8],
+        })
+        monkeypatch.setattr(collect, "_session_in_progress", lambda d, t: str(d) == "2026-12-01")
+        cleaned, note, info = collect._drop_unclosed_bar_if_needed(df, "ANT")
+        assert len(cleaned) == 7
+        assert cleaned["Date"].iloc[-1] == "2026-11-30"
+        assert info["unclosed_bar_dropped"] is True
+        assert info["unclosed_bar_date"] == "2026-12-01"
+        assert "前 7 日均量" in note
+
+    def test_negative_net_income_does_not_emit_sign_flipped_ocf_ratio(self, tmp_path, capsys):
+        from wb_analysis import _derive_stock as ds
+
+        md = (
+            "# 证据包：ANT\n\n## 1. 行情与价格结构\n\n```\n关键统计:\n"
+            "  - latest_close: 106.45\n  - bars: 7\n  - last_bar_date: 2026-11-30\n```\n\n"
+            "## 4.1 利润表（年度）\n\n```\n,2025-12-31,2024-12-31\n"
+            "Net Income,-42000000000,-10000000000\n```\n\n"
+            "## 4.3 现金流量表（年度）\n\n```\n,2025-12-31,2024-12-31\n"
+            "Operating Cash Flow,-2600000000,-5000000000\n"
+            "Capital Expenditure,-200000000,-100000000\n"
+            "Free Cash Flow,-2800000000,-5100000000\n```\n"
+        )
+        ev = tmp_path / "ANT_2026-12-01.md"
+        ev.write_text(md, encoding="utf-8")
+        orig = ds.EV
+        ds.EV = tmp_path
+        try:
+            ds.report("ANT", "2026-12-01")
+        finally:
+            ds.EV = orig
+        out = capsys.readouterr().out
+        assert "OCF/净利 = N/A" in out
+        assert "资本开支/OCF = N/A" in out
+        assert "利润未完全转化为现金" not in out

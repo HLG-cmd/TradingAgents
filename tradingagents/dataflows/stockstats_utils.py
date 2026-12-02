@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 import time
 from typing import Annotated
 
@@ -247,6 +248,42 @@ def _needs_same_day_refresh(data_file, curr_date_dt, today_date) -> bool:
     return time.time() - os.path.getmtime(data_file) > OHLCV_CACHE_TTL_SECONDS
 
 
+_OHLCV_LOCKS_GUARD = threading.Lock()
+_OHLCV_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _symbol_ohlcv_lock(safe_symbol: str) -> threading.Lock:
+    """每个标的对应一把独立互斥锁，避免并发指标线程同时读写同一缓存 CSV。"""
+    with _OHLCV_LOCKS_GUARD:
+        lock = _OHLCV_LOCKS.get(safe_symbol)
+        if lock is None:
+            lock = threading.Lock()
+            _OHLCV_LOCKS[safe_symbol] = lock
+        return lock
+
+
+def _read_ohlcv_cache(data_file: str) -> pd.DataFrame | None:
+    """安全读取缓存 CSV：空文件、损坏或并发截断一律视作未命中而非抛错。"""
+    try:
+        return pd.read_csv(data_file, on_bad_lines="skip", encoding="utf-8")
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, OSError):
+        return None
+
+
+def _write_ohlcv_cache_atomic(frame: pd.DataFrame, data_file: str) -> None:
+    """原子落盘：先写进程+线程唯一临时文件，再 os.replace 覆盖目标路径。"""
+    tmp_file = f"{data_file}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        frame.to_csv(tmp_file, index=False, encoding="utf-8")
+        os.replace(tmp_file, data_file)
+    finally:
+        if os.path.exists(tmp_file):
+            try:
+                os.remove(tmp_file)
+            except OSError:
+                pass
+
+
 def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
     """Fetch OHLCV data with caching, filtered to prevent look-ahead bias.
 
@@ -277,55 +314,46 @@ def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
         config["data_cache_dir"],
         f"{safe_symbol}-YFin-data-{start_str}-{end_str}.csv",
     )
-    # ⚠️ 文件名含 start/end，而这两个值每天都变 ⇒ 每天一个新文件、旧文件永不再用。
-    # 实测 ~/.tradingagents/cache/ 因此涨到 **2016 个文件 / 218 MB**（其中 510 个是纯废物，
-    # 且全池筛选每跑一次就再涨一批）—— 这正是本项目自己明令禁止的「按日期累积的缓存」。
-    # 文件名约定由上游测试钉死，不便改 ⇒ 改为**写入前清掉同标的的其它日期变体**，
-    # 使每个标的在磁盘上最多留 1 份。
-    _purge_sibling_cache_variants(config["data_cache_dir"], safe_symbol, data_file)
-    # 「是否当日」必须按**市场时区（US/Eastern）**判断，否则跨时区分析时当日缓存永不刷新
-    # （见 _needs_same_day_refresh 文档）。
-    # ⚠️ 必须**经由 pd.Timestamp.today() 再换算时区**：该入口会被测试桩掉以注入固定时钟，
-    # 若直接调 pd.Timestamp.now(tz=...) 就不受注入控制，端到端测试会失效。
     market_today = _market_today_eastern()
 
-    # A cached file may be empty if a prior fetch failed (unknown symbol,
-    # transient rate limit). Treat an empty/columnless cache as a miss and
-    # re-fetch rather than serving the poisoned file forever.
+    # 2026-12-01 GLD 实测：15 个指标线程并发调用 load_ohlcv，非原子 to_csv 导致
+    # 另一线程读到半截/空 CSV（EmptyDataError → 回退逐日路径 → vwma 畸变 +$124）。
+    # 按标的串行化缓存读写 + 原子替换（tmp → os.replace），消除并发竞态。
     data = None
-    if os.path.exists(data_file):
-        cached = pd.read_csv(data_file, on_bad_lines="skip", encoding="utf-8")
-        # Serve the cache only when it is usable and not a stale snapshot of the
-        # day being requested (#1150); otherwise fall through and refetch.
-        if (
-            not cached.empty
-            and "Close" in cached.columns
-            and not _needs_same_day_refresh(data_file, curr_date_dt, market_today)
-        ):
-            data = cached
+    with _symbol_ohlcv_lock(safe_symbol):
+        _purge_sibling_cache_variants(config["data_cache_dir"], safe_symbol, data_file)
+        if os.path.exists(data_file):
+            cached = _read_ohlcv_cache(data_file)
+            if (
+                cached is not None
+                and not cached.empty
+                and "Close" in cached.columns
+                and not _needs_same_day_refresh(data_file, curr_date_dt, market_today)
+            ):
+                data = cached
 
-    if data is None:
-        downloaded = yf_retry(lambda: yf.download(
-            canonical,
-            start=start_str,
-            end=end_str,
-            multi_level_index=False,
-            progress=False,
-            auto_adjust=True,
-        ))
-        downloaded = _ensure_date_column(downloaded.reset_index())
-        if downloaded.empty or "Close" not in downloaded.columns:
-            from .net import fetch_yahoo_chart_direct
-            direct_df = fetch_yahoo_chart_direct(canonical, start_str, end_str, auto_adjust=True)
-            if not direct_df.empty:
-                downloaded = _ensure_date_column(direct_df.reset_index())
-        # Only cache real data — never persist an empty frame.
-        if downloaded.empty or "Close" not in downloaded.columns:
-            raise NoMarketDataError(
-                symbol, canonical, "Yahoo Finance returned no rows"
-            )
-        downloaded.to_csv(data_file, index=False, encoding="utf-8")
-        data = downloaded
+        if data is None:
+            downloaded = yf_retry(lambda: yf.download(
+                canonical,
+                start=start_str,
+                end=end_str,
+                multi_level_index=False,
+                progress=False,
+                auto_adjust=True,
+            ))
+            downloaded = _ensure_date_column(downloaded.reset_index())
+            if downloaded.empty or "Close" not in downloaded.columns:
+                from .net import fetch_yahoo_chart_direct
+                direct_df = fetch_yahoo_chart_direct(canonical, start_str, end_str, auto_adjust=True)
+                if not direct_df.empty:
+                    downloaded = _ensure_date_column(direct_df.reset_index())
+            # Only cache real data — never persist an empty frame.
+            if downloaded.empty or "Close" not in downloaded.columns:
+                raise NoMarketDataError(
+                    symbol, canonical, "Yahoo Finance returned no rows"
+                )
+            _write_ohlcv_cache_atomic(downloaded, data_file)
+            data = downloaded
 
     data = _clean_dataframe(data)
 
