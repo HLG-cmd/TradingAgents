@@ -192,3 +192,32 @@ def test_malformed_json_is_reported_not_traceback(tmp_path, capsys):
     assert derive("NDX", "2026-11-09", ev_dir=ev) == 2
     captured = capsys.readouterr()
     assert "JSON 解析失败" in captured.err and EV_JSON in captured.err
+
+
+# ── K 线行解析：必须同时吃两种日期格式 ──────────────────────────────────
+#
+# ★ 2026-12-03 实跑暴露：指数证据包的 K 线行带时间戳（`2026-12-03 09:30:00`），
+#   而个股包是纯日期（`2026-12-03`）。两条正则原先都只认纯日期 ⇒ 指数包一行都
+#   匹配不到，`BAR_DATES[-1]` 直接抛 IndexError（裸崩，看不出是格式问题）。
+
+@pytest.mark.unit
+@pytest.mark.parametrize("line,expect_date", [
+    ("2026-12-01 100.50 101.20 99.80 100.90 123456", "2026-12-01"),
+    ("2026-12-01 09:30:00 28085.50 28307.90 28085.50 28180.26 8347090000", "2026-12-01"),
+])
+def test_bar_row_parser_accepts_both_formats(line, expect_date):
+    from wb_analysis._derive_ndx import _bar_dates, _bar_rows
+
+    assert _bar_dates(line) == [expect_date]
+    row = _bar_rows(line)[0]
+    assert row[0] == expect_date and len(row) == 6, "应抽到 (日期, O, H, L, C, V) 六元组"
+
+
+@pytest.mark.unit
+def test_derive_reports_missing_bars_as_evidence_error(tmp_path, capsys):
+    """证据包没有 K 线行时必须给可定位的报错，而不是 IndexError。"""
+    ev = _pack(tmp_path)
+    (ev / EV_MD).write_text("# 空证据包\n\n没有 K 线行\n", encoding="utf-8")
+
+    assert derive("NDX", "2026-11-09", ev_dir=ev) == 2
+    assert "未找到任何 K 线行" in capsys.readouterr().err

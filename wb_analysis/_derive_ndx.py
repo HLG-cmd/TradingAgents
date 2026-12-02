@@ -181,6 +181,25 @@ class EvidenceError(ValueError):
     """
 
 
+#: K 线行：美股个股为 `YYYY-MM-DD`，指数为 `YYYY-MM-DD HH:MM:SS`（同一包内可能混用）。
+#: ★ 2026-12-03：此前两条正则都只认纯日期，指数证据包带时间戳 ⇒ 一行都匹配不到，
+#:   于是 `BAR_DATES[-1]` 抛 IndexError（裸崩，看不出是格式问题）。改为可选时间。
+_BAR_ROW_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})(?:\s+\d{2}:\d{2}:\d{2})?\s+"
+    r"([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s*$",
+    re.M,
+)
+
+
+def _bar_rows(md: str) -> list[tuple[str, float, float, float, float, float]]:
+    """从证据包 §1 抽出 (日期, 开, 高, 低, 收, 量)。日期的时间部分（若有）丢弃。"""
+    return [(m.group(1), *[float(x) for x in m.groups()[1:]]) for m in _BAR_ROW_RE.finditer(md)]
+
+
+def _bar_dates(md: str) -> list[str]:
+    return [m.group(1) for m in _BAR_ROW_RE.finditer(md)]
+
+
 class _Section(dict):
     """带名字的 dict 视图：缺字段时抛出 `EvidenceError("<段名>.<字段>")`。
 
@@ -265,8 +284,11 @@ def _derive_body(index: str = "NDX", date: str = "2026-09-16",
     br = _Section("breadth", d["breadth"])
     val = _Section("valuation", d["valuation"])
     c = ps["latest_close"]
-    BAR_DATES = re.findall(r"^(\d{4}-\d{2}-\d{2})\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+\d+$",
-                           md, re.M)
+    BAR_DATES = _bar_dates(md)
+    if not BAR_DATES:
+        raise EvidenceError(
+            "证据包 §1 未找到任何 K 线行（应形如 `2026-12-01` 或 `2026-12-01 09:30:00` 开头）；"
+            "无法确定基准收盘日")
     print("=" * 74)
     print(f"A. 价格位置（基准：{BAR_DATES[-1]} 收盘 {c:.2f}；指标最新值 {series('close_50_sma')[0][0]}）")
     print("=" * 74)
@@ -289,12 +311,7 @@ def _derive_body(index: str = "NDX", date: str = "2026-09-16",
     print("\n" + "=" * 74)
     print("B. 近 3 根 K 线：日内结构与量能")
     print("=" * 74)
-    rows = []
-    for line in md.splitlines():
-        mm = re.match(r"^(\d{4}-\d{2}-\d{2})\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)$",
-                      line.strip())
-        if mm:
-            rows.append((mm.group(1), *[float(x) for x in mm.groups()[1:]]))
+    rows = _bar_rows(md)
     prev = rows[-4][4] if len(rows) >= 4 else None
     for date_str, _o, h, lo, cl, vol in rows[-3:]:
         rng = h - lo
