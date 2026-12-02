@@ -48,7 +48,7 @@ if str(ROOT) not in sys.path:
 
 # ★ 2026-10-24：篇幅门禁的**唯一定义源**在 `wb_analysis/_length.py`，
 #   此处只读不复制（此前两边各写一份 4,000/6,000，改一处必漏另一处）。
-from wb_analysis._length import MAX_CHARS, bounds_for  # noqa: E402
+from wb_analysis._length import MAX_CHARS, bounds_for, hard_min_for, is_decision_role  # noqa: E402
 
 DRAFTS = ROOT / "wb_analysis" / "drafts"
 EVID = ROOT / "wb_analysis" / "evidence"
@@ -94,16 +94,16 @@ ROLE_DUTY: dict[str, str] = {
     "neutral": "指出双方盲点，给出条件化的中间路径。必须就交易员的**具体价位与仓位**争论。"
                "**文首**：`**Rating**: <五档英文词：Buy/Overweight/Hold/Underweight/Sell，仅此 1 次，写中文门禁提取会失败>`。",
     "portfolio_manager": "综合风险辩论做终局决定：证据明确才给方向，平衡/冲突/不足时选持有。"
-                         "**文首结论块**：`**Rating`: <五档英文词：Buy/Overweight/Hold/Underweight/Sell，仅此 1 次，写中文门禁提取会失败>` / `**Executive Summary**: ...` / `**Investment Thesis**: ...` / "
-                         "`**Price Target`: <以数字开头，如 1.5272（…）>` / `**Time Horizon**: ...` / "
+                         "**文首结论块**：`**Rating**: <五档英文词：Buy/Overweight/Hold/Underweight/Sell，仅此 1 次，写中文门禁提取会失败>` / `**Executive Summary**: ...` / `**Investment Thesis**: ...` / "
+                         "`**Price Target**: <以数字开头，如 1.5272（…）>` / `**Time Horizon**: ...` / "
                          # ★ 2026-10-27：补上这三个字段。此前 PM 契约只要 Price Target 与 Time Horizon，
                          #   于是决策卡的「入场价 / 止损价」只能退回**交易员**的数，而 PM 常会改掉它们
                          #   （实测 512400.SS：PM 把止损由 1.403 换成 1.406、并删掉 1.468 加仓档，
                          #   卡片首屏却仍显示 1.403，读者照卡片下单会挂错价位）。
                          #   `build_decision_card` 本来就是「终审优先、交易员兜底」，契约补齐后即生效。
-                         "`**Entry Price`: <绝对价格，以数字开头；若维持现有仓位不动则写现价>` / "
-                         "`**Stop Loss`: <绝对价格，以数字开头>` / "
-                         "`**Position Sizing`: <以数字开头，写清档数或百分比>`。",
+                         "`**Entry Price**: <绝对价格，以数字开头；若维持现有仓位不动则写现价>` / "
+                         "`**Stop Loss**: <绝对价格，以数字开头>` / "
+                         "`**Position Sizing**: <以数字开头，写清档数或百分比>`。",
 }
 
 RATING_RULE: dict[str, str] = {
@@ -265,9 +265,11 @@ def build(ticker: str, date: str, role: str) -> tuple[int, str]:
              "不写死任何具体数值**——硬编码会让上一轮标的的数字渗入本轮，正是本项目禁止的跨轮污染）。")
     L.append("- 必须单独列一节「不利证据」，至少 3 条，针对你自己的结论做反向检验。")
     L.append("- 结论必须**条件式**：写清「若 A 则 X；若 B 则 Y」，不得给无条件方向。")
-    _lo, _hi = bounds_for(ROLE_FILES[role].rsplit("/", 1)[-1])
-    _tier = "决策类" if _hi == _lo + 800 and _lo == 3000 else "分析师/辩论"
-    L.append(f"- **篇幅 {_lo:,}–{_hi:,} 字符**（{_tier}硬下限 {_lo:,}，超过 {MAX_CHARS:,} 会被判「偏长」）。")
+    _fname = ROLE_FILES[role].rsplit("/", 1)[-1]
+    _lo, _hi = bounds_for(_fname)
+    _hard = hard_min_for(_fname)
+    _tier = "决策类" if is_decision_role(_fname) else "分析师/辩论"
+    L.append(f"- **篇幅建议 {_lo:,}–{_hi:,} 字符**（{_tier}说清即止、严禁凑字；防空稿硬底线 {_hard:,}，超 {MAX_CHARS:,} 提示精简）。")
     L.append("- **每句话都必须承载信息**：不得复述结论、不得重复同一句、不得用「综上所述」凑段。")
     L.append("- 不得写免责声明、合规声明或「本报告不含某某词」这类元话语。")
     L.append("- 数据缺失写「该项数据缺失」，不得臆造。")
@@ -278,7 +280,7 @@ def build(ticker: str, date: str, role: str) -> tuple[int, str]:
     L.append(f"python -c \"import pathlib;t=pathlib.Path(r'{out_path}').read_text(encoding='utf-8');print(len(t))\"")
     L.append("```")
     L.append("")
-    L.append(f"长度 <{_lo:,} 或 >{MAX_CHARS:,} 时，**删减/补充内容本身**，不要用重复句凑数。")
+    L.append(f"长度 <{_hard:,}（防空稿硬底线）或 >{MAX_CHARS:,} 时，**删减/补充内容本身**，不要用重复句凑数。")
     return 0, "\n".join(L) + "\n"
 
 

@@ -62,9 +62,9 @@ FIVE_CN = {
 
 
 KEEP_LINE_PATTERNS = [
-    re.compile(r"^\*\*(Recommendation|Rating)\*\*:"),      # 结论块
+    re.compile(r"^\*\*(Recommendation|Rating)(?:\*\*\s*[:：]|[:：]\*\*)"),      # 结论块
     re.compile(rf"^{FINAL_PROPOSAL}:"),
-    re.compile(r"^\*\*Action\*\*:"),
+    re.compile(r"^\*\*Action(?:\*\*\s*[:：]|[:：]\*\*)"),
 ]
 
 

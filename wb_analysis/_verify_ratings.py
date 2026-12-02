@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -113,7 +114,10 @@ def main() -> int:
 
         if rel in REQUIRED_FIELDS:
             for fld in REQUIRED_FIELDS[rel]:
-                ok = f"**{fld}**" in t or (fld == FINAL_PROPOSAL and bool(three))
+                ok = (
+                    bool(re.search(rf"\*\*{re.escape(fld)}\s*[:：]?\*\*", t))
+                    or (fld == FINAL_PROPOSAL and bool(three))
+                )
                 print(f"   必需字段 **{fld}**：{'✓' if ok else '✗ 缺失'}")
                 if not ok:
                     problems.append(f"{rel}:缺少 {fld}")

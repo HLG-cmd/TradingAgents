@@ -30,34 +30,29 @@ from wb_analysis._contract import (  # noqa: E402
     PROPOSAL_RE,
     RATING_ALLOWED_FILES,
 )
-from wb_analysis._length import bounds_for  # noqa: E402
+from wb_analysis._length import bounds_for, hard_min_for  # noqa: E402
 from wb_analysis._paths import is_archived_path  # noqa: E402
 
 RATING_OK = set(RATING_ALLOWED_FILES)  # 只允许出现 1 次五档词的席位（结论块那处）
 REQUIRED_SECTION = {
-    # ⚠️ 2026-10-02 修正（判别力 vs 形式主义）：原为**精确字符串**
-    #    `["### 趋势", "### 动量", ...]`，等价于要求所有市场分析师都用同一个标题体例。
-    #    实测事故（NDX 2026-10-01）：该稿把五个维度写成
-    #    `## 1. 趋势：…` / `## 2. 动量：…` / `## 3. 波动率：…` / `## 4. 量能与 K 线结构` / `## 7. 关键价位（全部为绝对点位）`
-    #    —— **五个维度全部有实质专节**，但因标题前缀不同被判「缺小节」。
-    #    ⇒ 契约的**意图**是「必须覆盖这五个维度」，不是「标题必须恰好长这样」。
-    #    改为**按维度名做正则**，容忍 `#`/`##`/`###` 层级与 `1.` 这类序号前缀。
-    #    （GOOG 那份恰好含字面 `### 趋势` 等，改动后仍通过 —— 双边已验证。）
+    # ⚠️ 2026-10-02 修正（判别力 vs 形式主义）：契约的意图是「覆盖五个维度」，不是标题格式。
+    # ★ 2026-12-02 放宽组合标题与冒号位置（例如 `## 二、动量与量能` 与 `**Overall Sentiment**:`
+    #   均属规范写法，此前因冒号在 `**` 外或合并标题被误杀，制造纯形式主义返工）。
     "market.md": [
-        ("趋势", r"^#{1,4}\s*\**\s*[\d一二三四五六七八九十]*[.、]?\s*趋势"),
-        ("动量", r"^#{1,4}\s*\**\s*[\d一二三四五六七八九十]*[.、]?\s*动量"),
-        ("波动率", r"^#{1,4}\s*\**\s*[\d一二三四五六七八九十]*[.、]?\s*波动率"),
-        ("量能", r"^#{1,4}\s*\**\s*[\d一二三四五六七八九十]*[.、]?\s*量能"),
-        ("关键价位", r"^#{1,4}\s*\**\s*[\d一二三四五六七八九十]*[.、]?\s*(关键价位|支撑与阻力|支撑/阻力)"),
+        ("趋势", r"^#{1,4}\s*.*趋势"),
+        ("动量", r"^#{1,4}\s*.*动量"),
+        ("波动率", r"^#{1,4}\s*.*波动率"),
+        ("量能", r"^#{1,4}\s*.*量能"),
+        ("关键价位", r"^#{1,4}\s*.*(关键价位|支撑与阻力|支撑/阻力)"),
     ],
-    "sentiment.md": [("**Overall Sentiment:**", r"\*\*Overall Sentiment:\*\*"),
-                     ("**Confidence:**", r"\*\*Confidence:\*\*")],
-    "manager.md": [("**Recommendation**", r"\*\*Recommendation\*\*"),
-                   ("**Rationale**", r"\*\*Rationale\*\*"),
-                   ("**Strategic Actions**", r"\*\*Strategic Actions\*\*")],
-    "portfolio_manager.md": [("**Rating**", r"\*\*Rating\*\*"),
-                             ("**Executive Summary**", r"\*\*Executive Summary\*\*"),
-                             ("**Investment Thesis**", r"\*\*Investment Thesis\*\*")],
+    "sentiment.md": [("**Overall Sentiment**", r"\*\*Overall Sentiment\s*[:：]?\*\*"),
+                     ("**Confidence**", r"\*\*Confidence\s*[:：]?\*\*")],
+    "manager.md": [("**Recommendation**", r"\*\*Recommendation\s*[:：]?\*\*"),
+                   ("**Rationale**", r"\*\*Rationale\s*[:：]?\*\*"),
+                   ("**Strategic Actions**", r"\*\*Strategic Actions\s*[:：]?\*\*")],
+    "portfolio_manager.md": [("**Rating**", r"\*\*Rating\s*[:：]?\*\*"),
+                             ("**Executive Summary**", r"\*\*Executive Summary\s*[:：]?\*\*"),
+                             ("**Investment Thesis**", r"\*\*Investment Thesis\s*[:：]?\*\*")],
 }
 FTP = FINAL_PROPOSAL  # ← 唯一来源，别再硬编码字面量。
 
@@ -144,9 +139,15 @@ def main() -> int:
             #    那个情形已被上面的 RATING.findall 捕获。
             #    不列举词、只写「本报告不含五档英文评级词」是无害的表述，
             #    **不要**在这里再判一次（会造成误报，而误报过多的检测器等于没有检测器）。
+            # ★ 2026-12-02：篇幅阻断仅看防空稿硬底线 `hard_min_for`（1,800 / 1,400）；
+            #   落入宽容缓冲带 [hard_min, min_chars) 只打轻量提示，不计入 `bad`、不逼迫凑字返工。
+            hard_min = hard_min_for(f.name)
             min_chars, _ = bounds_for(f.name)
-            if len(t) < min_chars:
-                flags.append(f"篇幅偏短 {len(t)} < {min_chars}")
+            soft_notes: list[str] = []
+            if len(t) < hard_min:
+                flags.append(f"篇幅过短 {len(t)} < 硬底线 {hard_min}")
+            elif len(t) < min_chars:
+                soft_notes.append(f"偏精炼 {len(t)} < 建议下限 {min_chars}（高于硬底线 {hard_min}，不阻断）")
             miss = [lbl for lbl, pat in REQUIRED_SECTION.get(f.name, [])
                     if not re.search(pat, t, re.M)]
             if miss:
@@ -156,6 +157,8 @@ def main() -> int:
             for x in flags:
                 print(f"        - {x}")
                 bad += 1
+            for n in soft_notes:
+                print(f"        ~ {n}")
         print()
     print(f"总计问题项: {bad}")
     return 1 if bad else 0

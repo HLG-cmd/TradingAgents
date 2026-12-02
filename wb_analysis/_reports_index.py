@@ -81,7 +81,7 @@ def read_ratings(tree: Path) -> dict:
             txt = _zip_text(tree / "_source.zip", rel)
         if not txt:
             return "—"
-        m = re.search(r"\*\*(?:Recommendation|Rating)\*\*:\s*\**(\w+)", txt)
+        m = re.search(r"\*\*(?:Recommendation|Rating)(?:\*\*\s*[:：]|[:：]\*\*)\s*\**(\w+)", txt)
         if m:
             return m.group(1)
         # 交易员末行正则取自 `_contract`（原名内联字面量，2026-10-10 收敛）；

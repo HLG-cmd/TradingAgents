@@ -106,11 +106,17 @@ PROPOSAL_STRICT_RE = re.compile(rf"{FINAL_PROPOSAL}:\s*\*\*({_alt(THREE_LEVELS)}
 
 #: 结论块标签 → 取值正则。**只认标签，不做「扫全文取第一个五档词」的退化解析**
 #: （退化解析正是铁律 8 警告的污染路径；宁可报错也不猜）。
+#: ★ 2026-12-02：同时容忍冒号在加粗外（`**Recommendation**: Hold`）与加粗内（`**Recommendation:** Hold`），
+#:   消除各门禁/解析器对 Markdown 冒号位置的形式主义分歧。
 LABEL_PATTERNS: dict[str, re.Pattern[str]] = {
-    "Recommendation": re.compile(rf"\*\*Recommendation\*\*\s*[:：]\s*\**\s*({_alt(FIVE_LEVELS)})"),
-    "Rating": re.compile(rf"\*\*Rating\*\*\s*[:：]\s*\**\s*({_alt(FIVE_LEVELS)})"),
+    "Recommendation": re.compile(
+        rf"\*\*Recommendation(?:\*\*\s*[:：]|[:：]\*\*)\s*\**\s*({_alt(FIVE_LEVELS)})"
+    ),
+    "Rating": re.compile(
+        rf"\*\*Rating(?:\*\*\s*[:：]|[:：]\*\*)\s*\**\s*({_alt(FIVE_LEVELS)})"
+    ),
     "Action": re.compile(
-        rf"\*\*Action\*\*\s*[:：]\s*\**\s*"
+        rf"\*\*Action(?:\*\*\s*[:：]|[:：]\*\*)\s*\**\s*"
         rf"({'|'.join(THREE_LEVELS)}|{'|'.join(w.upper() for w in THREE_LEVELS)})"
     ),
 }

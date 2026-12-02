@@ -105,11 +105,13 @@ def _reconstructable(v: float, pool: set[float], tol: float = 5e-4) -> bool:
 # ── 篇幅门禁 ──
 # ★ 2026-10-24：常量与分档理由统一放在 `wb_analysis/_length.py`（唯一定义源），
 #   `_role_prompt.py` 生成提示词时读同一份，避免两处各写 4,000/6,000 的漂移。
+# ★ 2026-12-02：拆分为「防空稿硬底线 (`hard_min_for`) vs 建议区间 (`bounds_for`)」，
+#   消除「差十几个字被迫凑字返工」的规则税与 Token 税。
 from wb_analysis._length import (  # noqa: E402
-    DECISION_ROLE_FILES,
     MAX_CHARS,
-    MIN_CHARS_ANALYST,
-    MIN_CHARS_DECISION,
+    bounds_for,
+    hard_min_for,
+    is_decision_role,
 )
 
 #: 二元算式：`a op b = c`（纯数字，不含 % / 单位 / 括号）。用于 4b 算式自洽校验。
@@ -356,8 +358,8 @@ def _check_bare_rating_words(text: str, fname: str, fin_lines: set[int]) -> list
             return []
         body = text.splitlines()
         head = next((i for i, line in enumerate(body, 1)
-                     if line.strip().startswith(("**Recommendation**", "**Rating**",
-                                                 "**Action**"))), None)
+                     if re.match(r"\*\*(?:Recommendation|Rating|Action)\s*[:：]?\*\*",
+                                 line.strip())), None)
         # 交易员的结论块有 5 个字段（Action/Reasoning/Entry/Stop/Position Sizing），
         # 比 manager/PM 的 3 行宽，故容差放宽到 +5。
         slack = 5 if fname == "trader.md" else 3
@@ -373,11 +375,12 @@ def _check_structured_contract(text: str, fname: str) -> list[str]:
     issues: list[str] = []
     if fname == "sentiment.md" and "Overall Sentiment" not in text:
         issues.append("  ✗ 缺少 'Overall Sentiment' 结构化头部")
-    if fname == "manager.md" and "**Recommendation**" not in text:
+    if fname == "manager.md" and not re.search(r"\*\*Recommendation\s*[:：]?\*\*", text):
         issues.append("  ✗ 缺少 **Recommendation** 结论块")
     # ★ 2026-10-15 对齐：组合经理与三个风控席位均须包含 `**Rating**` 结论块，
-    #   与 _check_role_files 契约保持一致，避免各自要求不同
-    if fname in {"portfolio_manager.md", "aggressive.md", "conservative.md", "neutral.md"} and "**Rating**" not in text:
+    #   与 _check_role_files 契约保持一致，避免各自要求不同（容忍冒号在加粗内/外）
+    if (fname in {"portfolio_manager.md", "aggressive.md", "conservative.md", "neutral.md"}
+            and not re.search(r"\*\*Rating\s*[:：]?\*\*", text)):
         issues.append(f"  ✗ {fname} 缺少 **Rating** 结论块")
     if fname == "trader.md":
         # 交易员末行正则同样是 `_contract` 单一来源（2026-10-10 收敛，此前此处内联一份）。
@@ -392,10 +395,14 @@ def _check_iron_laws(text: str, fname: str) -> list[str]:
     issues: list[str] = []
     if fname == "trader.md":
         # 铁律 #46：买入操作必须具备止损与目标位，且盈亏比必须 >= 2.0
-        act_m = re.search(r"\*\*Action\*\*\s*[:：]\s*(Buy|Long)", text, re.I)
+        act_m = re.search(r"\*\*Action(?:\*\*\s*[:：]|[:：]\*\*)\s*\**\s*(Buy|Long)", text, re.I)
         if act_m:
-            entry_m = re.search(r"\*\*(?:Entry Price|Entry)\*\*\s*[:：]\s*(\d+(?:\.\d+)?)", text, re.I)
-            stop_m = re.search(r"\*\*(?:Stop Loss|Stop)\*\*\s*[:：]\s*(\d+(?:\.\d+)?)", text, re.I)
+            entry_m = re.search(
+                r"\*\*(?:Entry Price|Entry)(?:\*\*\s*[:：]|[:：]\*\*)\s*\$?\s*(\d+(?:\.\d+)?)", text, re.I
+            )
+            stop_m = re.search(
+                r"\*\*(?:Stop Loss|Stop)(?:\*\*\s*[:：]|[:：]\*\*)\s*\$?\s*(\d+(?:\.\d+)?)", text, re.I
+            )
             tgt_m = re.search(r"(?:第一目标(?:位)?|Target\s*1?|Take\s*Profit)\D{0,15}(\d+(?:\.\d+)?)", text, re.I)
             if not entry_m or not stop_m:
                 issues.append("  ✗ 铁律 #46 违规：Buy 操作未明确声明 Entry Price 或 Stop Loss")
@@ -528,25 +535,24 @@ def _check_repetition(text: str) -> list[str]:
     return issues
 
 
-# --- 5. 篇幅（分档）---
+# --- 5. 篇幅（分档：仅对低于硬底线或超上限告警）---
 def _check_length(text: str, fname: str) -> list[str]:
     """按「分析师/辩论」与「决策类」两档判篇幅上下限。
 
-    ★ 2026-10-19：下限 6000 → 4000（6000 对中文稿过高，返工 3–4 轮，补进去的多是复述）。
-    ★ 2026-10-24：**分档**。实测 GOOG_2026-10-23 的 12 份稿全部落在 4,151–4,797，
-      距下限的中位余量只有 401 字符（10%）—— 下限成了"binding"，在驱动长度而不是信息驱动；
-      而 manager 的自然产出是 3,226 字符，为过 4,000 补了 925 字（内容虽实，但若无材料可补
-      就会滑向复述，与铁律 53「篇幅看信息密度」自相矛盾）。
-      ⇒ 分析师/牛熊职责是「铺证据」，保持 4,000；决策类职责是「在既有证据上判断」，降到 3,000。
-      上限统一 6,000 → 5,000（实测最大 4,797，6,000 等于没有上限）。
+    ★ 2026-10-19：下限 6000 → 4000。
+    ★ 2026-10-24：按职责分档（4000 / 3000），上限 5000。
+    ★ 2026-12-02：进一步消除凑字返工（「规则税/Token 税」）：
+      仅当低于防空稿硬底线（`hard_min_for`：分析师 1,800 / 决策类 1,400）
+      或超过偏长上限（`MAX_CHARS`：5,000）时告警；落入宽容缓冲带与建议区间均零告警。
     """
     n = len(text)
-    min_chars = MIN_CHARS_DECISION if fname in DECISION_ROLE_FILES else MIN_CHARS_ANALYST
-    tier = "决策类" if fname in DECISION_ROLE_FILES else "分析师/辩论"
-    if n < min_chars:
+    hard_min = hard_min_for(fname)
+    lo, hi = bounds_for(fname)
+    tier = "决策类" if is_decision_role(fname) else "分析师/辩论"
+    if n < hard_min:
         return [
-            f"  ⚠ 篇幅偏短（{n:,} 字符）——{tier}下限 {min_chars:,}"
-            f"（建议 {min_chars:,}–{min_chars + 800:,}）"
+            f"  ⚠ 篇幅过短（{n:,} 字符）——低于{tier}防空稿硬底线 {hard_min:,}"
+            f"（建议高密度区间 {lo:,}–{hi:,}）"
         ]
     if n > MAX_CHARS:
         return [f"  ⚠ 篇幅偏长（{n:,} 字符）——超过 {MAX_CHARS:,} 请自查是否重复论述"]

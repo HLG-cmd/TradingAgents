@@ -678,7 +678,10 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_wb_verify_report.py` 7 项（报告树反读校验器，此前零覆盖）
 #   `test_wb_verify_edgar_raw.py` 23 项（SEC 全量 companyfacts 复核，0% → 89%）
 #   `test_wb_index_valuation.py` 14 项（按市值加权的调和口径聚合，11% → 55%）
-BASELINE_PASSED = 1685
+# 2026-12-02（第二笔）：1685 → 1744。依据＝规则税减负 (+35) + 历史报告后验胜率追踪器 (+24)：
+#   `test_length_and_role_check.py` 35 项（`_length` 两段式硬底线/建议区间、冒号内外同口径、`_role_prompt` 档位）
+#   `test_outcome_tracker.py` 24 项（`_outcome_tracker` 标的映射、噪声过滤、零前视偏差回测、止损洗盘审计与离线回退）
+BASELINE_PASSED = 1744
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
