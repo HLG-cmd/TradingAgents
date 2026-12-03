@@ -612,6 +612,11 @@ def _render_index_options_section(etf_proxy: str, opts: dict) -> tuple[dict[str,
         sec_health["etf:option_quote_freshness"] = "stale"
     elif fresh.get("n_fresh"):
         sec_health["etf:option_quote_freshness"] = "ok"
+    else:
+        # ★ 2026-12-03：收盘后 `freshness` 为空字典，上面两支都不命中 ⇒ 这个
+        #   S 类**决定性**通道从 channel_health 里整体消失，门禁只报「40/40 全绿」，
+        #   缺口台账也查不到它。缺键 ≠ 通过，必须显式落 unknown。
+        sec_health["etf:option_quote_freshness"] = "unknown"
 
     def o_iv(r: dict) -> str:
         parts = []

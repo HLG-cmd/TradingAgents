@@ -2045,6 +2045,10 @@ def _collect_options_and_vol_sections(
                 sec_health["option_quote_freshness"] = "stale"
             elif fresh.get("n_fresh"):
                 sec_health["option_quote_freshness"] = "ok"
+            else:
+                # ★ 2026-12-03：同 collect_index —— freshness 为空时该决定性通道会
+                #   整体消失，缺键 ≠ 通过，显式落 unknown。
+                sec_health["option_quote_freshness"] = "unknown"
         sec_blocks.append(f"## 11. 期权市场内部结构（{ticker} 自身期权链）\n\n" + _render_option_block(ticker, opts))
     except Exception as exc:  # noqa: BLE001
         sec_health["option_structure"] = "fail"
