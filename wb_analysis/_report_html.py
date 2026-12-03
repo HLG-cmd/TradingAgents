@@ -490,15 +490,9 @@ def render_html_report(data: dict) -> str:
     badge_cls = _badge_class(pm_rating)
     nav_html, body_html = _render_nav_and_body(_build_sections_spec(data))
     gen_raw = data.get("rendered_at") or data.get("generated_time")
-    if gen_raw:
-        s = str(gen_raw).replace("T", " ")
-        if "+" in s:
-            s = s.split("+")[0]
-        if "." in s:
-            s = s.split(".")[0]
-        generated_time = s.strip()[:19]
-    else:
-        generated_time = _clock.now().strftime("%Y-%m-%d %H:%M:%S")
+    generated_time = (
+        _clock.format_dual_time(gen_raw) if gen_raw else _clock.format_dual_time()
+    )
 
     return f"""<!doctype html>
 <html lang="zh-CN">

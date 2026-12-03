@@ -40,7 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tradingagents.dataflows.interface import route_to_vendor  # noqa: E402
-from wb_analysis import _caliber_gate  # noqa: E402
+from wb_analysis import _caliber_gate, _clock  # noqa: E402
 from wb_analysis._channel import ok_of  # noqa: E402
 from wb_analysis._fmt import compact_series, fnum, wcode_of, ystr  # noqa: E402
 from wb_analysis._integrity import write_manifest  # noqa: E402
@@ -774,10 +774,10 @@ def collect_a_stock(ticker: str, date: str) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description="采集 A 股个股证据包（westock + TradingAgents）")
     ap.add_argument("--ticker", default="601899.SS", help="A 股个股代码（如 601899.SS / sh601899）")
-    ap.add_argument("--date", default="2026-10-16", help="数据基准日 YYYY-MM-DD（默认取最新交易日 2026-10-16）")
+    ap.add_argument("--date", default=None, help="数据基准日 YYYY-MM-DD（默认取北京时间当日）")
     args = ap.parse_args()
 
-    return collect_a_stock(args.ticker, args.date)
+    return collect_a_stock(args.ticker, _clock.as_of_date(args.date, _clock.CN_TZ))
 
 
 if __name__ == "__main__":

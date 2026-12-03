@@ -43,7 +43,7 @@ EVID_DIR = ROOT / "wb_analysis" / "evidence"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from wb_analysis import _caliber_gate  # noqa: E402
+from wb_analysis import _caliber_gate, _clock  # noqa: E402
 from wb_analysis._channel import ok_of  # noqa: E402
 from wb_analysis._fmt import fnum, pct_str, wcode_of  # noqa: E402
 from wb_analysis._integrity import write_manifest  # noqa: E402
@@ -397,7 +397,7 @@ def build_tasks(mode: str, wcode: str, track_index: str | None,
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="采集 A 股 ETF 证据（westock）")
     ap.add_argument("--ticker", default="512400.SS", help="ETF 标的代码（如 512400.SS / 515100）")
-    ap.add_argument("--date", default="2026-09-30", help="基准日 YYYY-MM-DD")
+    ap.add_argument("--date", default=None, help="基准日 YYYY-MM-DD（默认取北京时间当日）")
     ap.add_argument("--mode", choices=["industry", "strategy", "commodity"], default=None,
                     help="industry=行业 ETF（申万行业通道）；strategy=策略/主题 ETF（指数通道）；"
                          "commodity=商品型 ETF（黄金/白银等，以产品要素+净值折溢价为锚，不适用估值/股息）")
@@ -408,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     ticker = args.ticker
-    date = args.date
+    date = _clock.as_of_date(args.date, _clock.CN_TZ)
     meta = KNOWN.get(ticker, {})
     wcode = meta.get("wcode") or _wcode_of(ticker)
     mode = args.mode or meta.get("mode") or "industry"

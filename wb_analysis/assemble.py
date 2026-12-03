@@ -497,7 +497,7 @@ def render_report_tree(data: dict, save_path: Path) -> Path:
     # 合并报告
     header = (
         f"# Trading Analysis Report: {ticker}\n\n"
-        f"Generated: {_clock.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+        f"Generated: {_clock.format_dual_time()}\n\n"
     )
     notes = (data.get("notes") or "").strip()
     card = build_decision_card(data)

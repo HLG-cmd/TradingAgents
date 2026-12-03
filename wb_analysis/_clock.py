@@ -42,6 +42,7 @@ __all__ = [
     "iso_today",
     "stamp",
     "as_of_date",
+    "format_dual_time",
 ]
 
 # 美股：纽约时区。机器在哪儿、本机时钟设成什么，都不影响结果。
@@ -95,3 +96,34 @@ def as_of_date(explicit: str | None, tz: dt.tzinfo = MARKET_TZ) -> str:
     if explicit:
         return explicit
     return iso_today(tz)
+
+
+def format_dual_time(moment: dt.datetime | str | None = None) -> str:
+    """把时刻格式化为「美东 + 北京」双时区可读串，消除裸时间戳引起的 12/13 小时错日误解。
+
+    例：``2026-12-02 13:35:01 美东 / 2026-12-03 02:35:01 北京``。
+    支持传入 ``datetime``（带时区）或 ISO 字符串（如 ``RUN.json`` 的 ``rendered_at``）；
+    若输入缺时区（历史老报告），原样保留时间并注「未标注时区」，绝不猜测编造换算。
+    """
+    if moment is None:
+        aware = now(MARKET_TZ)
+    elif isinstance(moment, str):
+        raw = moment.strip()
+        if not raw:
+            aware = now(MARKET_TZ)
+        else:
+            norm = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+            try:
+                parsed = dt.datetime.fromisoformat(norm)
+            except ValueError:
+                return raw
+            if parsed.tzinfo is None:
+                return f"{parsed:%Y-%m-%d %H:%M:%S}（未标注时区）"
+            aware = parsed
+    else:
+        if moment.tzinfo is None:
+            return f"{moment:%Y-%m-%d %H:%M:%S}（未标注时区）"
+        aware = moment
+    et = aware.astimezone(MARKET_TZ)
+    cn = aware.astimezone(CN_TZ)
+    return f"{et:%Y-%m-%d %H:%M:%S} 美东 / {cn:%Y-%m-%d %H:%M:%S} 北京"

@@ -318,7 +318,7 @@ def write_index(rows: list[dict], issues: list[str]) -> Path:
         if t not in cur or r["tree"] > cur[t]["tree"]:
             cur[t] = r
     L = ["# 报告索引（自动生成，勿手改）", "",
-         f"- 生成时间：{_clock.now():%Y-%m-%d %H:%M:%S}",
+         f"- 生成时间：{_clock.format_dual_time()}",
          "- 扫描范围：`reports/<标的>/<标的>_<时间戳>/`（12 角色报告树）",
          f"- 报告树总数：**{len(rows)}**，覆盖标的 **{len(cur)}** 个", "",
          "## 一、每个标的的最新报告", "",

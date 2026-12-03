@@ -167,6 +167,23 @@ def _refresh_scorecard() -> None:
         print(f"      ⚠ 记分卡刷新异常：{type(e).__name__}")
 
 
+def _refresh_reports_index() -> None:
+    """封存后同步刷新 `reports/INDEX.md`，避免索引页滞后于最新报告树。"""
+    idx = ROOT / "wb_analysis" / "_reports_index.py"
+    if not idx.exists():
+        return
+    try:
+        p = subprocess.run([sys.executable, str(idx)], cwd=str(ROOT),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if p.returncode == 0:
+            print("      ↻ 已刷新 reports/INDEX.md（_reports_index.py）")
+        else:
+            print(f"      ⚠ 报告索引刷新失败（rc={p.returncode}）："
+                  f"{(p.stdout or p.stderr or '').strip()[:80]}")
+    except Exception as e:  # noqa: BLE001
+        print(f"      ⚠ 报告索引刷新异常：{type(e).__name__}")
+
+
 def _run_code(tree: Path) -> dict | None:
     """读 RUN.json 里渲染时的代码版本（由 `assemble.py` 写入）；缺失/损坏返回 None。"""
     try:
@@ -599,6 +616,7 @@ def main() -> int:
         rc = seal(tk, dt, max(trees), args.apply, args.force, args.rebuild)
         if rc == 0 and args.apply:
             _refresh_scorecard()
+            _refresh_reports_index()
         return rc
 
     runs = runs_in_reports()
@@ -653,6 +671,7 @@ def main() -> int:
                 rc = r
         if rc == 0:
             _refresh_scorecard()
+            _refresh_reports_index()
         return rc
     return 0
 
