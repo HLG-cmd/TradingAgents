@@ -40,16 +40,23 @@ _KEY = "etf:option_quote_freshness"
 
 
 @pytest.mark.parametrize(
-    "freshness,expected",
+    "source,freshness,expected",
     [
-        ({}, "unknown"),          # ← 事故场景：收盘后 fresh 为空字典
-        (None, "unknown"),
-        ({"stale": True}, "stale"),
-        ({"n_fresh": 12}, "ok"),
+        # yfinance 源 + freshness 为空 ⇒ 真缺口：判不出来
+        ("yfinance", {}, "unknown"),
+        ("yfinance", None, "unknown"),
+        # CBOE 源（收盘后走这条）+ freshness 为空 ⇒ 按设计不适用，**不是缺口**
+        ("cboe", {}, "not_applicable"),
+        ("cboe", None, "not_applicable"),
+        # 两个源都认的正常态
+        ("yfinance", {"stale": True}, "stale"),
+        ("cboe", {"stale": True}, "stale"),
+        ("yfinance", {"n_fresh": 12}, "ok"),
+        ("cboe", {"n_fresh": 12}, "ok"),
     ],
 )
-def test_freshness_channel_is_always_registered(freshness, expected):
-    opts = dict(_BASE)
+def test_freshness_channel_is_always_registered(source, freshness, expected):
+    opts = dict(_BASE, source=source)
     if freshness is not None:
         opts["freshness"] = freshness
 
@@ -62,7 +69,38 @@ def test_freshness_channel_is_always_registered(freshness, expected):
 def test_channel_count_is_stable_across_freshness_states():
     """无论 freshness 是什么状态，通道数都必须一致（只剩值的差别）。"""
     counts = {
-        len(_render_index_options_section("QQQ", dict(_BASE, freshness=f))[0])
-        for f in ({}, {"stale": True}, {"n_fresh": 3})
+        len(_render_index_options_section("QQQ", dict(_BASE, source=s, freshness=f))[0])
+        for s, f in (("yfinance", {}), ("cboe", {}), ("yfinance", {"stale": True}),
+                     ("cboe", {"n_fresh": 3}))
     }
     assert len(counts) == 1, f"通道集合随 freshness 变化 ⇒ 门禁统计会失真：{counts}"
+
+
+# ── 跨轮引用检查不得误伤会计表述 ────────────────────────────────────────
+#
+# ★ 2026-12-05（NVDA 轮）：bull.md 写「管理层与审计师此前报告「不应再被依赖」」，
+#   这是 8-K 的标准会计表述（公司先前财报不可再依赖），与「引用本项目历史报告」
+#   无关，却因裸关键词「此前报告」被判跨轮引用。
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "管理层与审计师此前报告「不应再被依赖」",
+    "公司此前报告不应再被依赖",
+    "历史报告期内的重述",
+])
+def test_accounting_idiom_is_not_cross_round(text):
+    from wb_analysis._lint_drafts import _check_cross_round
+
+    assert _check_cross_round(text) == [], "会计固定搭配被误判为跨轮引用"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "上轮我们给的是买入",
+    "上一轮报告的结论",
+    "此前报告里我们判断过",
+])
+def test_real_cross_round_still_caught(text):
+    from wb_analysis._lint_drafts import _check_cross_round
+
+    assert _check_cross_round(text), "真跨轮引用被漏放"

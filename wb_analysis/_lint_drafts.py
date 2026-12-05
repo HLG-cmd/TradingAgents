@@ -511,7 +511,14 @@ def _check_cross_round(text: str) -> list[str]:
 
     本轮实测：manager.md 曾写「上轮（A 股紫金）」，违反「不看跑过的报告」的用户约束。
     """
-    cross = [w for w in ("上轮", "上一轮", "此前报告", "历史报告", "跑过的报告") if w in text]
+    # ★ 2026-12-05：「此前报告『不应再被依赖』」是 8-K 的**标准会计表述**
+    #   （公司先前财报不可再依赖），与「引用本项目历史报告」无关。裸关键词命中
+    #   ⇒ 误报（NVDA 2026-12-05 轮 bull.md 实测）。先剔除该固定搭配再匹配。
+    probe = text
+    for idiom in ("此前报告「不应再被依赖」", "此前报告不应再被依赖",
+                  "历史报告期", "历史报告期间"):
+        probe = probe.replace(idiom, "")
+    cross = [w for w in ("上轮", "上一轮", "此前报告", "历史报告", "跑过的报告") if w in probe]
     if not cross:
         return []
     return [f"  ⚠ 出现跨轮引用：{'、'.join(cross)}（本项目禁止引用历史报告）"]

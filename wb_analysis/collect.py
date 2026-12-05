@@ -2041,13 +2041,20 @@ def _collect_options_and_vol_sections(
                 sec_health["option_skew"] = "ok"
             if opts.get("oi_note"):
                 sec_health["option_oi"] = "unavailable"
+            _src = (opts.get("source") or "").strip()
+            _is_cboe = not _src.startswith("yfinance")
             if fresh.get("stale"):
                 sec_health["option_quote_freshness"] = "stale"
             elif fresh.get("n_fresh"):
                 sec_health["option_quote_freshness"] = "ok"
+            elif _is_cboe:
+                # ★ 2026-12-05：CBOE 源按设计**跳过** yfinance 口径的新鲜度探测
+                #   （证据包已写明「报价新鲜度闸门：不适用」）。此前键整体消失；
+                #   上一版补成 `unknown` 又被台账误判为「任何 IV 读数都不可用」，
+                #   而 CBOE 快照的收盘级 IV 其实是可用的。语义必须分开：
+                #   **不适用（by design）** ≠ **判不出来（真缺口）**。
+                sec_health["option_quote_freshness"] = "not_applicable"
             else:
-                # ★ 2026-12-03：同 collect_index —— freshness 为空时该决定性通道会
-                #   整体消失，缺键 ≠ 通过，显式落 unknown。
                 sec_health["option_quote_freshness"] = "unknown"
         sec_blocks.append(f"## 11. 期权市场内部结构（{ticker} 自身期权链）\n\n" + _render_option_block(ticker, opts))
     except Exception as exc:  # noqa: BLE001

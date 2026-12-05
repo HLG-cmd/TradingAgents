@@ -983,6 +983,14 @@ def build(ticker: str, date: str) -> dict:
                 g.update({"status": "resolved", "decisive": False,
                           "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
                           "note": "采集时确缺该通道，但补救产物已落地 ⇒ 降级为「口径说明」，引用时标明口径即可"})
+        # ★ 2026-12-05：`not_applicable` 是**按设计不适用**（如 CBOE 源不做
+        #   yfinance 口径的新鲜度探测），不是「判不出来」。二者必须分开：
+        #   记成 unknown 会被本表判为决定性缺口「任何 IV 读数都不可用」，
+        #   从而逼下游放弃实际可用的收盘级期权数据。
+        if status == "not_applicable":
+            g.update({"status": "resolved", "decisive": False,
+                      "note": "该通道在本数据源下按设计不适用（非缺口）；"
+                              "引用相关读数时须标明来源与快照时点"})
         gaps.append(g)
     if info["profile_withheld"]:
         rule = RULES["profile"]
