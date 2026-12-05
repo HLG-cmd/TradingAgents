@@ -641,6 +641,9 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_stockstats_date_column.py` +2（OHLCV 缓存空文件降级为 miss + 原子写入无残留 .tmp）；
 #   `test_wb_collect_assemble_pure.py` +2（新股 <21 根 K 线仍按时点优先剔除盘中未收盘 bar；
 #   亏损企业 OCF/净利与 CapEx/OCF 负分母输出 N/A 不再负负得正）。
+# 2026-12-05（第十四笔）：1774 → 1796。依据＝`not_applicable` 与 `unknown` 分流
+#   （四态×双源参数化）+ 跨轮引用不误伤会计表述，+22 项。
+#   ⚠️ 收集数对报告树数量敏感（新增一棵树约 +12 条），改基线前须先封存再实测。
 # 2026-12-03（第十三笔）：1769 → 1774。依据＝期权报价新鲜度通道不再静默丢键，+5 项
 #   （三分支参数化 + 通道数稳定性）。
 # 2026-12-03（第十二笔）：1766 → 1769。依据＝`_derive_ndx` 支持带时间戳的 K 线行，+3 项
@@ -689,7 +692,7 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_bull_gate_and_dedup.py` 15 项（`_bull_gate` 四条硬门控/零评级词泄露、`_lint_drafts` 铁律 62 拦截、`_dedup_reports` 有界分桶与安全护栏）
 # 2026-12-02（第四笔）：1759 → 1766。依据＝期权 OI 墙 / Max Pain 机算模块，+7 项：
 #   `test_option_levels.py` 7 项（Max Pain 精确解、活跃带 ±25% 过滤深虚值彩票、Gamma 磁吸、OI 不可信屏蔽、45天汇总与派生输出）
-BASELINE_PASSED = 1774
+BASELINE_PASSED = 1796
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
