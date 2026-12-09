@@ -27,7 +27,6 @@ import pytest
 
 from wb_analysis._derive_stock import parse_bars
 
-
 TS_LINE = "2026-12-09 09:30:00 129.97 134.39 129.71 133.48 12345678"
 PLAIN_LINE = "2026-12-09 129.97 134.39 129.71 133.48 12345678"
 
