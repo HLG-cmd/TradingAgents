@@ -61,8 +61,13 @@ def parse_bars(md: str) -> list[tuple]:
     """
     rows: list[tuple] = []
     for line in md.splitlines():
+        # ★ 2026-12-09：盘中采集的 §1 表格会带时间戳（`2026-12-09 09:30:00 ...`）。
+        #   旧正则只认纯日期 ⇒ 一根都解析不出来 ⇒ `_print_bull_gate` 拿到空列表，
+        #   误报 `INSUFFICIENT_BARS(有效日线<20根)` 且核心读数丢失 Close/MA5/MA20。
+        #   2a93322 只补了指数派生，股票这条路径漏了。时间戳设为可选（向后兼容纯日期）。
         mm = re.match(
-            r"^(\d{4}-\d{2}-\d{2})\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)$",
+            r"^(\d{4}-\d{2}-\d{2})(?:\s+\d{2}:\d{2}:\d{2})?\s+"
+            r"([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)$",
             line.strip())
         if mm:
             rows.append((mm.group(1), *[float(x) for x in mm.groups()[1:]]))
