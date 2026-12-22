@@ -705,7 +705,11 @@ BASELINE_K = "not DeepSeekLive"
 #   · `tests/test_wb_gap_ledger_unit.py` +5（修复 .edgar.json/.earnings.json 损坏副档静默假绿 → fail-closed + log_gap，39% → 70%）；
 #   · `tests/test_wb_earnings_quality_unit.py` +8（_verify_earnings_quality.py 19% → 86%）；
 #   · `tests/test_wb_assemble_unit.py` +5（assemble.py 48% → 91%）。
-BASELINE_PASSED = 1883
+# 2026-12-23（第十八笔）：1883 → 1905（采集主链/期权链/港股指数/报告反读专项，+22 项）：
+#   · `tests/test_wb_collect_unit.py` +10（修复 collect.py 周末盘前误判与骨架 CRLF、补通道降级 log_gap，38% → 80%）；
+#   · `tests/test_wb_index_options_unit.py` +7（index_options.py BSM/波动率/跨资产离线单测，43% → 77%）；
+#   · `tests/test_wb_hk_and_verify_report_unit.py` +5（拆解 collect_hk_index::main 与 _verify_report::main，10% → 90% / 85%）。
+BASELINE_PASSED = 1905
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
@@ -1024,7 +1028,9 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 16  # 2026-12-23（第二笔）：拆解核心门禁/台账/收益质量/渲染 6 个超长函数
+LONG_FUNC_BUDGET = 14  # 2026-12-23（第三笔）：拆解 collect_hk_index::main（196 行）与 _verify_report::main（149 行），
+                       #   预算 16 → 14。
+                       # 2026-12-23（第二笔）：拆解核心门禁/台账/收益质量/渲染 6 个超长函数
                        #   （_precheck::main/intraday_caliber_check、_gap_ledger::build、
                        #   _verify_earnings_quality::analyze_one/main、assemble::main），预算 22 → 16。
                        # 2026-12-23：拆出 4 个核心超长函数纯逻辑（_derive_stock::report 409→23、
