@@ -48,6 +48,7 @@ if str(ROOT) not in sys.path:
 # ★ 2026-10-10：`TREE_RE` / 功能目录集原为本地字面量，与 `_reports_index.py` 逐字重复
 #   ⇒ 单一来源 `wb_analysis/_paths.py`。
 from wb_analysis import _clock
+from wb_analysis._log import log_gap  # noqa: E402
 from wb_analysis._paths import FUNC_DIRS, TREE_RE, iter_report_trees  # noqa: E402
 
 REPORTS = ROOT / "reports"
@@ -111,8 +112,8 @@ def read_zip_texts(zp: Path) -> tuple[str, dict]:
                 if is_gaps:
                     try:
                         key["gaps"] = json.loads(t)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                        log_gap(f"scorecard.gaps_json.{zp.parent.name}", exc)
                 if is_brief:
                     key["brief"] = t
     except Exception:  # noqa: BLE001

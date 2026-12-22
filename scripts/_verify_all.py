@@ -21,10 +21,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-except Exception:  # noqa: BLE001
-    pass
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError, OSError) as exc:
+        print(f"[verify_all] stdout reconfigure skipped: {exc}", file=sys.stderr)
 
 ROOT = Path(__file__).resolve().parent.parent
 def _baseline() -> int:

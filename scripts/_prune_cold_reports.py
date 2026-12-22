@@ -46,6 +46,7 @@ if str(ROOT) not in sys.path:
 REPORTS_DIR = ROOT / "reports"
 
 from wb_analysis import _clock
+from wb_analysis._log import log_gap
 from wb_analysis._paths import SLICE_DIRS, TREE_RE, iter_report_trees
 
 
@@ -57,8 +58,15 @@ def parse_tree_date(tree: Path) -> dt.date | None:
             data = json.loads(run_file.read_text(encoding="utf-8"))
             if "data_date" in data:
                 return dt.date.fromisoformat(data["data_date"])
-        except Exception:  # noqa: BLE001
-            pass
+        except (
+            OSError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            log_gap(f"prune_cold_reports.parse_tree_date.{tree.name}", exc)
     m = TREE_RE.match(tree.name)
     if m:
         try:
@@ -148,8 +156,16 @@ def apply_cold_prune(cold_trees: list[tuple[Path, dt.date, int]], mode: str) -> 
                                 json.dumps(run_data, indent=2, ensure_ascii=False),
                                 encoding="utf-8",
                             )
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except (
+                        OSError,
+                        UnicodeDecodeError,
+                        json.JSONDecodeError,
+                        ValueError,
+                        TypeError,
+                        AttributeError,
+                    ) as exc:
+                        log_gap(f"prune_cold_reports.persist_ratings.{t.name}", exc)
+                        print(f"  ⚠️ 回写 RUN.json 评级失败 ({t.name}): {exc}")
                 for sd in SLICE_DIRS:
                     sub_p = t / sd
                     if sub_p.is_dir():

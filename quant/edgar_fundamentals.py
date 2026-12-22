@@ -61,11 +61,14 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import os
 import time
 from pathlib import Path
 
 import requests
+
+_LOG = logging.getLogger(__name__)
 
 # ── 数据源配置 ────────────────────────────────────────────────────────────
 CIK_MAP_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -83,8 +86,8 @@ FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 try:
     from dotenv import load_dotenv as _load_dotenv
     _load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-except Exception:  # noqa: BLE001
-    pass
+except (ImportError, OSError) as exc:
+    _LOG.debug("跳过 .env 加载（使用现有环境变量）: %s", exc)
 
 SEC_USER_AGENT = os.getenv(
     "SEC_USER_AGENT", "TradingAgents research admin@example.com")

@@ -28,6 +28,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import logging
 
 from wb_analysis._contract import LABEL_PATTERNS, PROPOSAL_RE  # noqa: E402
+from wb_analysis._log import log_gap  # noqa: E402
 from wb_analysis._paths import TREE_RE, is_archived_path, iter_report_trees  # noqa: E402
 
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
@@ -57,8 +58,14 @@ def parse_report_meta(tree_dir: Path) -> dict | None:
                 "trader_action": trader_act,
                 "path": tree_dir,
             }
-        except Exception:  # noqa: BLE001
-            pass
+        except (
+            OSError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            log_gap(f"settlement.parse_run_json.{tree_dir.name}", exc)
 
     # Fallback 从目录名解析
     m = TREE_RE.match(tree_dir.name)
@@ -128,8 +135,8 @@ def _load_full_series(sym: str) -> pd.Series | None:
             s.index = pd.to_datetime(s.index).tz_localize(None)
             _SERIES_CACHE[sym] = s
             return s
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 — 本地长周期缓存读取失败，回退 yfinance 1y
+        log_gap(f"settlement.local_price_cache.{sym}", exc)
 
     # 2. 回退到单次 yfinance 下载并缓存
     try:
@@ -142,8 +149,8 @@ def _load_full_series(sym: str) -> pd.Series | None:
             s.index = pd.to_datetime(s.index).tz_localize(None)
             _SERIES_CACHE[sym] = s
             return s
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 — yfinance 1y 下载失败，留痕后返回 None
+        log_gap(f"settlement.yf_download.{sym}", exc)
 
     _SERIES_CACHE[sym] = None
     return None

@@ -44,6 +44,7 @@ from quant.screener_engine import FACTOR_WEIGHTS, MARGINAL_T, SIGNIFICANT_T
 from quant.stats_utils import quintile_spread, spearman, summarize
 from quant.stock_pools import get_latest_nasdaq_100, get_nasdaq100_sectors
 from wb_analysis import _clock
+from wb_analysis._log import log_gap
 
 MAX_WORKERS = 5
 
@@ -217,17 +218,24 @@ def main() -> int:
     print(f"  预热拆股因子（{len(C.columns)} 只，逐只请求 yfinance.splits）...")
     _t0 = time.time()
     _cols = list(C.columns)
+    split_failed: list[tuple[str, str]] = []
     for _i, _tk in enumerate(_cols, 1):
         try:
             cumulative_split_factor(_tk, str(C.index[-1])[:10])
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 — 单票拆股预热失败记录后继续
+            split_failed.append((_tk, f"{type(exc).__name__}: {exc}"))
+            log_gap(f"fundamental_backtest.split_warmup.{_tk}", exc)
         if _i % 50 == 0 or _i == len(_cols):
             _el = time.time() - _t0
             _eta = _el / _i * (len(_cols) - _i)
             print(f"    [{_i}/{len(_cols)}] 已用 {_el/60:.1f} 分钟，"
                   f"预计还需 {_eta/60:.1f} 分钟")
-    print(f"  ✓ 拆股缓存就绪（{time.time()-_t0:.0f}s）")
+    _sf_note = (
+        f"，{len(split_failed)} 只失败（{[t for t, _ in split_failed][:8]}）"
+        if split_failed
+        else ""
+    )
+    print(f"  ✓ 拆股缓存就绪（{time.time()-_t0:.0f}s{_sf_note}）")
     if ffailed:
         print(f"    （含已退市无法取价的：{[t for t, _ in ffailed][:8]}）")
 

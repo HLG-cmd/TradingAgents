@@ -44,8 +44,11 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE.parent) not in sys.path:
+    sys.path.insert(0, str(HERE.parent))
 PY = sys.executable
 
+from wb_analysis._log import log_gap  # noqa: E402
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 「契约常量不得被本地重写」的**静态检测器**（2026-10-10 新增）
@@ -450,11 +453,13 @@ def _chk_10(ctx: _Ctx) -> None:
     ]
     not_importing, redefined = [], []
     protected: set[str] = set()
+    contract_load_err: Exception | None = None
     try:
         c0 = load_module("_contract_p", "_contract.py")
         protected = set(getattr(c0, "__all__", ()))
-    except Exception:                                        # noqa: BLE001
-        pass
+    except (ImportError, OSError, SyntaxError, AttributeError) as exc:
+        contract_load_err = exc
+        log_gap("selftest.contract_load", exc)
     for fn in CONSUMERS:
         src = (HERE / fn).read_text(encoding="utf-8")
         if "_contract import" not in src and "from wb_analysis._contract" not in src:
@@ -463,9 +468,17 @@ def _chk_10(ctx: _Ctx) -> None:
             redefined.append(f"{fn}:{ln}:{nm}")
     ctx.check("契约常量：消费方均 import _contract（防手写正则复发）", not not_importing,
           f"未 import 的={not_importing}" if not_importing else f"{len(CONSUMERS)}/{len(CONSUMERS)}")
+    redef_ok = contract_load_err is None and bool(protected) and not redefined
+    if contract_load_err is not None:
+        redef_detail = f"_contract.py 加载失败：{type(contract_load_err).__name__}: {contract_load_err}"
+    elif not protected:
+        redef_detail = "_contract.py 未导出任何受保护常量（__all__ 为空）"
+    elif redefined:
+        redef_detail = "；".join(redefined)
+    else:
+        redef_detail = f"0 处（受保护名 {len(protected)} 个）"
     ctx.check("契约常量：消费方不得用**字面量**重写契约常量（防「import 了再抄一份」）",
-          not redefined,
-          "；".join(redefined) if redefined else f"0 处（受保护名 {len(protected)} 个）")
+          redef_ok, redef_detail)
 
     # ---- 上述检测器的**双向夹具**（否则它可能是「恒通过」的空转检测器）----
     try:

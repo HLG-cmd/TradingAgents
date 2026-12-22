@@ -31,6 +31,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -38,6 +39,8 @@ from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
+
+_LOG = logging.getLogger(__name__)
 
 CACHE_DIR = Path(os.path.expanduser("~")) / ".tradingagents" / "prices"
 
@@ -68,8 +71,15 @@ def load_prices_long(ticker: str, start: str = DEFAULT_START,
                 df = pd.read_csv(p, parse_dates=["Date"])
                 if not df.empty and "Close" in df.columns:
                     return df
-            except Exception:  # noqa: BLE001
-                pass
+            except (
+                OSError,
+                UnicodeDecodeError,
+                pd.errors.EmptyDataError,
+                pd.errors.ParserError,
+                ValueError,
+                KeyError,
+            ) as exc:
+                _LOG.warning("价格缓存读取失败，将回退重新拉取 (%s): %s", p.name, exc)
 
     raw = yf.Ticker(tk).history(start=start, auto_adjust=True)
     if raw is None or raw.empty:

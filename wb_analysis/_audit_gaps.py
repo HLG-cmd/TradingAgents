@@ -40,6 +40,7 @@ if str(PROJECT_ROOT) not in sys.path:
 # ⚠️ 此前本文件在 3 处硬编码 5.0/5 天，只在注释里声称「与 collect_index.py 对齐」——
 #    而本文件 docstring 记录的第一次事故恰恰是「阈值与采集器不一致 ⇒ 把 A 类缺口误判成 B 类」。
 #    ⚠️ 不 import `collect_index`：它模块级 `os.chdir` + `load_dotenv` 会污染本进程。
+from wb_analysis._log import log_gap  # noqa: E402
 from wb_analysis._thresholds import MAX_QUOTE_AGE_DAYS  # noqa: E402
 
 EV_DIR = PROJECT_ROOT / "wb_analysis" / "evidence"
@@ -227,8 +228,8 @@ def audit_options(md: str) -> list[dict]:
         vxn = yf.Ticker("^VXN").history(period="2y")["Close"]
         real_vol_note = (f"参照 VXN 近两年区间 {float(vxn.min()):.2f}~{float(vxn.max()):.2f}"
                          f"（中位 {float(vxn.median()):.2f}）")
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 — VXN 对照基准可选，失败降级留痕
+        log_gap("audit_gaps.vxn_benchmark", exc)
 
     quote_ratio = quoted_total / total_contracts if total_contracts else 0.0
     age_txt = f"{newest_age_days:.1f}" if newest_age_days is not None else "未知"

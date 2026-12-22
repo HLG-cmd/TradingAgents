@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from wb_analysis._clock import MARKET_TZ as ET  # noqa: E402
+from wb_analysis._log import log_gap  # noqa: E402
 
 FIELDS = [
     ("Market Cap", "marketCap"),
@@ -123,8 +124,8 @@ def main() -> int:
     fi = {}
     try:
         fi = dict(t.fast_info)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 — fast_info 为次级字段兜底，失败留痕
+        log_gap(f"gen_supplement.fast_info.{ticker}", exc)
 
     lines = []
     lines.append(f"# 补充证据包：{ticker}（§3 被上游扣留时的一等替代源）")

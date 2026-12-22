@@ -34,6 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from wb_analysis import _clock  # noqa: E402
 from wb_analysis._contract import PROPOSAL_RE, is_non_tree_artifact  # noqa: E402
+from wb_analysis._log import log_gap  # noqa: E402
 from wb_analysis._paths import ALLOWED_TOP, FUNC_DIRS, TREE_RE  # noqa: E402
 
 REPORTS = ROOT / "reports"
@@ -145,8 +146,14 @@ def evidence_facts(ticker: str, date: str, tree: Path | None = None) -> dict:
                 mc = re.search(r"通道\s*(\d+\s*/\s*\d+)", notes)
                 if mc:
                     ch_fallback = mc.group(1).replace(" ", "")
-            except Exception:  # noqa: BLE001
-                pass
+            except (
+                OSError,
+                UnicodeDecodeError,
+                json.JSONDecodeError,
+                TypeError,
+                AttributeError,
+            ) as exc:
+                log_gap("reports_index.run_json_notes", exc)
         return {"channels": ch_fallback, "last_bar": None, "bars": None}
     m = re.search(r"成功:\s*(\d+)\s*/\s*(\d+)", txt)
     # ★ 2026-10-12 修：`bars` 行**可能带前导空格**（实测旧包内为 `  - bars: 65`，
