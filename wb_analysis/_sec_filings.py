@@ -324,14 +324,15 @@ def collect_sec_filings_block(ticker: str, as_of: str) -> tuple[str, dict]:
     }
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) < 1:
         print("usage: python wb_analysis/_sec_filings.py TICKER [YYYY-MM-DD]")
         return 2
     from wb_analysis import _clock
 
-    tk = sys.argv[1].upper()
-    as_of = sys.argv[2] if len(sys.argv) >= 3 else _clock.iso_today()
+    tk = args[0].upper()
+    as_of = args[1] if len(args) >= 2 else _clock.iso_today()
     md, meta = collect_sec_filings_block(tk, as_of)
     print(json.dumps(meta, ensure_ascii=False, indent=2))
     print(f"Markdown length: {len(md)} chars")

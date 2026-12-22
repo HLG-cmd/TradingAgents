@@ -251,10 +251,10 @@ def show(rows: list[dict]) -> None:
                 prev = r
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--trend", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     rows = collect()
     if not rows:
         print("（没有已交付的报告树）")

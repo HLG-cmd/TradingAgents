@@ -360,10 +360,10 @@ def write_index(rows: list[dict], issues: list[str]) -> Path:
     return out
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="只检查不写索引；有问题退出码 1")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     rows, issues = scan()
     if not args.check:
         out = write_index(rows, issues)

@@ -392,11 +392,11 @@ def verify_adr_fundamentals(ticker: str, date: str, ev_path: Path | None = None)
     return result
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("ticker")
     ap.add_argument("date")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     res = verify_adr_fundamentals(args.ticker, args.date)
     print("=" * 88)
     print(f"ADR 币种统一 / ADS 比例 / TTM 核验 · {args.ticker} · {args.date}")
