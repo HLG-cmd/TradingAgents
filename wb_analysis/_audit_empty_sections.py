@@ -37,6 +37,11 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from wb_analysis._log import log_gap  # noqa: E402
+
 STRIP_PREFIX = ("link:", "source:", "来源:", "url:", "- http", "http")
 
 
@@ -96,7 +101,8 @@ def declared_gaps(evidence_path: pathlib.Path) -> list[str]:
         return []
     try:
         data = json.loads(gaps.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        log_gap(f"audit_empty_sections.gaps_json.{gaps.name}", exc)
         return []
     keys: list[str] = []
     for g in data.get("gaps", []):

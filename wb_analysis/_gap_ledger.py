@@ -42,7 +42,11 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 EVID = ROOT / "wb_analysis" / "evidence"
+
+from wb_analysis._log import log_gap  # noqa: E402
 
 # ── 规则表：通道 → 缺口属性（人工维护；新增通道必须在这里登记，否则报 "?" 要求归类）──
 RULES: dict[str, dict] = {
@@ -613,7 +617,8 @@ def _is_remedy_valid(remedy_path: Path | None) -> bool:
             return False
     try:
         data = json.loads(remedy_path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        log_gap(f"gap_ledger.remedy_json.{remedy_path.name}", exc)
         return False
     if not isinstance(data, dict) or "error" in data:
         return False
@@ -942,81 +947,98 @@ def parse_evidence(ticker: str, date: str) -> dict:
             "cboe_fallback": cboe_fallback, "path": p.relative_to(ROOT).as_posix()}
 
 
-def build(ticker: str, date: str) -> dict:
-    info = parse_evidence(ticker, date)
-    if "error" in info:
-        return info
-    gaps = []
-    # ★ 2026-10-26：先跑**结构异常检测**（通道报 ok 但内容结构变了），再并入通道缺口。
-    _ev = EVID / f"{ticker}_{date}.md"
-    if _ev.exists():
-        try:
-            _txt = _ev.read_text(encoding="utf-8", errors="replace")
-            gaps.extend(detect_structure_gaps(_txt, ticker=ticker, date=date))
-            # ★ 2026-10-29：盘后/盘前跳空 ≥5% 也是决定性缺口。§14 通道是「成功」的，
-            #   既有两个循环只查失败与数值矛盾，看不见「价格已经跳离常规收盘」。
-            gaps.extend(detect_extended_hours_gap(_txt, ticker=ticker, date=date))
-            # ★ 2026-10-29：快照 TTM 与年度报表的比值背离（PE 会被算小一个量级）。
-            gaps.extend(detect_ttm_vendor_gap(_txt, ticker=ticker, date=date))
-        except OSError:
-            pass
+def _collect_text_structure_gaps(ticker: str, date: str) -> list[dict]:
+    """读取证据包文本，汇总结构异常、盘后/盘前跳空与 TTM 厂商口径背离缺口。"""
+    ev = EVID / f"{ticker}_{date}.md"
+    if not ev.exists():
+        return []
+    try:
+        txt = ev.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        log_gap(f"gap_ledger.read_evidence.{ev.name}", exc)
+        return []
+    gaps: list[dict] = []
+    gaps.extend(detect_structure_gaps(txt, ticker=ticker, date=date))
+    gaps.extend(detect_extended_hours_gap(txt, ticker=ticker, date=date))
+    gaps.extend(detect_ttm_vendor_gap(txt, ticker=ticker, date=date))
+    return gaps
+
+
+def _collect_channel_gaps(ticker: str, date: str, info: dict) -> list[dict]:
+    """把证据包非全绿通道与 §3 profile 扣留转成缺口台账条目。"""
+    gaps: list[dict] = []
     for name, status in info["channels"]:
-        # ★ 2026-11-02：改用 `_rule_for`（精确 + 前缀回落），且 `decisive` 缺省 **True**。
-        #   原实现 `RULES.get(name)` 精确查表 + `decisive` 缺省 False ⇒ fail-open：
-        #   未登记的通道（当时有 14 个，含 `macro:*` 与 `index:get_stock_data`）
-        #   整段丢失却因「非决定性」而不被门禁要求写进简报。
         rule = _rule_for(name)
-        g = {"channel": name, "status": status,
-             "cls": (rule or {}).get("cls", "?"),
-             "decisive": bool((rule or {}).get("decisive", True)),
-             "blocks": (rule or {}).get("blocks", "**未归类：请把该通道登记进 _gap_ledger.py 的 RULES 表**"),
-             "remedy": (rule or {}).get("remedy", "人工归类"),
-             "fallback": (rule or {}).get("fallback", "—"),
-             "label": name, "kw": (rule or {}).get("kw", [name])}
-        # ★ 2026-10-20：`remedy_file` 此前只在 `profile` 分支生效；通道级条目
-        #   （如美股 `get_fundamentals=withheld`）即便 supplement 已落地仍报「未解决」。
-        #   改为**通用判据**：规则声明了补救产物且文件存在 ⇒ 降级为已解决、decisive=False。
+        g = {
+            "channel": name,
+            "status": status,
+            "cls": (rule or {}).get("cls", "?"),
+            "decisive": bool((rule or {}).get("decisive", True)),
+            "blocks": (rule or {}).get("blocks", "**未归类：请把该通道登记进 _gap_ledger.py 的 RULES 表**"),
+            "remedy": (rule or {}).get("remedy", "人工归类"),
+            "fallback": (rule or {}).get("fallback", "—"),
+            "label": name,
+            "kw": (rule or {}).get("kw", [name]),
+        }
         rf = (rule or {}).get("remedy_file")
         if rf:
             remedy_path = EVID / f"{ticker}_{date}.{rf}"
             if _is_remedy_valid(remedy_path):
-                g.update({"status": "resolved", "decisive": False,
-                          "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
-                          "note": "采集时确缺该通道，但补救产物已落地 ⇒ 降级为「口径说明」，引用时标明口径即可"})
-        # ★ 2026-12-05：`not_applicable` 是**按设计不适用**（如 CBOE 源不做
-        #   yfinance 口径的新鲜度探测），不是「判不出来」。二者必须分开：
-        #   记成 unknown 会被本表判为决定性缺口「任何 IV 读数都不可用」，
-        #   从而逼下游放弃实际可用的收盘级期权数据。
+                g.update({
+                    "status": "resolved",
+                    "decisive": False,
+                    "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
+                    "note": "采集时确缺该通道，但补救产物已落地 ⇒ 降级为「口径说明」，引用时标明口径即可",
+                })
         if status == "not_applicable":
-            g.update({"status": "resolved", "decisive": False,
-                      "note": "该通道在本数据源下按设计不适用（非缺口）；"
-                              "引用相关读数时须标明来源与快照时点"})
+            g.update({
+                "status": "resolved",
+                "decisive": False,
+                "note": "该通道在本数据源下按设计不适用（非缺口）；"
+                        "引用相关读数时须标明来源与快照时点",
+            })
         gaps.append(g)
+
     if info["profile_withheld"]:
         rule = RULES["profile"]
-        # remedy_file：若补救产物已落地，则不再是「缺口」，降级为「口径说明」
         rf = rule.get("remedy_file")
         remedy_path = EVID / f"{ticker}_{date}.{rf}" if rf else None
         if _is_remedy_valid(remedy_path):
-            gaps.append({"channel": "profile (§3 快照)", "status": "resolved", "cls": rule["cls"],
-                         "decisive": False, "blocks": rule["blocks"], "remedy": rule["remedy"],
-                         "fallback": rule["fallback"], "label": "profile", "kw": rule["kw"],
-                         "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
-                         "note": "采集时确缺该通道，但补救产物已落地 ⇒ 降级为「口径说明」，引用时标明口径即可"})
+            gaps.append({
+                "channel": "profile (§3 快照)",
+                "status": "resolved",
+                "cls": rule["cls"],
+                "decisive": False,
+                "blocks": rule["blocks"],
+                "remedy": rule["remedy"],
+                "fallback": rule["fallback"],
+                "label": "profile",
+                "kw": rule["kw"],
+                "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
+                "note": "采集时确缺该通道，但补救产物已落地 ⇒ 降级为「口径说明」，引用时标明口径即可",
+            })
         else:
-            gaps.append({"channel": "profile (§3 快照)", "status": "withheld", "cls": rule["cls"],
-                         "decisive": rule["decisive"], "blocks": rule["blocks"], "remedy": rule["remedy"],
-                         "fallback": rule["fallback"], "label": "profile", "kw": rule["kw"]})
+            gaps.append({
+                "channel": "profile (§3 快照)",
+                "status": "withheld",
+                "cls": rule["cls"],
+                "decisive": rule["decisive"],
+                "blocks": rule["blocks"],
+                "remedy": rule["remedy"],
+                "fallback": rule["fallback"],
+                "label": "profile",
+                "kw": rule["kw"],
+            })
+    return gaps
 
-    # —— 快照内部自洽性（2026-10-09 新增）——
-    # 上面那条循环只覆盖「通道健康度」里明确报 failed 的项。还有一类失真它永远抓不到：
-    # **调用成功、内容非空、格式合法，但数值与同一份快照的基点互相矛盾**（NVDA 的 Forward EPS）。
-    # 这是铁律 26（序关系/恒等式）在「估值快照」侧的对应物，必须由独立检测器来做。
-    # ⇒ 放在这里，使每一轮、每一个标的都自动受检，而不是靠人记得跑一次。
+
+def _collect_snapshot_gaps(ticker: str, date: str) -> list[dict]:
+    """调用快照内部自洽性检测器并汇总缺口（已落地 TTM 补救副档时降级为 resolved）。"""
     try:
         from _verify_snapshot_consistency import check as _check_snapshot
-    except ImportError:  # 以包方式被导入时的回退
+    except ImportError:
         from wb_analysis._verify_snapshot_consistency import check as _check_snapshot
+    gaps: list[dict] = []
     for f in _check_snapshot(ticker, date):
         rule = RULES.get(f["label"], {})
         g = {
@@ -1042,139 +1064,206 @@ def build(ticker: str, date: str) -> dict:
                     "note": "经 SEC 已申报季报自算 TTM 交叉验证，排除了 vendor 派生口径扭曲 ⇒ 降级为「口径说明」",
                 })
         gaps.append(g)
+    return gaps
 
-    # —— 期权链 spot 与平价口径错位（2026-10-30 新增，指数/ETF 专属）——
-    #  `option_structure.div_yield_used` 是 parity 反解的股息率，
-    #  `valuation.agg_div_yield_pct` 是成分股聚合股息率。两者口径独立，
-    #  正常情况下应接近；比值 >2 或 <0.5 说明 parity 把 spot 误差吸收进了股息率
-    #  ⇒ ATM 与偏斜是在错位的 spot 上算出来的。实测 NDX 1.59% vs 0.49% = 3.24x。
+
+def _collect_option_parity_gaps(ticker: str, date: str) -> list[dict]:
+    """检查指数/ETF 证据 JSON 中的期权平价股息率与成分股聚合股息率是否背离 >2x。"""
+    jpath = EVID / f"{ticker}_{date}.json"
+    if not jpath.exists():
+        return []
     try:
-        _j = EVID / f"{ticker}_{date}.json"
-        if _j.exists():
-            _d = json.loads(_j.read_text(encoding="utf-8"))
-            _opt = _d.get("option_structure") or {}
-            _val = _d.get("valuation") or {}
-            _q_opt = _opt.get("div_yield_used")
-            _q_agg = _val.get("agg_div_yield_pct")
-            if _q_opt is not None and _q_agg is not None:
-                _q_opt_pct = float(_q_opt) * 100.0
-                _q_agg_f = float(_q_agg)
-                if _q_agg_f > 0 and _q_opt_pct > 0:
-                    _ratio = _q_opt_pct / _q_agg_f
-                    if _ratio > 2.0 or _ratio < 0.5:
-                        _rule = RULES["option_chain_parity_mismatch"]
-                        gaps.append({
-                            "channel": "option_chain_parity_mismatch",
-                            "status": "mismatch",
-                            "cls": _rule["cls"], "decisive": _rule["decisive"],
-                            "blocks": _rule["blocks"].format(
-                                q_opt=_q_opt_pct, q_agg=_q_agg_f, ratio=_ratio),
-                            "remedy": _rule["remedy"], "fallback": _rule["fallback"],
-                            "label": "option_chain_parity_mismatch",
-                            "kw": _rule["kw"],
-                            "note": f"div_yield_used={_q_opt_pct:.2f}% vs 聚合 {_q_agg_f:.2f}% = {_ratio:.2f}x",
-                        })
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+        data = json.loads(jpath.read_text(encoding="utf-8"))
+        opt = data.get("option_structure") or {}
+        val = data.get("valuation") or {}
+        q_opt = opt.get("div_yield_used")
+        q_agg = val.get("agg_div_yield_pct")
+        if q_opt is None or q_agg is None:
+            return []
+        q_opt_pct = float(q_opt) * 100.0
+        q_agg_f = float(q_agg)
+        if q_agg_f <= 0 or q_opt_pct <= 0:
+            return []
+        ratio = q_opt_pct / q_agg_f
+        if ratio > 2.0 or ratio < 0.5:
+            rule = RULES["option_chain_parity_mismatch"]
+            return [{
+                "channel": "option_chain_parity_mismatch",
+                "status": "mismatch",
+                "cls": rule["cls"],
+                "decisive": rule["decisive"],
+                "blocks": rule["blocks"].format(q_opt=q_opt_pct, q_agg=q_agg_f, ratio=ratio),
+                "remedy": rule["remedy"],
+                "fallback": rule["fallback"],
+                "label": "option_chain_parity_mismatch",
+                "kw": rule["kw"],
+                "note": f"div_yield_used={q_opt_pct:.2f}% vs 聚合 {q_agg_f:.2f}% = {ratio:.2f}x",
+            }]
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
+        log_gap(f"gap_ledger.option_parity.{jpath.name}", exc)
+    return []
 
-    # —— SEC 独立核验状态（2026-10-11 新增，O4）——
-    # `edgar_raw` 不是采集通道 ⇒ 上面两个循环都覆盖不到它（见 RULES 里的长注释）。
-    # 唯一的发射方是 `_verify_edgar_raw.py` 落的状态副档；**副档不存在时按「未执行」处理
-    # 且不产生缺口** —— 因为对指数 / ETF 这类标的 EDGAR 本就不适用，
-    # 强行报缺口会把「不适用」误报成「缺失」。
-    _sc = EVID / f"{ticker}_{date}.edgar.json"
-    if _sc.exists():
-        try:
-            _st = json.loads(_sc.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 — 副档坏掉不该阻断台账
-            _st = None
-        if _st and _st.get("status") != "verified":
-            _rule = RULES["edgar_raw"]
-            _stat = _st.get("status")
-            # status → (cls, decisive)：数字对不上是 C 类硬伤；结构性不可得是 A 类；
-            # 采集失败是 B 类（可重试）；部分缺失是 A 类但不阻断方向。
-            _cls, _dec = {
+
+def _read_sidecar_json(path: Path, tag: str) -> tuple[dict | None, str | None]:
+    """读取核验副档 JSON；损坏或非 dict 时记录 log_gap 并返回错误说明（fail-closed）。"""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        log_gap(f"gap_ledger.{tag}.{path.name}", exc)
+        return None, f"副档损坏无法解析（{type(exc).__name__}: {exc}）"
+    if not isinstance(raw, dict):
+        err = f"副档格式异常（期望 JSON object，实际 {type(raw).__name__}）"
+        log_gap(f"gap_ledger.{tag}.{path.name}", err)
+        return None, err
+    return raw, None
+
+
+def _collect_verification_sidecar_gaps(ticker: str, date: str) -> list[dict]:
+    """读取 `.edgar.json` 与 `.earnings.json` 核验副档；文件存在但损坏时按 fail-closed 登记缺口。"""
+    gaps: list[dict] = []
+
+    sc = EVID / f"{ticker}_{date}.edgar.json"
+    if sc.exists():
+        rule = RULES["edgar_raw"]
+        st, err = _read_sidecar_json(sc, "edgar_sidecar")
+        if err is not None:
+            gaps.append({
+                "channel": "edgar_raw",
+                "status": "corrupt",
+                "cls": "C",
+                "decisive": True,
+                "blocks": rule["blocks"],
+                "remedy": rule["remedy"],
+                "fallback": rule["fallback"],
+                "label": "edgar_raw",
+                "kw": rule["kw"],
+                "note": err,
+            })
+        elif st is not None and st.get("status") != "verified":
+            stat = st.get("status")
+            cls, dec = {
                 "mismatch": ("C", True),
                 "taxonomy_missing": ("A", True),
                 "partial": ("A", False),
                 "fetch_failed": ("B", False),
-            }.get(_stat, ("A", False))
+            }.get(stat, ("A", False))
             gaps.append({
-                "channel": "edgar_raw", "status": _stat,
-                "cls": _cls, "decisive": _dec,
-                "blocks": _rule["blocks"], "remedy": _rule["remedy"],
-                "fallback": _rule["fallback"], "label": "edgar_raw", "kw": _rule["kw"],
-                "note": _st.get("detail", ""),
+                "channel": "edgar_raw",
+                "status": stat,
+                "cls": cls,
+                "decisive": dec,
+                "blocks": rule["blocks"],
+                "remedy": rule["remedy"],
+                "fallback": rule["fallback"],
+                "label": "edgar_raw",
+                "kw": rule["kw"],
+                "note": st.get("detail", ""),
             })
-        elif _st:
-            # verified：登记为**已解决**，使「核验过了」在台账里也有一行可查
-            _rule = RULES["edgar_raw"]
+        elif st is not None:
             gaps.append({
-                "channel": "edgar_raw", "status": "resolved", "cls": _rule["cls"],
-                "decisive": False, "blocks": _rule["blocks"], "remedy": _rule["remedy"],
-                "fallback": _rule["fallback"], "label": "edgar_raw", "kw": _rule["kw"],
-                "resolved_by": _sc.relative_to(ROOT).as_posix(),
-                "note": _st.get("detail", ""),
+                "channel": "edgar_raw",
+                "status": "resolved",
+                "cls": rule["cls"],
+                "decisive": False,
+                "blocks": rule["blocks"],
+                "remedy": rule["remedy"],
+                "fallback": rule["fallback"],
+                "label": "edgar_raw",
+                "kw": rule["kw"],
+                "resolved_by": sc.relative_to(ROOT).as_posix(),
+                "note": st.get("detail", ""),
             })
 
-    # —— 收益质量闸门状态（2026-10-12 新增，与 edgar_raw 同族）———————
-    # Q5 是手工触发的一步，其结论原本只在终端里 ⇒ 必须由副档发射进台账，
-    # 否则「报表 PE 被浮盈抬高」这件会**改写结论方向**的事可以无声漏掉。
-    _eq = EVID / f"{ticker}_{date}.earnings.json"
-    if _eq.exists():
-        try:
-            _eqst = json.loads(_eq.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            _eqst = None
-        if _eqst and _eqst.get("status") in ("FAIL", "WARN"):
-            _rule = RULES["earnings_quality"]
-            _is_fail = _eqst.get("status") == "FAIL"
+    eq = EVID / f"{ticker}_{date}.earnings.json"
+    if eq.exists():
+        rule = RULES["earnings_quality"]
+        eqst, err = _read_sidecar_json(eq, "earnings_sidecar")
+        if err is not None:
             gaps.append({
-                "channel": "earnings_quality", "status": _eqst.get("status"),
-                "cls": _rule["cls"], "decisive": _is_fail,
-                "blocks": _rule["blocks"], "remedy": _rule["remedy"],
-                "fallback": _rule["fallback"], "label": "earnings_quality",
-                "kw": _rule["kw"], "note": _eqst.get("detail", ""),
+                "channel": "earnings_quality",
+                "status": "corrupt",
+                "cls": "C",
+                "decisive": True,
+                "blocks": rule["blocks"],
+                "remedy": rule["remedy"],
+                "fallback": rule["fallback"],
+                "label": "earnings_quality",
+                "kw": rule["kw"],
+                "note": err,
             })
-    # —— CBOE 延迟报价回退（2026-10-17 新增，CBOE 期权源接入配套）——
-    # 这一条与 `edgar_raw` / `earnings_quality` 同族：都是「**不在通道健康度里表达的**」
-    # 信息，必须由独立发射方送进台账，否则下游看不见。
-    # 为什么 case 是「有缺口」而不是「无缺口」：CBOE 回退拿的是**上一时段收盘快照**，
-    # 不是实时报价 ⇒ 期权读数与报告基准日的价格数据**旧一个交易日**，属**跨时点口径位移**。
-    # 若不在台账里出现一行，下游就会把「昨日快照」当作「此刻读数」引用 —— 这正是铁律 1/36
-    # 反复踩过的那类错误（铁律 36：期权信号会被采集时点反向改写）。
-    if info.get("cboe_fallback"):
-        _rule = RULES["CBOE_fallback_used"]
-        g = {
-            "channel": "CBOE_fallback_used", "status": "used",
-            "cls": _rule["cls"], "decisive": _rule["decisive"],
-            "blocks": _rule["blocks"], "remedy": _rule["remedy"],
-            "fallback": _rule["fallback"], "label": "CBOE_fallback_used", "kw": _rule["kw"],
-            "note": "非盘中采集 ⇒ 期权走 CBOE 官方延迟报价；"
-                    "所取 IV / 偏斜 / 期限结构为**上一时段收盘快照**（15 分钟延迟），"
-                    "与项目自建 BSM 反解口径**不可混用**。",
-        }
-        rf = _rule.get("remedy_file")
-        if rf:
-            remedy_path = EVID / f"{ticker}_{date}.{rf}"
-            if _is_remedy_valid(remedy_path):
-                g.update({
-                    "status": "resolved",
-                    "decisive": False,
-                    "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
-                    "note": "已完成期权快照时点与口径校准说明，收盘级下行保护与偏斜可用 ⇒ 降级为「口径说明」",
-                })
-        gaps.append(g)
-
-    return {"ticker": ticker, "as_of": date, "evidence": info["path"],
-            "channels_ok": info["n_ok"], "channels_total": info["n_total"],
-            "gaps": gaps,
-            "decisive_count": sum(1 for g in gaps if g["decisive"]),
-            "resolved_count": sum(1 for g in gaps if g.get("status") == "resolved"),
-            "unclassified": [g["channel"] for g in gaps if g["cls"] == "?"]}
+        elif eqst is not None and eqst.get("status") in ("FAIL", "WARN"):
+            gaps.append({
+                "channel": "earnings_quality",
+                "status": eqst.get("status"),
+                "cls": rule["cls"],
+                "decisive": eqst.get("status") == "FAIL",
+                "blocks": rule["blocks"],
+                "remedy": rule["remedy"],
+                "fallback": rule["fallback"],
+                "label": "earnings_quality",
+                "kw": rule["kw"],
+                "note": eqst.get("detail", ""),
+            })
+    return gaps
 
 
-def main() -> int:
+def _collect_cboe_fallback_gap(ticker: str, date: str, info: dict) -> list[dict]:
+    """若非盘中采集触发了 CBOE 延迟报价回退，登记跨时点口径缺口。"""
+    if not info.get("cboe_fallback"):
+        return []
+    rule = RULES["CBOE_fallback_used"]
+    g = {
+        "channel": "CBOE_fallback_used",
+        "status": "used",
+        "cls": rule["cls"],
+        "decisive": rule["decisive"],
+        "blocks": rule["blocks"],
+        "remedy": rule["remedy"],
+        "fallback": rule["fallback"],
+        "label": "CBOE_fallback_used",
+        "kw": rule["kw"],
+        "note": "非盘中采集 ⇒ 期权走 CBOE 官方延迟报价；"
+                "所取 IV / 偏斜 / 期限结构为**上一时段收盘快照**（15 分钟延迟），"
+                "与项目自建 BSM 反解口径**不可混用**。",
+    }
+    rf = rule.get("remedy_file")
+    if rf:
+        remedy_path = EVID / f"{ticker}_{date}.{rf}"
+        if _is_remedy_valid(remedy_path):
+            g.update({
+                "status": "resolved",
+                "decisive": False,
+                "resolved_by": remedy_path.relative_to(ROOT).as_posix(),
+                "note": "已完成期权快照时点与口径校准说明，收盘级下行保护与偏斜可用 ⇒ 降级为「口径说明」",
+            })
+    return [g]
+
+
+def build(ticker: str, date: str) -> dict:
+    info = parse_evidence(ticker, date)
+    if "error" in info:
+        return info
+    gaps: list[dict] = []
+    gaps.extend(_collect_text_structure_gaps(ticker, date))
+    gaps.extend(_collect_channel_gaps(ticker, date, info))
+    gaps.extend(_collect_snapshot_gaps(ticker, date))
+    gaps.extend(_collect_option_parity_gaps(ticker, date))
+    gaps.extend(_collect_verification_sidecar_gaps(ticker, date))
+    gaps.extend(_collect_cboe_fallback_gap(ticker, date, info))
+    return {
+        "ticker": ticker,
+        "as_of": date,
+        "evidence": info["path"],
+        "channels_ok": info["n_ok"],
+        "channels_total": info["n_total"],
+        "gaps": gaps,
+        "decisive_count": sum(1 for g in gaps if g["decisive"]),
+        "resolved_count": sum(1 for g in gaps if g.get("status") == "resolved"),
+        "unclassified": [g["channel"] for g in gaps if g["cls"] == "?"],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("ticker")
     ap.add_argument("date")
@@ -1184,7 +1273,7 @@ def main() -> int:
     #   导致「跑一次门禁 = 改一次台账」，resolved 状态在检查过程中被刷新。
     ap.add_argument("--no-write", action="store_true",
                     help="只计算不落盘（门禁调用时使用）")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     led = build(args.ticker, args.date)
     if "error" in led:
