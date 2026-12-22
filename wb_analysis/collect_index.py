@@ -518,6 +518,7 @@ def _collect_index_vol_proxies_section(as_of: str, ref_date: str) -> tuple[dict[
         )
         return {"vol_proxies": st}, block
     except Exception as exc:  # noqa: BLE001
+        log_gap("collect_index.vol_proxies", exc)
         return {"vol_proxies": "error"}, f"## 12. 决议日波动率与债券代理通道\n\n(不可用: {type(exc).__name__}: {exc})"
 
 
@@ -734,6 +735,7 @@ def _collect_index_cross_asset_section(as_of: str, ref_date: str) -> tuple[dict[
         )
         return sec_health, block, ca
     except Exception as exc:  # noqa: BLE001
+        log_gap("collect_index.cross_asset", exc)
         ca = {
             "error": f"{type(exc).__name__}: {exc}",
             "proxies": [],
@@ -795,6 +797,7 @@ def collect_index(as_of: str, lookback_days: int, with_news: bool, with_social: 
         breadth = compute_breadth(universe)
         health["breadth"] = "error" if breadth.get("error") else "ok"
     except Exception as exc:  # noqa: BLE001
+        log_gap("collect_index.breadth", exc)
         breadth = {"error": f"{type(exc).__name__}: {exc}"}
         health["breadth"] = "fail"
     blocks.append(_render_breadth_block(breadth))
@@ -922,7 +925,7 @@ def _write_index_artifacts(
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     os.chdir(PROJECT_ROOT)
     ap = argparse.ArgumentParser(description="指数证据采集器（不调用 LLM），支持 NDX / SPX，默认 NDX")
     ap.add_argument("--date", default=None,
@@ -936,7 +939,7 @@ def main() -> int:
     ap.add_argument("--no-news", action="store_true")
     ap.add_argument("--no-social", action="store_true")
     ap.add_argument("--top-insiders", type=int, default=12, help="聚合内部人交易的权重股数量")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     # ★ 2026-10-11（O3）：与 collect.py 同一道口径守卫（实现在 collect.py，此处不复制）
     if args.date is None:
