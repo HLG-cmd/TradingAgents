@@ -195,10 +195,13 @@ def fetch_insiders(tickers: list[str], router, workers: int = 6) -> list[dict]:
     return sorted(out, key=lambda r: -(r.get("sell_value") or 0))
 
 
-def aggregate_valuation(infos: dict[str, dict], universe: list[str]) -> dict:
-    """按市值加权聚合出指数级估值与盈利质量（调和口径）。"""
-    rows = []
-    missing = []
+_PB_BOUNDS = (0.2, 1000.0)
+_PS_BOUNDS = (0.02, 5000.0)
+
+
+def _build_constituent_rows(infos: dict[str, dict], universe: list[str]) -> tuple[list[dict], list[str]]:
+    rows: list[dict] = []
+    missing: list[str] = []
     for tk in universe:
         i = infos.get(tk) or {}
         mc = i.get("marketCap")
@@ -225,92 +228,73 @@ def aggregate_valuation(infos: dict[str, dict], universe: list[str]) -> dict:
                 "beta": i.get("beta"),
             }
         )
+    return rows, missing
 
+
+def _sector_weights(rows: list[dict], total_mc: float) -> list[tuple[str, float]]:
+    acc: dict[str, float] = {}
+    for r in rows:
+        acc[r["sector"]] = acc.get(r["sector"], 0.0) + r["marketCap"]
+    return sorted([(k, round(v / total_mc * 100, 2)) for k, v in acc.items()], key=lambda x: -x[1])
+
+
+def _harmonic_positive(rows: list[dict], key: str) -> tuple[float | None, float, list[dict], list[str]]:
+    used = [r for r in rows if isinstance(r[key], (int, float)) and r[key] and r[key] > 0]
+    excluded = [r["ticker"] for r in rows if r not in used]
+    mc_sum = sum(r["marketCap"] for r in used)
+    denom = sum(r["marketCap"] / r[key] for r in used)
+    agg = round(mc_sum / denom, 2) if denom > 0 else None
+    return agg, denom, used, excluded
+
+
+def _harmonic_bounded(rows: list[dict], key: str, lo: float, hi: float) -> tuple[float | None, float, list[str]]:
+    used = [r for r in rows if isinstance(r[key], (int, float)) and bool(r[key]) and lo <= r[key] <= hi]
+    mc_sum = sum(r["marketCap"] for r in used)
+    denom = sum(r["marketCap"] / r[key] for r in used)
+    agg = round(mc_sum / denom, 2) if denom > 0 else None
+    excluded = [
+        f"{r['ticker']}({r[key]:g})"
+        for r in rows
+        if isinstance(r.get(key), (int, float)) and r[key] and not (lo <= r[key] <= hi)
+    ]
+    return agg, denom, excluded
+
+
+def _weighted_avg(rows: list[dict], key: str, *, as_pct: bool = True) -> float | None:
+    vals = [(r["marketCap"], r[key]) for r in rows if isinstance(r[key], (int, float))]
+    if not vals:
+        return None
+    tot = sum(w for w, _ in vals)
+    if not tot:
+        return None
+    v = sum(w * x for w, x in vals) / tot
+    return round(v * 100, 2) if as_pct else round(v, 2)
+
+
+def _median_metric(rows: list[dict], key: str, *, as_pct: bool = True) -> float | None:
+    vals = [r[key] for r in rows if isinstance(r[key], (int, float))]
+    if not vals:
+        return None
+    v = float(statistics.median(vals))
+    return round(v * 100, 2) if as_pct else round(v, 2)
+
+
+def aggregate_valuation(infos: dict[str, dict], universe: list[str]) -> dict:
+    """按市值加权聚合出指数级估值与盈利质量（调和口径）。"""
+    rows, missing = _build_constituent_rows(infos, universe)
     if not rows:
         return {"error": "无有效成分股基本面数据"}
 
     total_mc = sum(r["marketCap"] for r in rows)
-
-    def _sector_sum():
-        acc: dict[str, float] = {}
-        for r in rows:
-            acc[r["sector"]] = acc.get(r["sector"], 0.0) + r["marketCap"]
-        return sorted(
-            [(k, round(v / total_mc * 100, 2)) for k, v in acc.items()],
-            key=lambda x: -x[1],
-        )
-
-    # --- 盈利型聚合：净利润 = 市值 / PE（仅取 PE > 0 的公司）---
-    earn = [r for r in rows if isinstance(r["pe"], (int, float)) and r["pe"] and r["pe"] > 0]
-    excl_pe = [r["ticker"] for r in rows if r not in earn]
-    mc_earn = sum(r["marketCap"] for r in earn)
-    net_income = sum(r["marketCap"] / r["pe"] for r in earn)
-    agg_pe = round(mc_earn / net_income, 2) if net_income > 0 else None
-
-    # --- 前瞻口径 ---
-    fwd = [r for r in rows if isinstance(r["fpe"], (int, float)) and r["fpe"] and r["fpe"] > 0]
-    mc_fwd = sum(r["marketCap"] for r in fwd)
-    fwd_income = sum(r["marketCap"] / r["fpe"] for r in fwd)
-    agg_fpe = round(mc_fwd / fwd_income, 2) if fwd_income > 0 else None
-
-    PB_MIN, PB_MAX = 0.2, 1000.0
-    PS_MIN, PS_MAX = 0.02, 5000.0
-
-    def _ratio_ok(v, lo, hi) -> bool:
-        return isinstance(v, (int, float)) and bool(v) and lo <= v <= hi
-
-    bv = [r for r in rows if _ratio_ok(r["pb"], PB_MIN, PB_MAX)]
-    mc_bv = sum(r["marketCap"] for r in bv)
-    book = sum(r["marketCap"] / r["pb"] for r in bv)
-    agg_pb = round(mc_bv / book, 2) if book > 0 else None
-
-    rev = [r for r in rows if _ratio_ok(r["ps"], PS_MIN, PS_MAX)]
-    mc_rev = sum(r["marketCap"] for r in rev)
-    revenue = sum(r["marketCap"] / r["ps"] for r in rev)
-    agg_ps = round(mc_rev / revenue, 2) if revenue > 0 else None
-
-    excl_pb = [
-        f"{r['ticker']}({r['pb']:g})" for r in rows
-        if isinstance(r.get("pb"), (int, float)) and r["pb"]
-        and not (PB_MIN <= r["pb"] <= PB_MAX)
-    ]
-    excl_ps = [
-        f"{r['ticker']}({r['ps']:g})" for r in rows
-        if isinstance(r.get("ps"), (int, float)) and r["ps"]
-        and not (PS_MIN <= r["ps"] <= PS_MAX)
-    ]
+    agg_pe, net_income, earn, excl_pe = _harmonic_positive(rows, "pe")
+    agg_fpe, _fwd_income, _fwd, _ = _harmonic_positive(rows, "fpe")
+    agg_pb, book, excl_pb = _harmonic_bounded(rows, "pb", *_PB_BOUNDS)
+    agg_ps, revenue, excl_ps = _harmonic_bounded(rows, "ps", *_PS_BOUNDS)
 
     agg_roe = round(net_income / book * 100, 2) if book > 0 else None
     agg_net_margin = round(net_income / revenue * 100, 2) if revenue > 0 else None
-
     div_sum = sum(r["marketCap"] * (r["div_yield"] / 100.0) for r in rows if isinstance(r["div_yield"], (int, float)))
     agg_div = round(div_sum / total_mc * 100, 2)
-
-    def _wavg(key, as_pct=True):
-        vals = [(r["marketCap"], r[key]) for r in rows if isinstance(r[key], (int, float))]
-        if not vals:
-            return None
-        tot = sum(w for w, _ in vals)
-        if not tot:
-            return None
-        v = sum(w * x for w, x in vals) / tot
-        return round(v * 100, 2) if as_pct else round(v, 2)
-
-    def _median(key, as_pct=True):
-        vals = [r[key] for r in rows if isinstance(r[key], (int, float))]
-        if not vals:
-            return None
-        v = float(statistics.median(vals))
-        return round(v * 100, 2) if as_pct else round(v, 2)
-
-    agg_rev_growth = _wavg("rev_growth")
-    agg_eps_growth = _wavg("eps_growth")
-    agg_gross = _wavg("gross_margin")
-    agg_op = _wavg("op_margin")
-    agg_beta = _wavg("beta", as_pct=False)
-    med_rev_growth = _median("rev_growth")
-    med_eps_growth = _median("eps_growth")
-    med_beta = _median("beta", as_pct=False)
 
     by_mc = sorted(rows, key=lambda r: -r["marketCap"])
     top10 = by_mc[:10]
@@ -329,21 +313,21 @@ def aggregate_valuation(infos: dict[str, dict], universe: list[str]) -> dict:
         "agg_ps": agg_ps,
         "agg_roe_pct": agg_roe,
         "agg_net_margin_pct": agg_net_margin,
-        "agg_gross_margin_pct": agg_gross,
-        "agg_op_margin_pct": agg_op,
+        "agg_gross_margin_pct": _weighted_avg(rows, "gross_margin"),
+        "agg_op_margin_pct": _weighted_avg(rows, "op_margin"),
         "agg_div_yield_pct": agg_div,
-        "agg_rev_growth_pct": agg_rev_growth,
-        "agg_eps_growth_pct": agg_eps_growth,
-        "agg_rev_growth_median_pct": med_rev_growth,
-        "agg_eps_growth_median_pct": med_eps_growth,
-        "agg_beta": agg_beta,
-        "median_beta": med_beta,
+        "agg_rev_growth_pct": _weighted_avg(rows, "rev_growth"),
+        "agg_eps_growth_pct": _weighted_avg(rows, "eps_growth"),
+        "agg_rev_growth_median_pct": _median_metric(rows, "rev_growth"),
+        "agg_eps_growth_median_pct": _median_metric(rows, "eps_growth"),
+        "agg_beta": _weighted_avg(rows, "beta", as_pct=False),
+        "median_beta": _median_metric(rows, "beta", as_pct=False),
         "earnings_yield_pct": round(100.0 / agg_pe, 2) if agg_pe else None,
         "excluded_pe_tickers": excl_pe,
         "excluded_pb_range": excl_pb,
         "excluded_ps_range": excl_ps,
         "n_pe_used": len(earn),
-        "sector_weights": _sector_sum(),
+        "sector_weights": _sector_weights(rows, total_mc),
         "top10_by_weight": [
             {
                 "ticker": r["ticker"],

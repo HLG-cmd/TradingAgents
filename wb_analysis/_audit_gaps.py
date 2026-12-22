@@ -154,152 +154,186 @@ def audit_macro(md: str, as_of: str) -> list[dict]:
     return out
 
 
-def audit_options(md: str) -> list[dict]:
-    """审计期权通道：区分「无报价」(A) 与「闸门阈值设错」(B)。"""
+def _extract_section_13(md: str) -> str:
+    m = re.search(r"^##\s*13\..*$", md, re.M)
+    if not m:
+        return ""
+    nxt = re.search(r"^##\s+\S", md[m.end():], re.M)
+    return md[m.end(): m.end() + (nxt.start() if nxt else len(md))]
+
+
+def _probe_qqq_option_chain() -> dict:
+    """探查 QQQ 前 6 个到期日的双边报价、成交新鲜度与近 10% OTM put IV。"""
     import numpy as np
     import pandas as pd
     import yfinance as yf
 
-    out = []
-    blk13 = ""
-    m = re.search(r"^##\s*13\..*$", md, re.M)
-    if m:
-        nxt = re.search(r"^##\s+\S", md[m.end():], re.M)
-        blk13 = md[m.end(): m.end() + (nxt.start() if nxt else len(md))]
-
-    iv_blocked = "IV 与偏斜本次不可用" in blk13
-    oi_flagged = "OI 口径不可信" in blk13 or "P/C(OI)" not in blk13
-
-    # 重新探一次 QQQ 期权链，数「有双边报价」的合约
     quoted_total = 0
     total_contracts = 0
     put_ivs: list[float] = []
-    fresh_put_ivs: list[float] = []   # ★ 仅统计「成交日新鲜」的 put IV
-    newest_age_days = None            # ★ 全链最新一笔成交距今多少天
-    try:
-        tk = yf.Ticker("QQQ")
-        spot = float(tk.history(period="3d")["Close"].iloc[-1])
-        for exp in list(tk.options)[:6]:
-            ch = tk.option_chain(exp)
-            for df in (ch.calls, ch.puts):
-                d = df.copy()
-                for c in ("bid", "ask", "impliedVolatility"):
-                    if c not in d.columns:
-                        d[c] = np.nan
-                    d[c] = pd.to_numeric(d[c], errors="coerce")
-                quoted_total += int(((d["bid"] > 0) & (d["ask"] > 0)).sum())
-                total_contracts += len(d)
+    fresh_put_ivs: list[float] = []
+    newest_age_days: float | None = None
 
-            # 计算该到期日全部合约的 lastTradeDate 新鲜度
-            ages: list[float] = []
-            for df in (ch.calls, ch.puts):
-                if "lastTradeDate" not in df.columns:
-                    continue
-                ltd = pd.to_datetime(df["lastTradeDate"], errors="coerce", utc=True)
-                now = pd.Timestamp.now(tz="UTC")
-                ages += [float((now - t).total_seconds() / 86400)
-                         for t in ltd.dropna().tolist()]
-            if ages:
-                a = min(ages)
-                newest_age_days = a if newest_age_days is None else min(newest_age_days, a)
+    tk = yf.Ticker("QQQ")
+    spot = float(tk.history(period="3d")["Close"].iloc[-1])
+    for exp in list(tk.options)[:6]:
+        ch = tk.option_chain(exp)
+        for df in (ch.calls, ch.puts):
+            d = df.copy()
+            for c in ("bid", "ask", "impliedVolatility"):
+                if c not in d.columns:
+                    d[c] = np.nan
+                d[c] = pd.to_numeric(d[c], errors="coerce")
+            quoted_total += int(((d["bid"] > 0) & (d["ask"] > 0)).sum())
+            total_contracts += len(d)
 
-            p = ch.puts.copy()
-            p["impliedVolatility"] = pd.to_numeric(p["impliedVolatility"], errors="coerce")
-            if "lastTradeDate" in p.columns:
-                p["_age"] = (pd.Timestamp.now(tz="UTC")
-                             - pd.to_datetime(p["lastTradeDate"], errors="coerce", utc=True)
-                             ).dt.total_seconds() / 86400
-            else:
-                p["_age"] = np.nan
-            base = ((p["bid"] > 0) & (p["ask"] > 0) & (p["impliedVolatility"] > 0)
-                    & ((p["strike"] - spot * 0.9).abs() < spot * 0.06))
-            put_ivs += [float(v) for v in p.loc[base, "impliedVolatility"].tolist()]
-            # ★ 关键：叠加新鲜度过滤（阈值取自 `wb_analysis/_thresholds.py`，与 collect_index 同源）
-            fresh = base & (p["_age"] <= MAX_QUOTE_AGE_DAYS)
-            fresh_put_ivs += [float(v) for v in p.loc[fresh, "impliedVolatility"].tolist()]
-    except Exception as exc:  # noqa: BLE001
-        out.append({"channel": "etf:option_iv", "verdict": "A",
-                    "note": f"审计时无法取期权链：{type(exc).__name__}: {exc}"})
-        return out
+        ages: list[float] = []
+        now = pd.Timestamp.now(tz="UTC")
+        for df in (ch.calls, ch.puts):
+            if "lastTradeDate" not in df.columns:
+                continue
+            ltd = pd.to_datetime(df["lastTradeDate"], errors="coerce", utc=True)
+            ages += [float((now - t).total_seconds() / 86400) for t in ltd.dropna().tolist()]
+        if ages:
+            a = min(ages)
+            newest_age_days = a if newest_age_days is None else min(newest_age_days, a)
 
-    # 真实波动率基准：用 VXN 历史中位数与 QQQ 已实现波动率双重对照
-    real_vol_note = ""
+        p = ch.puts.copy()
+        p["impliedVolatility"] = pd.to_numeric(p["impliedVolatility"], errors="coerce")
+        if "lastTradeDate" in p.columns:
+            p["_age"] = (
+                now - pd.to_datetime(p["lastTradeDate"], errors="coerce", utc=True)
+            ).dt.total_seconds() / 86400
+        else:
+            p["_age"] = np.nan
+        base = (
+            (p["bid"] > 0)
+            & (p["ask"] > 0)
+            & (p["impliedVolatility"] > 0)
+            & ((p["strike"] - spot * 0.9).abs() < spot * 0.06)
+        )
+        put_ivs += [float(v) for v in p.loc[base, "impliedVolatility"].tolist()]
+        fresh = base & (p["_age"] <= MAX_QUOTE_AGE_DAYS)
+        fresh_put_ivs += [float(v) for v in p.loc[fresh, "impliedVolatility"].tolist()]
+
+    return {
+        "quoted_total": quoted_total,
+        "total_contracts": total_contracts,
+        "put_ivs": put_ivs,
+        "fresh_put_ivs": fresh_put_ivs,
+        "newest_age_days": newest_age_days,
+    }
+
+
+def _fetch_vxn_benchmark_note() -> str:
+    """拉取 ^VXN 近两年区间作为波动率对照说明（失败降级并留痕）。"""
+    import yfinance as yf
+
     try:
         vxn = yf.Ticker("^VXN").history(period="2y")["Close"]
-        real_vol_note = (f"参照 VXN 近两年区间 {float(vxn.min()):.2f}~{float(vxn.max()):.2f}"
-                         f"（中位 {float(vxn.median()):.2f}）")
+        return (
+            f"参照 VXN 近两年区间 {float(vxn.min()):.2f}~{float(vxn.max()):.2f}"
+            f"（中位 {float(vxn.median()):.2f}）"
+        )
     except Exception as exc:  # noqa: BLE001 — VXN 对照基准可选，失败降级留痕
         log_gap("audit_gaps.vxn_benchmark", exc)
+        return ""
 
+
+def _classify_option_iv(iv_blocked: bool, stats: dict, real_vol_note: str) -> dict:
+    """按「先新鲜度、再数值」顺序给出期权 IV 缺口分级（A / B / OK）。"""
+    import numpy as np
+
+    quoted_total = stats["quoted_total"]
+    total_contracts = stats["total_contracts"]
+    put_ivs = stats["put_ivs"]
+    fresh_put_ivs = stats["fresh_put_ivs"]
+    newest_age_days = stats["newest_age_days"]
     quote_ratio = quoted_total / total_contracts if total_contracts else 0.0
     age_txt = f"{newest_age_days:.1f}" if newest_age_days is not None else "未知"
 
-    # ★★ 判定顺序：**先看新鲜度，再看数值**（2026-09-17 血泪教训）
-    # 首版此函数只检查 bid/ask>0 与 IV 量级，于是把 170 张**陈旧 60+ 天**的报价
-    # 误判为「B 类阈值误伤」，进而得出「数据可得、是闸门设错」的错误结论。
-    # 事实是：yfinance 对 QQQ 全链的报价整体陈旧（最新成交距今 16.9 天），
-    # 合格样本 0 个。**数值落在合理区间 ≠ 数据可用**，必须先过时间戳闸门。
     if newest_age_days is not None and newest_age_days > MAX_QUOTE_AGE_DAYS and not fresh_put_ivs:
-        out.append({
+        return {
             "channel": "etf:option_iv",
             "evidence": "已在证据包中被屏蔽" if iv_blocked else "证据包中有值",
-            "upstream_now": (f"有双边报价合约占比 {quote_ratio:.1%}，"
-                             f"但**最新一笔成交距今 {age_txt} 天**，"
-                             f"合格（≤{MAX_QUOTE_AGE_DAYS:.0f} 天）样本 0 个"),
+            "upstream_now": (
+                f"有双边报价合约占比 {quote_ratio:.1%}，"
+                f"但**最新一笔成交距今 {age_txt} 天**，"
+                f"合格（≤{MAX_QUOTE_AGE_DAYS:.0f} 天）样本 0 个"
+            ),
             "verdict": "A",
-            "note": (f"**根因是采集时点落在盘前/盘后，不是数据源缺陷。** "
-                     f"共 {quoted_total} 个合约有合法双边报价，但逐笔核查 `lastTradeDate` 后，"
-                     f"最新成交距今仍有 {age_txt} 天（阈值 {MAX_QUOTE_AGE_DAYS:.0f} 天）。"
-                     f"数「有 {len(put_ivs)} 张 put IV 且中位看似正常」是**陷阱**——"
-                     f"陈旧报价的中间价常低于当前内在价值，反解出的 IV 可达 145%~252%。"
-                     f"⇒ **本次期权维度不可引用，声明缺口是正确的。**"
-                     f"★ 修复方向：**改在美东 09:30–16:00 盘中重新采集**"
-                     f"（实测盘中最新成交距今 0.01 天，等级可达 FULL）。"
-                     f"替代读数见 §12 的 VIX/VXN（{real_vol_note}）。"),
-        })
-    elif fresh_put_ivs:
+            "note": (
+                f"**根因是采集时点落在盘前/盘后，不是数据源缺陷。** "
+                f"共 {quoted_total} 个合约有合法双边报价，但逐笔核查 `lastTradeDate` 后，"
+                f"最新成交距今仍有 {age_txt} 天（阈值 {MAX_QUOTE_AGE_DAYS:.0f} 天）。"
+                f"数「有 {len(put_ivs)} 张 put IV 且中位看似正常」是**陷阱**——"
+                f"陈旧报价的中间价常低于当前内在价值，反解出的 IV 可达 145%~252%。"
+                f"⇒ **本次期权维度不可引用，声明缺口是正确的。**"
+                f"★ 修复方向：**改在美东 09:30–16:00 盘中重新采集**"
+                f"（实测盘中最新成交距今 0.01 天，等级可达 FULL）。"
+                f"替代读数见 §12 的 VIX/VXN（{real_vol_note}）。"
+            ),
+        }
+    if fresh_put_ivs:
         med = float(np.median(fresh_put_ivs)) * 100
-        # ★★ 判定分级（2026-09-17 二次修正）：
-        # 数据新鲜 ≠ 一定有问题。若**证据包本身也已标记为可用**，
-        # 说明采集器与闸门都工作正常，应当判 **OK**，而不是报「阈值过严」。
-        # 首版无论证据包状态如何都判 B 类，会在一切正常时持续误报。
         if iv_blocked:
-            out.append({
+            return {
                 "channel": "etf:option_iv",
                 "evidence": "已在证据包中被屏蔽",
                 "upstream_now": f"抽查到 {len(fresh_put_ivs)} 张**新鲜** put IV，中位 {med:.1f}%",
                 "verdict": "B",
-                "note": (f"数据**可得且新鲜**（中位 IV {med:.1f}%，{real_vol_note}；"
-                         f"最新成交距今 {age_txt} 天），但证据包写的是「不可用」"
-                         f"⇒ **闸门阈值过严或采集时点不对，请检查采集器**。"),
-            })
-        else:
-            out.append({
-                "channel": "etf:option_iv",
-                "evidence": "证据包中有值",
-                "upstream_now": f"{len(fresh_put_ivs)} 张**新鲜** put IV，中位 {med:.1f}%",
-                "verdict": "OK",
-                "note": (f"**数据可用且证据包已正确收录。** "
-                         f"中位 IV {med:.1f}%，{real_vol_note}；"
-                         f"最新成交距今 {age_txt} 天，合格样本 {len(fresh_put_ivs)} 个。"
-                         f"（此前提下的 `in_session` 时点闸门与新鲜度闸门均通过。）"),
-            })
-    else:
-        out.append({
+                "note": (
+                    f"数据**可得且新鲜**（中位 IV {med:.1f}%，{real_vol_note}；"
+                    f"最新成交距今 {age_txt} 天），但证据包写的是「不可用」"
+                    f"⇒ **闸门阈值过严或采集时点不对，请检查采集器**。"
+                ),
+            }
+        return {
             "channel": "etf:option_iv",
-            "evidence": "已在证据包中被屏蔽" if iv_blocked else "证据包中有值",
-            "upstream_now": f"抽查的到期日无有效双边报价（有报价合约占比 {quote_ratio:.1%}）",
-            "verdict": "A",
-            "note": ("采集窗口内确实没有双边报价（yfinance 的 bid/ask 为 0），"
-                     "IV 由过期 lastPrice 反解故为垃圾值。**这是真实不可得**，"
-                     f"声明缺口是正确的。替代读数见 §12 的 VIX/VXN（{real_vol_note}）。"),
-        })
+            "evidence": "证据包中有值",
+            "upstream_now": f"{len(fresh_put_ivs)} 张**新鲜** put IV，中位 {med:.1f}%",
+            "verdict": "OK",
+            "note": (
+                f"**数据可用且证据包已正确收录。** "
+                f"中位 IV {med:.1f}%，{real_vol_note}；"
+                f"最新成交距今 {age_txt} 天，合格样本 {len(fresh_put_ivs)} 个。"
+                f"（此前提下的 `in_session` 时点闸门与新鲜度闸门均通过。）"
+            ),
+        }
+    return {
+        "channel": "etf:option_iv",
+        "evidence": "已在证据包中被屏蔽" if iv_blocked else "证据包中有值",
+        "upstream_now": f"抽查的到期日无有效双边报价（有报价合约占比 {quote_ratio:.1%}）",
+        "verdict": "A",
+        "note": (
+            "采集窗口内确实没有双边报价（yfinance 的 bid/ask 为 0），"
+            "IV 由过期 lastPrice 反解故为垃圾值。**这是真实不可得**，"
+            f"声明缺口是正确的。替代读数见 §12 的 VIX/VXN（{real_vol_note}）。"
+        ),
+    }
 
+
+def audit_options(md: str) -> list[dict]:
+    """审计期权通道：区分「无报价」(A) 与「闸门阈值设错」(B)。"""
+    blk13 = _extract_section_13(md)
+    iv_blocked = "IV 与偏斜本次不可用" in blk13
+    oi_flagged = "OI 口径不可信" in blk13 or "P/C(OI)" not in blk13
+
+    try:
+        stats = _probe_qqq_option_chain()
+    except Exception as exc:  # noqa: BLE001
+        return [{"channel": "etf:option_iv", "verdict": "A", "note": f"审计时无法取期权链：{type(exc).__name__}: {exc}"}]
+
+    real_vol_note = _fetch_vxn_benchmark_note()
+    out = [_classify_option_iv(iv_blocked, stats, real_vol_note)]
     if oi_flagged:
         out.append({
-            "channel": "etf:option_oi", "verdict": "A",
-            "note": ("OI 在无报价时段口径不稳（同一到期日跨采集相差约 400 倍）。"
-                     "**已由 oi_note 显式标注为不可引用**，P/C(Vol) 口径不受影响。"),
+            "channel": "etf:option_oi",
+            "verdict": "A",
+            "note": (
+                "OI 在无报价时段口径不稳（同一到期日跨采集相差约 400 倍）。"
+                "**已由 oi_note 显式标注为不可引用**，P/C(Vol) 口径不受影响。"
+            ),
         })
     return out
 
@@ -330,12 +364,12 @@ def audit_series(md: str, as_of: str) -> list[dict]:
     return out
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="数据缺口审计")
     ap.add_argument("ticker")
     ap.add_argument("as_of")
     ap.add_argument("--json", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     md = _load_evidence(args.ticker, args.as_of)
     findings: list[dict] = []
