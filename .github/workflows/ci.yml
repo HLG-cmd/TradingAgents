@@ -33,8 +33,8 @@ jobs:
           echo "SEC_USER_AGENT=CI_Runner ci_runner@example.com" >> .env
       - name: Run test suite (with coverage on py3.12)
         if: matrix.python-version == '3.12'
-        # 仅单版本采集分支覆盖率以降低矩阵开销；2026-12-23 实测 65%，水位线留 2pp 跨平台余量
-        run: pytest -q --cov=tradingagents --cov=quant --cov=wb_analysis --cov-report=term-missing --cov-fail-under=63
+        # 仅单版本采集分支覆盖率以降低矩阵开销；2026-12-23 实测 71%，水位线留 2pp 跨平台余量
+        run: pytest -q --cov=tradingagents --cov=quant --cov=wb_analysis --cov-report=term-missing --cov-fail-under=69
       - name: Run test suite
         if: matrix.python-version != '3.12'
         run: pytest -q

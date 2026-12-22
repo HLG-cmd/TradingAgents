@@ -709,7 +709,12 @@ BASELINE_K = "not DeepSeekLive"
 #   · `tests/test_wb_collect_unit.py` +10（修复 collect.py 周末盘前误判与骨架 CRLF、补通道降级 log_gap，38% → 80%）；
 #   · `tests/test_wb_index_options_unit.py` +7（index_options.py BSM/波动率/跨资产离线单测，43% → 77%）；
 #   · `tests/test_wb_hk_and_verify_report_unit.py` +5（拆解 collect_hk_index::main 与 _verify_report::main，10% → 90% / 85%）。
-BASELINE_PASSED = 1905
+# 2026-12-23（第十九笔）：1905 → 1933（封存安全/指数采集与审计/量化回测与选股专项，+28 项）：
+#   · `tests/test_wb_seal_run_unit.py` +10（修复 unseal Zip Slip 与读错假绿、抽 _diff_archive_against_groups，33% → 87%）；
+#   · `tests/test_wb_index_val_and_audit_gaps_unit.py` +6（拆解 aggregate_valuation 与 audit_options，55%→99% / 39%→94%）；
+#   · `tests/test_wb_collect_index_unit.py` +6（collect_index.py 补 log_gap 与全链路离线单测，29% → 94%）；
+#   · `tests/quant/test_quant_pipeline_unit.py` +6（修复 fundamental_backtest 分组价差列名 bug、清零 quant/ 全部 4 个超长函数，11%~71% → 84%~88%）。
+BASELINE_PASSED = 1933
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
@@ -1028,7 +1033,10 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 14  # 2026-12-23（第三笔）：拆解 collect_hk_index::main（196 行）与 _verify_report::main（149 行），
+LONG_FUNC_BUDGET = 8   # 2026-12-23（第四笔）：拆解 index_valuation::aggregate_valuation、_audit_gaps::audit_options
+                       #   及 quant/ 全部 4 个超长函数（smart_screener::main、fundamental_backtest::main、
+                       #   factor_backtest::watch_report、screener_engine::run_quant_screening），预算 14 → 8。
+                       # 2026-12-23（第三笔）：拆解 collect_hk_index::main（196 行）与 _verify_report::main（149 行），
                        #   预算 16 → 14。
                        # 2026-12-23（第二笔）：拆解核心门禁/台账/收益质量/渲染 6 个超长函数
                        #   （_precheck::main/intraday_caliber_check、_gap_ledger::build、
