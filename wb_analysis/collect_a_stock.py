@@ -412,28 +412,9 @@ def _md_macro_health(ctx: dict) -> list[str]:
     return out
 
 
-def collect_a_stock(ticker: str, date: str) -> int:
-    wcode = map_wcode(ticker)
-
-    # ★ 2026-10-26：**盘中闸门**（与 collect_a_etf.py 共用 `_caliber_gate`）。
-    #   本文件此前存在与 A 股 ETF 侧完全相同的缺陷（硬写「已正常收盘」+ 无闸门），
-    #   只是尚未在盘中跑过 —— 属潜伏 bug。逻辑与事故记录见 `_caliber_gate` docstring。
-    dec = _caliber_gate.resolve(date, market="A")
-    intraday_snapshot = ""
-    if dec.is_intraday:
-        intraday_snapshot = run_westock(["quote", wcode])
-        print(f"  ⚠️⚠️ 盘中闸门：{dec.now_local:%H:%M} CST 尚未收盘，"
-              f"指标基准日 {dec.requested_date} → {dec.effective_date}")
-    date = dec.effective_date
-
-    print(f"[A股个股采集] {ticker} (westock: {wcode}) 基准日: {date}")
-
-    if not WESTOCK.exists():
-        print(f"  ✗ westock 不存在: {WESTOCK}")
-        return 1
-
-    # 1. 采集 westock 原始数据
-    tasks = [
+def _westock_tasks(wcode: str, date: str) -> list[tuple[str, list[str]]]:
+    """westock 采集任务表（纯函数）。"""
+    return [
         ("quote", ["quote", wcode, "--date", date]),
         ("kline", ["kline", wcode, "--period", "day", "--end", date, "--limit", "260"]),
         ("technical", ["technical", wcode, "--date", date]),
@@ -455,13 +436,63 @@ def collect_a_stock(ticker: str, date: str) -> int:
         ("macro_yield", ["macro", "indicator", "cn_yield_curve"]),
     ]
 
-    raw_westock: dict[str, str] = {}
-    for name, cmd in tasks:
-        raw_westock[name] = run_westock(cmd)
-        status = "✓" if ok_of(raw_westock[name]) else "✗"
-        print(f"  {status} westock:{name:18} {len(raw_westock[name])} 字符")
 
-    # 2. 采集 TradingAgents 核心通道 (yfinance)
+def _parse_core_tables(raw_westock: dict[str, str]) -> tuple[dict, dict, dict, dict, list, list[str]]:
+    """解析 quote/technical/chip/fund_flow 与 K 线表（纯函数）。"""
+    def tbl(key: str) -> tuple[list[str], list[list[str]]]:
+        return parse_md_table(raw_westock.get(key, ""))
+
+    qh, qb = tbl("quote")
+    quote = dict(zip(qh, qb[0])) if qh and qb else {}
+    th, tb = tbl("technical")
+    technical = dict(zip(th, tb[0])) if th and tb else {}
+    ch, cb = tbl("chip")
+    chip = dict(zip(ch, cb[0])) if ch and cb else {}
+    fh, fb = tbl("fund_flow")
+    fund_flow = dict(zip(fh, fb[0])) if fh and fb else {}
+
+    kh, kb = tbl("kline")
+    bars_lines: list[str] = []
+    # kline 表头: ['date', 'open', 'last', 'high', 'low', 'volume', ...]，新到旧排列；
+    # `_derive_stock` 期望旧到新（升序），末尾为最新交易日。
+    for row in reversed(kb):
+        if len(row) >= 6:
+            d_val = row[0]
+            o_val = f"{float(row[1]):.2f}"
+            c_val = f"{float(row[2]):.2f}"
+            h_val = f"{float(row[3]):.2f}"
+            l_val = f"{float(row[4]):.2f}"
+            v_val = str(int(float(row[5])))
+            bars_lines.append(f"{d_val} {o_val} {h_val} {l_val} {c_val} {v_val}")
+    return quote, technical, chip, fund_flow, kb, bars_lines
+
+
+def _resolve_52w_extrema(quote: dict, kb: list) -> tuple[float | None, float | None, str | None]:
+    """52 周高低：优先 quote 字段，缺失时由 K 线自算；返回 (high, low, 提示行)（纯函数）。"""
+    high_52w = fnum(quote.get("high_52week"), None)
+    low_52w = fnum(quote.get("low_52week"), None)
+    note: str | None = None
+    if (high_52w is None or low_52w is None) and kb:
+        # 次新股（如 688836）K 线不足 250 根 ⇒ 按实际根数取窗口并声明"上市以来"。
+        win = kb[-250:]
+        try:
+            # 次新股 K 线里存在 open/high/low = 0 的占位行，若不过滤会把低点算成 0。
+            highs = [float(r[3]) for r in win if float(r[3] or 0) > 0]
+            lows = [float(r[4]) for r in win if float(r[4] or 0) > 0]
+            if highs and lows:
+                high_52w = max(highs)
+                low_52w = min(lows)
+                note = (f"  ℹ 52周高低由 K 线自算（有效 {len(highs)} 行 / 共 {len(win)} 行）: "
+                        f"高 {high_52w} / 低 {low_52w}")
+            else:
+                note = "  ⚠ K 线无有效高低价行，52周高低留空"
+        except (IndexError, ValueError, TypeError) as e:
+            note = f"  ⚠ 52周高低自算失败: {e}"
+    return high_52w, low_52w, note
+
+
+def _collect_vendor_channels(ticker: str, date: str) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """采集 TradingAgents 内置层通道（网络IO；返回 raw_vendor / tech_series / commodity）。"""
     raw_vendor: dict[str, str] = {}
     tech_series: dict[str, str] = {}
 
@@ -510,179 +541,56 @@ def collect_a_stock(ticker: str, date: str) -> int:
     commodity_data: dict[str, str] = {}
     for c_sym, c_name in (("GC=F", "COMEX黄金期货主力"), ("HG=F", "COMEX铜期货主力")):
         try:
-            c_df = route_to_vendor("get_stock_data", symbol=c_sym, start_date="2026-10-01", end_date="2026-10-17")
-            commodity_data[c_sym] = c_df
+            commodity_data[c_sym] = route_to_vendor(
+                "get_stock_data", symbol=c_sym, start_date="2026-10-01", end_date="2026-10-17"
+            )
             print(f"  ✓ commodity:{c_sym} ({c_name})")
         except Exception as e:  # noqa: BLE001
             log_gap("vendor.get_stock_data", e)
             commodity_data[c_sym] = f"(商品行情提取失败: {e})"
             print(f"  ✗ commodity:{c_sym} ({c_name}): {e}")
+    return raw_vendor, tech_series, commodity_data
 
-    # 3. 解析核心结构体
-    def tbl(key: str) -> tuple[list[str], list[list[str]]]:
-        return parse_md_table(raw_westock.get(key, ""))
 
-    qh, qb = tbl("quote")
-    quote = dict(zip(qh, qb[0])) if qh and qb else {}
-    th, tb = tbl("technical")
-    technical = dict(zip(th, tb[0])) if th and tb else {}
-    ch, cb = tbl("chip")
-    chip = dict(zip(ch, cb[0])) if ch and cb else {}
-    fh, fb = tbl("fund_flow")
-    fund_flow = dict(zip(fh, fb[0])) if fh and fb else {}
-
-    # 解析 K 线表
-    kh, kb = tbl("kline")
-    bars_lines: list[str] = []
-    # kline 表头: ['date', 'open', 'last', 'high', 'low', 'volume', 'amount', 'exchange', 'change_pct']
-    # 注意：westock kline 是新到旧排列，_derive_stock 期望旧到新（升序），末尾为最新交易日
-    for row in reversed(kb):
-        if len(row) >= 6:
-            d_val = row[0]
-            o_val = f"{float(row[1]):.2f}"
-            c_val = f"{float(row[2]):.2f}"
-            h_val = f"{float(row[3]):.2f}"
-            l_val = f"{float(row[4]):.2f}"
-            v_val = str(int(float(row[5])))
-            bars_lines.append(f"{d_val} {o_val} {h_val} {l_val} {c_val} {v_val}")
-
-    latest_close = fnum(quote.get("price"), None)
-    bars_count = len(kb) if kb else 260
-    ret_5d = fnum(quote.get("chg_5d"), None)
-    ret_10d = fnum(quote.get("chg_10d"), None)
-    ret_20d = fnum(quote.get("chg_20d"), None)
-    ret_60d = fnum(quote.get("chg_60d"), None)
-    # ★ 2026-10-20 修（**真实数据缺口**）：此前 high_52w/low_52w 是**硬编码**的
-    #   44.94 / 24.42（紫金矿业的值），任何其他标的采集时都会照抄 ⇒ 52 周区间
-    #   与现价完全矛盾（实测 688836：现价 495.92 而区间 [24.42, 44.94]）。
-    #   ⚠️ 关键实测（2026-10-20）：westock `quote` 在**带 --date 查历史日**时
-    #   **不返回** high_52week / low_52week（只有不带 --date 的实时快照才有）。
-    #   ⇒ 正确做法：**优先取 quote 字段；缺失时由 K 线自算**（近 250 根收盘/盘中高低），
-    #   这是与基准日对齐的正确口径；两者都拿不到才留空并显式声明缺失。
-    high_52w = fnum(quote.get("high_52week"), None)
-    low_52w = fnum(quote.get("low_52week"), None)
-    if (high_52w is None or low_52w is None) and kb:
-        # ⚠️ 次新股（如 688836 上市仅 2 个月）K 线不足 250 根 ⇒ 按实际根数取窗口，
-        #    并在证据包中声明"上市以来"而非"52周"，避免口径误导。
-        win = kb[-250:]
-        try:
-            # ⚠️ 过滤无效行：次新股 K 线里存在 open/high/low = 0 的占位行
-            #    （实测 688836 末行 2026-08-18 为 0/0/0/150.8），若不过滤会把低点算成 0。
-            highs = [float(r[3]) for r in win if float(r[3] or 0) > 0]
-            lows = [float(r[4]) for r in win if float(r[4] or 0) > 0]
-            if highs and lows:
-                high_52w = max(highs)
-                low_52w = min(lows)
-                print(f"  ℹ 52周高低由 K 线自算（有效 {len(highs)} 行 / 共 {len(win)} 行）: 高 {high_52w} / 低 {low_52w}")
-            else:
-                print("  ⚠ K 线无有效高低价行，52周高低留空")
-        except (IndexError, ValueError, TypeError) as e:
-            print(f"  ⚠ 52周高低自算失败: {e}")
-    stock_name = (quote.get("name") or "").strip() or ticker
-    # ★ 2026-10-20：缺失时留 None（不再 `or 0` 伪装成 0 股）——JSON 写 null、
-    #   Markdown 显式「（未取到）」；`_derive_stock.py` 对假值已有 `if av:` 保护。
-    v20 = fnum(quote.get("volume"), None)
-    avg_vol_20d = int(v20) if v20 is not None else None
-
-    # 4. 通道健康度评估
+def _compute_channel_health(raw_westock: dict[str, str],
+                            raw_vendor: dict[str, str]) -> tuple[dict, int, int, str]:
+    """通道健康度评估（纯函数）：返回 (all_channels, n_ok, n_total, bad_str)。"""
     all_channels = {
-        "quote": ok_of(raw_westock.get("quote", "")),
-        "kline": ok_of(raw_westock.get("kline", "")),
-        "technical": ok_of(raw_westock.get("technical", "")),
-        "chip": ok_of(raw_westock.get("chip", "")),
-        "fund_flow": ok_of(raw_westock.get("fund_flow", "")),
-        "fund_margin": ok_of(raw_westock.get("fund_margin", "")),
-        "fund_north": ok_of(raw_westock.get("fund_north", "")),
-        "profile": ok_of(raw_westock.get("profile", "")),
-        "finance": ok_of(raw_westock.get("finance", "")),
-        "shareholder": ok_of(raw_westock.get("shareholder", "")),
-        "dividend": ok_of(raw_westock.get("dividend", "")),
-        "consensus": ok_of(raw_westock.get("consensus", "")),
-        "score": ok_of(raw_westock.get("score", "")),
-        "news": ok_of(raw_westock.get("news", "")),
-        "notice": ok_of(raw_westock.get("notice", "")),
-        "macro_term_spread": ok_of(raw_westock.get("macro_term_spread", "")),
-        "macro_premium": ok_of(raw_westock.get("macro_premium", "")),
-        "macro_yield": ok_of(raw_westock.get("macro_yield", "")),
-        "get_stock_data": "Error" not in raw_vendor.get("get_stock_data", ""),
-        "get_fundamentals": "Error" not in raw_vendor.get("get_fundamentals", ""),
-        "get_income_statement": "Error" not in raw_vendor.get("get_income_statement", ""),
-        "get_balance_sheet": "Error" not in raw_vendor.get("get_balance_sheet", ""),
-        "get_cashflow": "Error" not in raw_vendor.get("get_cashflow", ""),
+        key: ok_of(raw_westock.get(key, ""))
+        for key in ("quote", "kline", "technical", "chip", "fund_flow", "fund_margin",
+                    "fund_north", "profile", "finance", "shareholder", "dividend",
+                    "consensus", "score", "news", "notice", "macro_term_spread",
+                    "macro_premium", "macro_yield")
     }
+    for key in ("get_stock_data", "get_fundamentals", "get_income_statement",
+                "get_balance_sheet", "get_cashflow"):
+        all_channels[key] = "Error" not in raw_vendor.get(key, "")
     n_ok = sum(1 for v in all_channels.values() if v)
     n_total = len(all_channels)
     bad_channels = [k for k, v in all_channels.items() if not v]
     bad_str = ", ".join(bad_channels) if bad_channels else "无"
+    return all_channels, n_ok, n_total, bad_str
 
-    # 5. 生成证据包 Markdown
-    # 5. 生成证据包 Markdown（渲染已抽成纯函数，见 _render_evidence_md）
-    L = _render_evidence_md({
-        "high_52w": high_52w,
-        "low_52w": low_52w,
-        "ticker": ticker,
-        "date": date,
-        # ★ 2026-10-26：盘中回退后，新闻按回退日截断会把 40 条全剔光（上游只回溯到 T−1），
-        #   等于静默关掉一条通道。改用请求日截断，并由渲染段显式声明「属前视信息」。
-        #   ⚠️ 该修复此前只打在 collect_a_etf.py，本文件漏了 —— 同一缺陷的两个位置必须同时改。
-        "news_asof": _caliber_gate.news_asof(dec),
-        "wcode": wcode,
-        "stock_name": stock_name,
-        "n_ok": n_ok,
-        "n_total": n_total,
-        "bad_str": bad_str,
-        "kb": kb,
-        "bars_lines": bars_lines,
-        "latest_close": latest_close,
-        "bars_count": bars_count,
-        "ret_5d": ret_5d,
-        "ret_10d": ret_10d,
-        "ret_20d": ret_20d,
-        "ret_60d": ret_60d,
-        "avg_vol_20d": avg_vol_20d,
-        "tech_series": tech_series,
-        "technical": technical,
-        "chip": chip,
-        "quote": quote,
-        "raw_westock": raw_westock,
-        "raw_vendor": raw_vendor,
-        "fund_flow": fund_flow,
-        "commodity_data": commodity_data,
-    })
-    content_md = _caliber_gate.rewrite_header(
-        "\n".join(L), ticker=ticker, kind="A股个股", dec=dec)
-    content_md = _caliber_gate.append_intraday_section(
-        content_md, dec=dec, snapshot=intraday_snapshot, anchor="日线、技术指标、筹码")
-    # ★ 文件名必须用 requested_date：盘中回退会改 date，若仍用 date 会**静默覆盖**
-    #   该交易日已封存的证据包（md / json / gaps.json 三者必须同名，否则下游按 --date 找不到）。
-    ev_md_path = EVID_DIR / f"{ticker}_{dec.requested_date}.md"
-    ev_md_path.write_text(content_md, encoding="utf-8")
-    write_manifest(ev_md_path)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
-    print(f"  ✓ 证据包已写入: {ev_md_path}")
 
-    # 6. 生成证据包 JSON
-    ev_json_data = {
+def build_stock_evidence_json(ticker: str, date: str, stock_name: str, wcode: str,
+                              quote: dict, technical: dict, chip: dict, fund_flow: dict,
+                              all_channels: dict, n_ok: int, n_total: int,
+                              price_stats: dict) -> dict:
+    """组装 A 股个股证据 JSON（纯函数）。"""
+    return {
         "ticker": ticker,
         "as_of": date,
         "type": "A_SHARE_STOCK",
         "name": stock_name,
         "wcode": wcode,
         "price_stats": {
-            "latest_close": latest_close,
-            "bars": bars_count,
-            "ret_5d": ret_5d,
-            "ret_10d": ret_10d,
-            "ret_20d": ret_20d,
-            "ret_60d": ret_60d,
-            "high_52w": high_52w,
-            "low_52w": low_52w,
-            "avg_vol_20d": avg_vol_20d,
+            **price_stats,
             "turnover_rate": fnum(quote.get("turnover_rate"), 0.90),
             "total_market_cap": fnum(quote.get("total_market_cap"), None),
             "circulating_market_cap": fnum(quote.get("circulating_market_cap"), None),
         },
         "technicals": {
-            "close": latest_close,
+            "close": price_stats["latest_close"],
             "ma_5": fnum(technical.get("MA_5")),
             "ma_10": fnum(technical.get("MA_10")),
             "ma_20": fnum(technical.get("MA_20")),
@@ -726,43 +634,163 @@ def collect_a_stock(ticker: str, date: str) -> int:
         "channels_ok": n_ok,
         "channels_total": n_total,
     }
+
+
+def build_stock_gaps_record(ticker: str, date: str, extra_entries: list) -> dict:
+    """组装 A 股个股缺口台账（纯函数；结构性缺口 + 本次降级留痕）。"""
+    gaps = [
+        {
+            "label": "option_structure",
+            "kw": ["option_structure", "场内期权", "期权维度", "A股个股期权"],
+            "cls": "A",
+            "decisive": False,
+            "blocks": "A股现货市场尚未开放个股场内期权，不影响个股价值评估与多席位投研体系",
+            "remedy": "采用宽基ETF期权隐波及本标的历史实现波动率（HV）作为波动率环境代理",
+            "fallback": "宽基ETF期权隐波与本标的 HV（口径不同，仅作波动率环境参照）",
+        },
+        {
+            "label": "social:StockTwits",
+            "kw": ["StockTwits", "Reddit", "海外社媒"],
+            "cls": "A",
+            "decisive": False,
+            "blocks": "海外社媒对A股本土龙头无直接覆盖，不作为A股散户情绪的定价因子",
+            "remedy": "采用东方财富/腾讯证券资讯、筹码集中度及主力资金净流入作为情绪代理",
+            "fallback": "国内股民情绪与资金流向代理（口径不同）",
+        },
+    ]
+    gaps.extend(extra_entries)
+    return {
+        "ticker": ticker,
+        "as_of": date,
+        "total_gaps": len(gaps),
+        "decisive_count": 0,
+        "gaps": gaps,
+    }
+
+
+def _write_stock_evidence_md(dec, ticker: str, ctx: dict, intraday_snapshot: str) -> None:
+    """渲染并落盘证据包 Markdown（含盘中口径改写与只读清单）。"""
+    lines = _render_evidence_md(ctx)
+    content_md = _caliber_gate.rewrite_header(
+        "\n".join(lines), ticker=ticker, kind="A股个股", dec=dec)
+    content_md = _caliber_gate.append_intraday_section(
+        content_md, dec=dec, snapshot=intraday_snapshot, anchor="日线、技术指标、筹码")
+    # 文件名必须用 requested_date：盘中回退会改 date，用 date 会静默覆盖已封存证据包。
+    ev_md_path = EVID_DIR / f"{ticker}_{dec.requested_date}.md"
+    ev_md_path.write_text(content_md, encoding="utf-8")
+    write_manifest(ev_md_path)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
+    print(f"  ✓ 证据包已写入: {ev_md_path}")
+
+
+def collect_a_stock(ticker: str, date: str) -> int:
+    wcode = map_wcode(ticker)
+
+    # ★ 2026-10-26：**盘中闸门**（与 collect_a_etf.py 共用 `_caliber_gate`）。
+    #   本文件此前存在与 A 股 ETF 侧完全相同的缺陷（硬写「已正常收盘」+ 无闸门），
+    #   只是尚未在盘中跑过 —— 属潜伏 bug。逻辑与事故记录见 `_caliber_gate` docstring。
+    dec = _caliber_gate.resolve(date, market="A")
+    intraday_snapshot = ""
+    if dec.is_intraday:
+        intraday_snapshot = run_westock(["quote", wcode])
+        print(f"  ⚠️⚠️ 盘中闸门：{dec.now_local:%H:%M} CST 尚未收盘，"
+              f"指标基准日 {dec.requested_date} → {dec.effective_date}")
+    date = dec.effective_date
+
+    print(f"[A股个股采集] {ticker} (westock: {wcode}) 基准日: {date}")
+
+    if not WESTOCK.exists():
+        print(f"  ✗ westock 不存在: {WESTOCK}")
+        return 1
+
+    # 1. 采集 westock 原始数据
+    raw_westock: dict[str, str] = {}
+    for name, cmd in _westock_tasks(wcode, date):
+        raw_westock[name] = run_westock(cmd)
+        status = "✓" if ok_of(raw_westock[name]) else "✗"
+        print(f"  {status} westock:{name:18} {len(raw_westock[name])} 字符")
+
+    # 2. 采集 TradingAgents 核心通道 (yfinance)
+    raw_vendor, tech_series, commodity_data = _collect_vendor_channels(ticker, date)
+
+    # 3. 解析核心结构体
+    quote, technical, chip, fund_flow, kb, bars_lines = _parse_core_tables(raw_westock)
+
+    latest_close = fnum(quote.get("price"), None)
+    bars_count = len(kb) if kb else 260
+    ret_5d = fnum(quote.get("chg_5d"), None)
+    ret_10d = fnum(quote.get("chg_10d"), None)
+    ret_20d = fnum(quote.get("chg_20d"), None)
+    ret_60d = fnum(quote.get("chg_60d"), None)
+    high_52w, low_52w, w52_note = _resolve_52w_extrema(quote, kb)
+    if w52_note:
+        print(w52_note)
+    stock_name = (quote.get("name") or "").strip() or ticker
+    # 缺失时留 None（不再 `or 0` 伪装成 0 股）——JSON 写 null、Markdown 显式「（未取到）」。
+    v20 = fnum(quote.get("volume"), None)
+    avg_vol_20d = int(v20) if v20 is not None else None
+
+    # 4. 通道健康度评估
+    all_channels, n_ok, n_total, bad_str = _compute_channel_health(raw_westock, raw_vendor)
+
+    # 5. 生成证据包 Markdown（渲染已抽成纯函数，见 _render_evidence_md）
+    _write_stock_evidence_md(dec, ticker, {
+        "high_52w": high_52w,
+        "low_52w": low_52w,
+        "ticker": ticker,
+        "date": date,
+        # ★ 2026-10-26：盘中回退后，新闻按回退日截断会把 40 条全剔光（上游只回溯到 T−1），
+        #   等于静默关掉一条通道。改用请求日截断，并由渲染段显式声明「属前视信息」。
+        #   ⚠️ 该修复此前只打在 collect_a_etf.py，本文件漏了 —— 同一缺陷的两个位置必须同时改。
+        "news_asof": _caliber_gate.news_asof(dec),
+        "wcode": wcode,
+        "stock_name": stock_name,
+        "n_ok": n_ok,
+        "n_total": n_total,
+        "bad_str": bad_str,
+        "kb": kb,
+        "bars_lines": bars_lines,
+        "latest_close": latest_close,
+        "bars_count": bars_count,
+        "ret_5d": ret_5d,
+        "ret_10d": ret_10d,
+        "ret_20d": ret_20d,
+        "ret_60d": ret_60d,
+        "avg_vol_20d": avg_vol_20d,
+        "tech_series": tech_series,
+        "technical": technical,
+        "chip": chip,
+        "quote": quote,
+        "raw_westock": raw_westock,
+        "raw_vendor": raw_vendor,
+        "fund_flow": fund_flow,
+        "commodity_data": commodity_data,
+    }, intraday_snapshot)
+
+    # 6. 生成证据包 JSON
+    ev_json_data = build_stock_evidence_json(
+        ticker=ticker, date=date, stock_name=stock_name, wcode=wcode,
+        quote=quote, technical=technical, chip=chip, fund_flow=fund_flow,
+        all_channels=all_channels, n_ok=n_ok, n_total=n_total,
+        price_stats={
+            "latest_close": latest_close,
+            "bars": bars_count,
+            "ret_5d": ret_5d,
+            "ret_10d": ret_10d,
+            "ret_20d": ret_20d,
+            "ret_60d": ret_60d,
+            "high_52w": high_52w,
+            "low_52w": low_52w,
+            "avg_vol_20d": avg_vol_20d,
+        },
+    )
     ev_json_path = EVID_DIR / f"{ticker}_{dec.requested_date}.json"
     ev_json_path.write_text(json.dumps(ev_json_data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     print(f"  ✓ 证据 JSON 已写入: {ev_json_path}")
 
     # 7. 生成数据缺口台账 gaps.json
-    # 结构性属性（个股期权与海外社媒）作为口径说明，非决定性缺口（decisive=False）
-    gaps_record = {
-        "ticker": ticker,
-        "as_of": date,
-        "total_gaps": 2,
-        "decisive_count": 0,
-        "gaps": [
-            {
-                "label": "option_structure",
-                "kw": ["option_structure", "场内期权", "期权维度", "A股个股期权"],
-                "cls": "A",
-                "decisive": False,
-                "blocks": "A股现货市场尚未开放个股场内期权，不影响个股价值评估与多席位投研体系",
-                "remedy": "采用宽基ETF期权隐波及本标的历史实现波动率（HV）作为波动率环境代理",
-                "fallback": "宽基ETF期权隐波与本标的 HV（口径不同，仅作波动率环境参照）",
-            },
-            {
-                "label": "social:StockTwits",
-                "kw": ["StockTwits", "Reddit", "海外社媒"],
-                "cls": "A",
-                "decisive": False,
-                "blocks": "海外社媒对A股本土龙头无直接覆盖，不作为A股散户情绪的定价因子",
-                "remedy": "采用东方财富/腾讯证券资讯、筹码集中度及主力资金净流入作为情绪代理",
-                "fallback": "国内股民情绪与资金流向代理（口径不同）",
-            },
-        ],
-    }
-    # ★ 2026-10-22：把本次运行期降级（log_gap 记录）并入台账。
-    #   采集器与 _gap_ledger.py 是不同进程，进程内 _gaps 传不过去 —— 不落盘，
-    #   下游 _gen_meta 的 notes 与 _scorecard 就永远读不到，「记了没人看」等于没记。
-    gaps_record["gaps"].extend(gap_entries())
-    gaps_record["total_gaps"] = len(gaps_record["gaps"])
+    # 结构性属性（个股期权与海外社媒）作为口径说明，非决定性缺口（decisive=False）；
+    # 同时把本次运行期降级（log_gap 记录）并入台账，供下游 _gen_meta / _scorecard 消费。
+    gaps_record = build_stock_gaps_record(ticker, date, gap_entries())
 
     gaps_path = EVID_DIR / f"{ticker}_{dec.requested_date}.gaps.json"
     gaps_path.write_text(json.dumps(gaps_record, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")

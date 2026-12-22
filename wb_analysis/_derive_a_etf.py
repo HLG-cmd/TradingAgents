@@ -124,38 +124,25 @@ def find_kv(blocks: list[dict[str, str]], *must_have: str) -> dict[str, str]:
     return {}
 
 
-def build(ticker: str, date: str) -> int:
-    src = EV / f"{ticker}_{date}.md"
-    if not src.exists():
-        print(f"  ✗ 证据包不存在: {src.relative_to(ROOT).as_posix()}")
-        return 1
-    text = src.read_text(encoding="utf-8", errors="replace")
+def inherit_caliber(text: str, date: str) -> tuple[str, str]:
+    """继承证据包的盘中口径回退信息，返回 (calib, calib_warn)（纯函数）。
 
-    # ★ 2026-10-26：**继承证据包的口径回退信息**。
-    #   事故背景：盘中采集时证据包基准日回退到上一交易日，但派生层抬头仍写原始基准日
-    #   （实测 0_derived.md 抬头「基准日 2026-10-26」而内容窗口止于 2026-10-23）⇒
-    #   角色只读派生文件会误判口径。此处显式继承，并给出「本文件不含当日盘中数据」的警告。
-    import re as _re
-    _head = text[:4000]
-    _m_roll = _re.search(r"指标基准日(?:自动)?回退至\s*\*{0,2}(\d{4}-\d{2}-\d{2})", _head)
-    _is_intraday = "**盘中采集**" in _head
-    if _is_intraday and _m_roll:
-        calib = f"基准日 {date}（**盘中采集**）｜ 指标基准日 {_m_roll.group(1)}"
-        calib_warn = (f"   ⚠️ 口径：本文件全部指标基于 **{_m_roll.group(1)}** 收盘数据，"
+    事故背景：盘中采集时证据包基准日回退到上一交易日，但派生层抬头仍写原始基准日
+    ⇒ 角色只读派生文件会误判口径。这里显式继承并声明「不含当日盘中数据」。
+    """
+    head = text[:4000]
+    m_roll = re.search(r"指标基准日(?:自动)?回退至\s*\*{0,2}(\d{4}-\d{2}-\d{2})", head)
+    is_intraday = "**盘中采集**" in head
+    if is_intraday and m_roll:
+        calib = f"基准日 {date}（**盘中采集**）｜ 指标基准日 {m_roll.group(1)}"
+        calib_warn = (f"   ⚠️ 口径：本文件全部指标基于 **{m_roll.group(1)}** 收盘数据，"
                       f"**不含** {date} 盘中数据；{date} 盘中读数见证据包 §1b")
-    else:
-        calib = f"基准日 {date}"
-        calib_warn = ""
+        return calib, calib_warn
+    return f"基准日 {date}", ""
 
-    tables = parse_tables(text)
-    blocks = [kv_from_block(b) for b in parse_code_blocks(text)]
-    quote = find_kv(blocks, "收盘价")
-    # §2.1（均线/布林）与 §2.2（MACD/KDJ/RSI）是**两个独立代码块** ⇒ 必须合并，
-    # 否则要求「单块同时含 MA_5 与 RSI_6」会永远解空（首版即此错）。
-    tech = {**find_kv(blocks, "MA_5"), **find_kv(blocks, "RSI_6")}
-    chip = find_kv(blocks, "筹码平均成本")
 
-    # ---- K 线（唯一的 markdown 表格） ----
+def extract_kline_series(tables) -> tuple[list[float], list[float], list[float], list[str]]:
+    """从 K 线 markdown 表提取由旧到新的 (closes, highs, lows, dates)（纯函数）。"""
     h_k, b_k = find_table(tables, "date", "last", "high", "low")
     closes, highs, lows, dates = [], [], [], []
     if b_k:
@@ -171,43 +158,24 @@ def build(ticker: str, date: str) -> int:
                 highs.append(hi)
             if lo is not None:
                 lows.append(lo)
+    return closes, highs, lows, dates
 
-    close = first_num(quote.get("收盘价"))
-    L: list[str] = []
-    L.append(f"# {ticker} 派生指标（由 wb_analysis/_derive_a_etf.py 生成，可直接引用）")
-    L.append("")
-    L.append("```")
-    L.append("=" * 78)
-    L.append(f"{ticker}  {calib}   （A股 ETF 派生层 · 全部为机算值）")
-    L.append("=" * 78)
-    if calib_warn:
-        L.append(calib_warn)
-    L.append("")
-    L.append("A. K 线基础与解析自检")
-    L.append(f"   可得日线根数: {len(closes)}")
-    if dates:
-        L.append(f"   窗口: {dates[0]} ~ {dates[-1]}")
-    if close is not None and closes:
-        L.append(f"   最新收盘(quote): {close} ｜ K 线末根: {closes[-1]} ｜ "
-                 f"{'一致' if abs(close - closes[-1]) < 1e-9 else '**不一致，须核对口径**'}")
-    L.append(f"   解析字段数: quote={len(quote)} ｜ technical={len(tech)} ｜ chip={len(chip)}"
-             f"（任一为 0 ⇒ 证据包格式已变，本文件不可信）")
-    L.append("")
 
-    # ---- B. 铁律 24 ----
-    L.append("B. 铁律 24 自检（均线窗口 vs 可得 K 线根数；并逐条复算固定窗口均值）")
+def analyze_ma_windows(tech: dict, closes: list[float]) -> tuple[dict[str, float | None], list[str], list[str]]:
+    """B 节铁律 24 自检：返回 (ma, flagged, lines)（纯函数）。"""
+    lines = ["B. 铁律 24 自检（均线窗口 vs 可得 K 线根数；并逐条复算固定窗口均值）"]
     ma: dict[str, float | None] = {}
     flagged: list[str] = []
     for name, win in MA_WINDOWS.items():
         claim = first_num(tech.get(name))
         ma[name] = claim
         if claim is None:
-            L.append(f"   · {name} ({win}): 证据包未取到该字段")
+            lines.append(f"   · {name} ({win}): 证据包未取到该字段")
             continue
         if win > len(closes):
             flagged.append(name)
-            L.append(f"   ⛔ [铁律 24 真阳性] {name}：声称窗口 {win} > 可得 K 线 {len(closes)} 根 "
-                     f"⇒ 算术上不可能 ⇒ 该指标作废")
+            lines.append(f"   ⛔ [铁律 24 真阳性] {name}：声称窗口 {win} > 可得 K 线 {len(closes)} 根 "
+                         f"⇒ 算术上不可能 ⇒ 该指标作废")
             continue
         calc = statistics.fmean(closes[-win:])
         all_mean = statistics.fmean(closes)
@@ -218,58 +186,69 @@ def build(ticker: str, date: str) -> int:
             verdict = "⛔ 实为『全部可得 K 线均值』（上市以来累加均值冒充固定窗口）"
         else:
             verdict = "⚠ 与两种均值都不符（上游口径未知）⇒ 记**不可复算**，不作趋势锚"
-        L.append(f"   · {name} ({win}): 声称 {claim:.6g} ｜ 固定窗口均值 {calc:.6g} ｜ {verdict}")
-    L.append(f"   ⇒ 命中 {len(flagged)} 项" + (f"：{', '.join(flagged)}（禁止用于趋势/牛熊分界）"
+        lines.append(f"   · {name} ({win}): 声称 {claim:.6g} ｜ 固定窗口均值 {calc:.6g} ｜ {verdict}")
+    lines.append(f"   ⇒ 命中 {len(flagged)} 项" + (f"：{', '.join(flagged)}（禁止用于趋势/牛熊分界）"
                 if flagged else "：全部可用均线均可由手边 K 线复算"))
-    L.append("")
+    return ma, flagged, lines
 
-    # ---- C. 位置 ----
-    L.append("C. 均线偏离 / 布林通道")
+
+def build_position_lines(close: float | None, tech: dict, ma: dict[str, float | None],
+                         flagged: list[str]) -> list[str]:
+    """C 节均线偏离 / 布林通道（纯函数）。"""
+    lines = ["C. 均线偏离 / 布林通道"]
     if close is not None:
         for name in MA_WINDOWS:
             m = ma.get(name)
             if m:
                 dead = "　⛔铁律24命中，一并作废" if name in flagged else ""
-                L.append(f"   {name:8s} {m:<12.6g} 距现价 {(close - m) / m * 100:+7.3f}%{dead}")
-    ts = {"上轨": None, "中轨": None, "下轨": None}
-    for k in ts:
-        ts[k] = first_num(tech.get(k))
-    bu, bm, bl = ts["上轨"], ts["中轨"], ts["下轨"]
+                lines.append(f"   {name:8s} {m:<12.6g} 距现价 {(close - m) / m * 100:+7.3f}%{dead}")
+    bu, bm, bl = (first_num(tech.get(k)) for k in ("上轨", "中轨", "下轨"))
     if None not in (bu, bm, bl) and bu != bl:
-        L.append(f"   布林: 上 {bu:.6g} / 中 {bm:.6g} / 下 {bl:.6g}")
+        lines.append(f"   布林: 上 {bu:.6g} / 中 {bm:.6g} / 下 {bl:.6g}")
         if close is not None:
-            L.append(f"   %B（带内位置, 0=下轨 100=上轨）: {(close - bl) / (bu - bl) * 100:.3f}%")
-            L.append(f"   现价距下轨: {(close - bl) / bl * 100:+.3f}% ｜ 距上轨: {(close - bu) / bu * 100:+.3f}%")
-        L.append(f"   带宽（占中轨）: {(bu - bl) / bm * 100:.3f}%")
-    L.append("")
+            lines.append(f"   %B（带内位置, 0=下轨 100=上轨）: {(close - bl) / (bu - bl) * 100:.3f}%")
+            lines.append(f"   现价距下轨: {(close - bl) / bl * 100:+.3f}% ｜ 距上轨: {(close - bu) / bu * 100:+.3f}%")
+        lines.append(f"   带宽（占中轨）: {(bu - bl) / bm * 100:.3f}%")
+    return lines
 
-    # ---- D. 波动率 ----
-    L.append("D. 波动率（ATR 代理 / HV）")
+
+def build_volatility_lines(closes: list[float], highs: list[float],
+                           lows: list[float], close: float | None) -> tuple[list[str], float | None]:
+    """D 节波动率（ATR 代理 / HV20 / HV60），返回 (lines, hv20)（纯函数）。
+
+    `close` 必须显式传 quote 收盘价（ATR 占比的分母），不得假设 K 线末根等于 quote 收盘。
+    """
+    lines = ["D. 波动率（ATR 代理 / HV）"]
     if close and len(highs) == len(lows) == len(closes):
         for w in (14, 20):
             if len(closes) >= w:
                 atr = statistics.fmean([highs[i] - lows[i]
                                         for i in range(len(closes) - w, len(closes))])
-                L.append(f"   近 {w} 日平均日内振幅（ATR 代理）: {atr:.6g} = 现价 {atr / close * 100:.3f}%")
+                lines.append(f"   近 {w} 日平均日内振幅（ATR 代理）: {atr:.6g} = 现价 {atr / close * 100:.3f}%")
     hv20_val: float | None = None
     if len(closes) >= 21:
         rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
         hv20_val = math.sqrt(252) * statistics.stdev(rets[-20:]) * 100
-        L.append(f"   HV20: {hv20_val:.3f}%")
+        lines.append(f"   HV20: {hv20_val:.3f}%")
         if len(rets) >= 60:
-            L.append(f"   HV60: {math.sqrt(252) * statistics.stdev(rets[-60:]) * 100:.3f}%")
-    L.append("")
+            lines.append(f"   HV60: {math.sqrt(252) * statistics.stdev(rets[-60:]) * 100:.3f}%")
+    return lines, hv20_val
 
-    # ---- D2. 多头评级前置门控（铁律 62） ----
+
+def build_bull_gate_lines(closes: list[float], hv20_val: float | None) -> list[str]:
+    """D2 节多头评级前置门控（铁律 62）渲染（纯函数）。"""
     from wb_analysis._bull_gate import evaluate_bull_gate, format_bull_gate_block  # noqa: PLC0415
 
-    bg_verdict = evaluate_bull_gate(closes, hv20_pct=round(hv20_val, 2) if hv20_val is not None else None)
-    L.append("D2. 多头评级前置门控（机算，铁律 62；见 wb_analysis/_bull_gate.py）")
-    L.append(format_bull_gate_block(bg_verdict))
-    L.append("")
+    verdict = evaluate_bull_gate(closes, hv20_pct=round(hv20_val, 2) if hv20_val is not None else None)
+    return [
+        "D2. 多头评级前置门控（机算，铁律 62；见 wb_analysis/_bull_gate.py）",
+        format_bull_gate_block(verdict),
+    ]
 
-    # ---- E. 收益与回撤 ----
-    L.append("E. 累计收益（由 K 线复算；与 quote chg_ 字段交叉核对）")
+
+def build_returns_lines(closes: list[float], dates: list[str], quote: dict) -> list[str]:
+    """E 节累计收益与回撤（由 K 线复算，与 quote 交叉核对）（纯函数）。"""
+    lines = ["E. 累计收益（由 K 线复算；与 quote chg_ 字段交叉核对）"]
     if len(closes) >= 2:
         for w in (5, 10, 20, 60):
             if len(closes) > w:
@@ -279,7 +258,7 @@ def build(ticker: str, date: str) -> int:
                     q = first_num(quote.get(f"{w}日涨跌幅"))
                 cross = (f"  ｜ quote={q:+g}%  {'一致' if abs(q - r) < 0.6 else '**不一致**'}"
                          if q is not None else "")
-                L.append(f"   近 {w:>3} 日: {r:+8.3f}%（{dates[-(w + 1)]} → {dates[-1]}）{cross}")
+                lines.append(f"   近 {w:>3} 日: {r:+8.3f}%（{dates[-(w + 1)]} → {dates[-1]}）{cross}")
         peak, mdd, pk_d = closes[0], 0.0, dates[0]
         trough, tr_d = closes[0], dates[0]
         for i, c in enumerate(closes):
@@ -287,72 +266,138 @@ def build(ticker: str, date: str) -> int:
                 peak, pk_d = c, dates[i]
             if c / peak - 1 < mdd:
                 mdd, trough, tr_d = c / peak - 1, c, dates[i]
-        L.append(f"   全窗口最大回撤: {mdd * 100:+.3f}%（峰 {pk_d} {peak:.6g} → 谷 {tr_d} {trough:.6g}）")
+        lines.append(f"   全窗口最大回撤: {mdd * 100:+.3f}%（峰 {pk_d} {peak:.6g} → 谷 {tr_d} {trough:.6g}）")
         if len(closes) >= 61:
             sub = closes[-60:]
             pk, m2 = sub[0], 0.0
             for c in sub:
                 pk = max(pk, c)
                 m2 = min(m2, c / pk - 1)
-            L.append(f"   近 60 日最大回撤: {m2 * 100:+.3f}%")
-    L.append("")
+            lines.append(f"   近 60 日最大回撤: {m2 * 100:+.3f}%")
+    return lines
 
-    # ---- F. 筹码 ----
-    if chip:
-        cac, pr = first_num(chip.get("筹码平均成本")), first_num(chip.get("获利盘比例"))
-        c70, c90 = first_num(chip.get("70% 筹码集中度")), first_num(chip.get("90% 筹码集中度"))
-        L.append("F. 筹码（取自证据包 chip 段，未复算）")
-        if cac and close:
-            L.append(f"   筹码平均成本: {cac:.6g}（现价相对 {(close - cac) / cac * 100:+.3f}%）")
-        if pr is not None:
-            L.append(f"   获利盘比例: {pr:.3f}%")
-        L.append(f"   70%/90% 集中度: {c70:.3f}% / {c90:.3f}%" if None not in (c70, c90)
+
+def build_chip_lines(chip: dict, close: float | None) -> list[str]:
+    """F 节筹码（取自证据包 chip 段，未复算）（纯函数）。"""
+    if not chip:
+        return []
+    lines = ["F. 筹码（取自证据包 chip 段，未复算）"]
+    cac, pr = first_num(chip.get("筹码平均成本")), first_num(chip.get("获利盘比例"))
+    c70, c90 = first_num(chip.get("70% 筹码集中度")), first_num(chip.get("90% 筹码集中度"))
+    if cac and close:
+        lines.append(f"   筹码平均成本: {cac:.6g}（现价相对 {(close - cac) / cac * 100:+.3f}%）")
+    if pr is not None:
+        lines.append(f"   获利盘比例: {pr:.3f}%")
+    lines.append(f"   70%/90% 集中度: {c70:.3f}% / {c90:.3f}%" if None not in (c70, c90)
                  else f"   70%/90% 集中度: {chip.get('70% 筹码集中度', '—')} / {chip.get('90% 筹码集中度', '—')}")
-        L.append("")
+    return lines
 
-    # ---- G. 关键价位 ----
-    L.append("G. 关键价位（由 K 线表导出，**非估值目标价**）")
+
+def build_key_levels_lines(closes: list[float], highs: list[float], lows: list[float],
+                           dates: list[str], close: float | None) -> list[str]:
+    """G 节关键价位（由 K 线表导出，非估值目标价）（纯函数）。"""
+    lines = ["G. 关键价位（由 K 线表导出，**非估值目标价**）"]
     if closes:
         for w, tag in ((20, "近 20 日"), (60, "近 60 日")):
             if len(closes) >= w:
                 seg = closes[-w:]
-                L.append(f"   {tag}收盘 低/高: {min(seg):.6g} / {max(seg):.6g}（{dates[-w]} → {dates[-1]}）")
+                lines.append(f"   {tag}收盘 低/高: {min(seg):.6g} / {max(seg):.6g}（{dates[-w]} → {dates[-1]}）")
         if highs and lows:
-            L.append(f"   全窗口盘中 低/高: {min(lows):.6g} / {max(highs):.6g}")
-        # ★ 2026-10-16：52 周高低在 **历史日期模式** 下 quote 不返回（`--date` 只在当日快照里带
-        #   `high_52week`/`low_52week`/`chg_ytd`，回看历史日时这三个字段整列缺失）。
-        #   证据包 §1 因此显示 `[未取到]`，若不补，「距 52 周高低」这类关键价位判断会静默消失。
-        #   ⇒ 由 K 线窗口机算补足（250 根 ≈ 52 周交易日），口径写清「按可得 K 线窗口」。
+            lines.append(f"   全窗口盘中 低/高: {min(lows):.6g} / {max(highs):.6g}")
+        # 历史日期模式下 quote 不返回 52 周高低 ⇒ 用 K 线窗口机算补足（250 根 ≈ 52 周）。
         if len(closes) >= 250:
-            L.append(f"   近 250 根(≈52周)收盘 低/高: {min(closes[-250:]):.6g} / {max(closes[-250:]):.6g}"
-                     f"（{dates[-250]} → {dates[-1]}）")
+            lines.append(f"   近 250 根(≈52周)收盘 低/高: {min(closes[-250:]):.6g} / {max(closes[-250:]):.6g}"
+                         f"（{dates[-250]} → {dates[-1]}）")
             if highs and lows and len(highs) >= 250:
-                L.append(f"   近 250 根(≈52周)盘中 低/高: {min(lows[-250:]):.6g} / {max(highs[-250:]):.6g}")
+                lines.append(f"   近 250 根(≈52周)盘中 低/高: {min(lows[-250:]):.6g} / {max(highs[-250:]):.6g}")
                 hi52, lo52 = max(highs[-250:]), min(lows[-250:])
                 if close:
-                    L.append(f"   现价距 52周高/低: {(close - hi52) / hi52 * 100:+.3f}% / "
-                             f"{(close - lo52) / lo52 * 100:+.3f}%")
+                    lines.append(f"   现价距 52周高/低: {(close - hi52) / hi52 * 100:+.3f}% / "
+                                 f"{(close - lo52) / lo52 * 100:+.3f}%")
         else:
-            L.append(f"   ⚠ 52 周高低未计算：可得 K 线仅 {len(closes)} 根 < 250 ⇒ 窗口不足（铁律 24）")
-    L.append("")
+            lines.append(f"   ⚠ 52 周高低未计算：可得 K 线仅 {len(closes)} 根 < 250 ⇒ 窗口不足（铁律 24）")
+    return lines
 
-    # ---- H. 口径 ----
-    L.append("H. 口径与不可用项（下游引用前必读）")
-    L.append(f"   · 铁律 24：{'命中 ' + ', '.join(flagged) + '（禁用）' if flagged else '无命中'}。")
-    L.append("   · 证据包 kline 表 `exchange` 列实为**换手率(%)**（上游列名与语义不符），按换手率解。")
-    L.append("   · 本文件只做算术推导；证据包未出现的数字（前瞻预测、一致预期明细、汇率折算）不得在此补。")
-    L.append("```")
-    L.append("")
+
+def build_caliber_lines(flagged: list[str]) -> list[str]:
+    """H 节口径与不可用项（纯函数）。"""
+    return [
+        "H. 口径与不可用项（下游引用前必读）",
+        f"   · 铁律 24：{'命中 ' + ', '.join(flagged) + '（禁用）' if flagged else '无命中'}。",
+        "   · 证据包 kline 表 `exchange` 列实为**换手率(%)**（上游列名与语义不符），按换手率解。",
+        "   · 本文件只做算术推导；证据包未出现的数字（前瞻预测、一致预期明细、汇率折算）不得在此补。",
+    ]
+
+
+def build(ticker: str, date: str) -> int:
+    src = EV / f"{ticker}_{date}.md"
+    if not src.exists():
+        print(f"  ✗ 证据包不存在: {src.relative_to(ROOT).as_posix()}")
+        return 1
+    text = src.read_text(encoding="utf-8", errors="replace")
+    calib, calib_warn = inherit_caliber(text, date)
+
+    tables = parse_tables(text)
+    blocks = [kv_from_block(b) for b in parse_code_blocks(text)]
+    quote = find_kv(blocks, "收盘价")
+    # §2.1 与 §2.2 是两个独立代码块 ⇒ 必须合并，否则要求单块同时含 MA_5 与 RSI_6 会永远解空。
+    tech = {**find_kv(blocks, "MA_5"), **find_kv(blocks, "RSI_6")}
+    chip = find_kv(blocks, "筹码平均成本")
+    closes, highs, lows, dates = extract_kline_series(tables)
+    close = first_num(quote.get("收盘价"))
+
+    lines: list[str] = [
+        f"# {ticker} 派生指标（由 wb_analysis/_derive_a_etf.py 生成，可直接引用）",
+        "",
+        "```",
+        "=" * 78,
+        f"{ticker}  {calib}   （A股 ETF 派生层 · 全部为机算值）",
+        "=" * 78,
+    ]
+    if calib_warn:
+        lines.append(calib_warn)
+    lines += [
+        "",
+        "A. K 线基础与解析自检",
+        f"   可得日线根数: {len(closes)}",
+    ]
+    if dates:
+        lines.append(f"   窗口: {dates[0]} ~ {dates[-1]}")
+    if close is not None and closes:
+        lines.append(f"   最新收盘(quote): {close} ｜ K 线末根: {closes[-1]} ｜ "
+                     f"{'一致' if abs(close - closes[-1]) < 1e-9 else '**不一致，须核对口径**'}")
+    lines.append(f"   解析字段数: quote={len(quote)} ｜ technical={len(tech)} ｜ chip={len(chip)}"
+                 f"（任一为 0 ⇒ 证据包格式已变，本文件不可信）")
+    lines.append("")
+
+    ma, flagged, ma_lines = analyze_ma_windows(tech, closes)
+    lines += ma_lines
+    lines.append("")
+    lines += build_position_lines(close, tech, ma, flagged)
+    lines.append("")
+    vol_lines, hv20_val = build_volatility_lines(closes, highs, lows, close)
+    lines += vol_lines
+    lines.append("")
+    lines += build_bull_gate_lines(closes, hv20_val)
+    lines.append("")
+    lines += build_returns_lines(closes, dates, quote)
+    lines.append("")
+    chip_lines = build_chip_lines(chip, close)
+    if chip_lines:
+        lines += chip_lines
+        lines.append("")
+    lines += build_key_levels_lines(closes, highs, lows, dates, close)
+    lines.append("")
+    lines += build_caliber_lines(flagged)
+    lines.append("```")
+    lines.append("")
 
     out_dir = DRAFTS / f"{ticker}_{date}"
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / "0_derived.md"
-    content = "\n".join(L) + "\n"
+    content = "\n".join(lines) + "\n"
     out.write_text(content, encoding="utf-8", newline="\n")
-    # ★ 2026-10-21 修（518880 实测）：原实现只写 drafts/0_derived.md，**不写
-    #   evidence/<T>_<date>.derived.md 副档**；而美股路径（_gen_derived_stock.py）
-    #   两边都写 ⇒ 封存时 A 股 ETF 轮的证据副档缺失（审计包里少 2 项，
-    #   与 512400 轮的 5 项证据结构不一致）。补齐副档，口径与 drafts 版逐字相同。
+    # 同步副档 evidence/<T>_<date>.derived.md（2026-10-21 518880 实测补齐）。
     try:
         ev_dir = EVID if (EVID := ROOT / "wb_analysis" / "evidence").exists() else None
         if ev_dir is not None:

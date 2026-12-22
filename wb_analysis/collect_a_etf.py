@@ -394,7 +394,8 @@ def build_tasks(mode: str, wcode: str, track_index: str | None,
     return base
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_arg_parser() -> argparse.ArgumentParser:
+    """A股 ETF 采集器 CLI 参数定义（纯函数）。"""
     ap = argparse.ArgumentParser(description="采集 A 股 ETF 证据（westock）")
     ap.add_argument("--ticker", default="512400.SS", help="ETF 标的代码（如 512400.SS / 515100）")
     ap.add_argument("--date", default=None, help="基准日 YYYY-MM-DD（默认取北京时间当日）")
@@ -405,86 +406,47 @@ def main(argv: list[str] | None = None) -> int:
                     help="策略模式的跟踪指数代码（如 cs930955）")
     ap.add_argument("--sector", default=None,
                     help="行业模式的申万板块代码（如 pt01801050）")
-    args = ap.parse_args(argv)
+    return ap
 
-    ticker = args.ticker
-    date = _clock.as_of_date(args.date, _clock.CN_TZ)
-    meta = KNOWN.get(ticker, {})
-    wcode = meta.get("wcode") or _wcode_of(ticker)
-    mode = args.mode or meta.get("mode") or "industry"
-    track_index = args.track_index or meta.get("track_index")
-    sector_code = args.sector or meta.get("sector")
-    ticker_name = meta.get("name", UNKNOWN_NAME)
 
-    # ★ 2026-10-26：**盘中闸门**已收口到 `_caliber_gate`（原先内联在本文件，
-    #   导致 A 股个股采集器要再抄一遍）。逻辑见该模块 docstring 的事故记录。
-    dec = _caliber_gate.resolve(date, market="A")
-    intraday_snapshot = ""
-    if dec.is_intraday:
-        intraday_snapshot = run_westock(["quote", wcode])
-        print(f"  ⚠️⚠️ 盘中闸门：{dec.now_local:%H:%M} CST 尚未收盘，"
-              f"指标基准日 {dec.requested_date} → {dec.effective_date}")
-    date = dec.effective_date
+def _apply_eastmoney_nav(raw: dict[str, str], ticker: str, date: str, mode: str) -> None:
+    """用东财净值补正 westock 净值表（就地修改 raw["etf_nav"]；网络IO）。"""
+    if mode not in ("strategy", "commodity"):
+        return
+    h_nav, b_nav = parse_md_table(raw.get("etf_nav", ""))
+    em_info = fetch_eastmoney_nav(ticker, date)
+    if not (em_info and em_info.get("nav") is not None):
+        return
+    if not (h_nav and b_nav and "nav" in h_nav):
+        return
+    inav = h_nav.index("nav")
+    idate = h_nav.index("date") if "date" in h_nav else 0
+    if b_nav[-1][idate] != date:
+        return
+    b_nav[-1][inav] = str(em_info["nav"])
+    prev_nav = fnum(b_nav[-2][inav]) if len(b_nav) >= 2 else None
+    if "navChange" in h_nav and prev_nav:
+        b_nav[-1][h_nav.index("navChange")] = f"{em_info['nav'] - prev_nav:+.4f}"
+    if "navChangePct" in h_nav and em_info.get("chg_pct") is not None:
+        b_nav[-1][h_nav.index("navChangePct")] = str(em_info["chg_pct"])
+    nav_lines = ["| " + " | ".join(h_nav) + " |", "| " + " | ".join(["---"] * len(h_nav)) + " |"]
+    for r in b_nav:
+        nav_lines.append("| " + " | ".join(r) + " |")
+    raw["etf_nav"] = "\n".join(nav_lines)
 
-    print(f"[A股ETF采集] {ticker} ({wcode})  模式={mode}  基准日 {date}")
-    if not WESTOCK.exists():
-        print(f"  ✗ westock 不存在：{WESTOCK}")
-        return 1
 
-    # ★ 2026-10-16 新增：**载体预判定**（必须在 `build_tasks` **之前** —— 模式决定采集哪些通道）。
-    #   起因：`--mode strategy` 的渲染文案是为 **515100 红利低波** 写的（股息率 vs 无风险利率、
-    #   红利溢价率、破净 PB 托底）。硬套到**商品型 ETF**（黄金/白银）上，会输出
-    #   「股息率低于无风险利率 ⇒ 红利策略吸引力不成立」这类**完全不适用**的结论
-    #   —— 黄金 ETF 既无股息也无 PB，属铁律 3 的静默失败（外观正常、结论荒谬）。
-    #   判据：基金名称含 黄金|金ETF|白银|贵金属（一次轻量 quote 调用，成本可忽略）。
-    if args.mode is None and meta.get("mode") is None:
-        _qh0, _qb0 = parse_md_table(run_westock(["quote", wcode]))
-        _nm = str((dict(zip(_qh0, _qb0[0])) if _qh0 and _qb0 else {}).get("name", ""))
-        if any(k in _nm for k in ("黄金", "金ETF", "白银", "贵金属")):
-            mode = "commodity"
-            print(f"  · 载体预判定：**商品型 ETF**（信号：{_nm}）")
-
-    # 1. 采集原始数据
-    raw: dict[str, str] = {}
-    for name, cmd in build_tasks(mode, wcode, track_index, sector_code, date):
-        raw[name] = run_westock(cmd)
-        print(f"  {'✓' if ok_of(raw[name]) else '✗'} {name:18} {len(raw[name])} 字符")
-
-    _ph, _pb = parse_md_table(raw.get("etf_profile", ""))
-    _prof0 = dict(zip(_ph, _pb[0])) if _ph and _pb else {}
-
-    # 2. 解析核心字典与确权校验
-    if mode in ("strategy", "commodity"):
-        h_nav, b_nav = parse_md_table(raw.get("etf_nav", ""))
-        em_info = fetch_eastmoney_nav(ticker, date)
-        if em_info and em_info.get("nav") is not None:
-            if h_nav and b_nav and "nav" in h_nav:
-                inav = h_nav.index("nav")
-                idate = h_nav.index("date") if "date" in h_nav else 0
-                if b_nav[-1][idate] == date:
-                    b_nav[-1][inav] = str(em_info["nav"])
-                    prev_nav = fnum(b_nav[-2][inav]) if len(b_nav) >= 2 else None
-                    if "navChange" in h_nav and prev_nav:
-                        b_nav[-1][h_nav.index("navChange")] = f"{em_info['nav'] - prev_nav:+.4f}"
-                    if "navChangePct" in h_nav and em_info.get("chg_pct") is not None:
-                        b_nav[-1][h_nav.index("navChangePct")] = str(em_info["chg_pct"])
-                    nav_lines = ["| " + " | ".join(h_nav) + " |", "| " + " | ".join(["---"] * len(h_nav)) + " |"]
-                    for r in b_nav:
-                        nav_lines.append("| " + " | ".join(r) + " |")
-                    raw["etf_nav"] = "\n".join(nav_lines)
-
+def _parse_etf_tables(raw: dict[str, str]) -> tuple[dict, dict, dict, dict, dict, dict]:
+    """解析 quote/overview/technical/chip/fund_flow/profile（纯函数）。"""
     def tbl(key: str) -> dict:
         h, b = parse_md_table(raw.get(key, ""))
         return dict(zip(h, b[0])) if h and b else {}
 
-    quote = tbl("quote")
-    overview = tbl("etf_overview")
-    technical = tbl("technical")
-    chip = tbl("chip")
-    fund_flow = tbl("fund_flow")
-    profile = tbl("etf_profile")
+    return (tbl("quote"), tbl("etf_overview"), tbl("technical"),
+            tbl("chip"), tbl("fund_flow"), tbl("etf_profile"))
 
-    # 3. 通道健康度（供 _gap_ledger.py 正则解析，格式不可改）
+
+def _etf_channel_health(raw: dict[str, str], date: str, mode: str) -> tuple[int, int, str]:
+    """通道健康度汇总（含新鲜度 / 申万退化 / 结构性登记）（纯函数）。"""
     n_ok = len([k for k in raw if ok_of(raw[k])])
     n_total = len(raw)
     bad_list = [(k, "unavailable") for k in raw if not ok_of(raw[k])]
@@ -492,66 +454,13 @@ def main(argv: list[str] | None = None) -> int:
     bad_list += _sector_fin_gaps(raw, mode)
     bad_list += _structural_gaps(mode)
     bad_str = ", ".join(f"{k}={s}" for k, s in sorted(bad_list)) if bad_list else "无"
+    return n_ok, n_total, bad_str
 
-    # 4. 组织证据包
-    L: list[str] = []
-    kind = {"industry": "A股行业指数ETF", "strategy": "A股策略指数ETF",
-            "commodity": "A股商品型ETF（贵金属）"}.get(mode, "A股ETF")
-    L.append(f"# 证据包：{ticker}（A股ETF）· 基准日 {date}")
-    L.append("")
-    L.append(f"- 采集日期: {date}")
-    L.append(f"- 标的代码: {ticker} (westock: {wcode})")
-    L.append(f"- 标的名称: {ticker_name}")
-    L.append("- 数据来源: westock CLI (腾讯官方接口) + TradingAgents 内置层")
-    L.append(f"- 通道健康度: 成功: {n_ok} / {n_total}")
-    L.append(f"- **非全绿通道**: {bad_str}")
-    L.append(f"- 市场状态: A股市场 {date} 15:00 CST **已正常收盘**（所有指标均基于当日收盘价）")
-    L.append("")
-    L.append("---")
-    L.append("")
-    L.append("## 0. ★★ 载体判定与数据缺口声明（先读）")
-    L.append("")
-    L.append(f"### 载体属性：**{kind}**")
-    L.append("- **单体财务报表与高管交易**：ETF 为被动证券投资基金，不具备单体上市公司的营业收入、净利润、"
-             "资产负债表及董监高持股（Class A 结构性属性）。")
-    if mode == "industry":
-        L.append(f"  本证据包以 **ETF 聚合估值、申万一级{meta.get('sector_name', '')}行业财务报表、十大重仓股穿透** "
-                 "作为基本面与估值依据。")
-    elif mode == "commodity":
-        L.append(f"  本证据包以 **ETF 产品档案（费率/规模/跟踪指数/跟踪目标）、跟踪标的"
-                 f"（{meta.get('track_name') or _prof0.get('trackIndexName') or track_index}）"
-                 "现货价格走势、净值与折溢价** 作为「基本面」依据。")
-        L.append("  ⚠️ **商品型 ETF 不适用**：PE / PB / 股息率 / 红利溢价 / ROE 等**权益估值指标**"
-                 "（标的资产是黄金现货合约，不产生盈利与分红）⇒ 本证据包**不输出**这些字段，"
-                 "下游**不得**引用任何权益类估值读数。**其唯一可比较的成本项是费率与跟踪误差**。")
-    else:
-        # ★ 2026-11-03 修：此处原写死「红利低波是跨行业策略指数，无对应申万一级行业」，
-        #   对 512170（医疗ETF，跟踪中证医疗）是**错的** —— 医疗与申万医药生物高度对应，
-        #   也不是红利低波。改为按实际跟踪指数名生成，并只声明「不套用申万行业通道」这一
-        #   可验证的事实（估值一律以指数自身聚合分位为准）。
-        _tn = meta.get("track_name") or track_index
-        L.append(f"  本证据包以 **ETF 产品档案、跟踪指数（{_tn}）聚合估值（自带历史分位）、"
-                 "指数成分股与持仓穿透** 作为基本面与估值依据。")
-        L.append(f"  ⚠️ 跟踪指数 **{_tn}** 为主题/策略指数，与申万一级行业口径不完全对齐 ⇒ "
-                 "本证据包**不套用申万行业财务通道**，估值一律以该指数自身的聚合分位为准"
-                 "（下游**不得**用申万行业 PE/PB 替代）。")
-    L.append("- **期权维度（`option_structure` / `option_iv`）**：A 股目前仅有宽基 ETF 期权（50/300/500/1000/科创50），"
-             "**无场内行业 / 策略 / 商品型 ETF 期权**（Class A/S 缺口）。缺失场内期权隐波与偏斜定价，按框架规则**结论降为条件式**；"
-             "下行保护成本参考**上证50ETF/沪深300ETF 期权隐含波动率及本标的历史实现波动率（HV）**作为波动率环境代理"
-             "（**口径不同，仅作环境参照**）。")
-    L.append("- **散户社交舆情（`social:StockTwits`）**：海外 StockTwits 对 A 股 ETF 无讨论，"
-             "以国内主流财经新闻与机构投研研报语气作为情绪代理，情绪置信度上限设为 Medium/Low。")
-    L.append("")
-    L.append("---")
-    L.append("")
 
-    # ── 1. 行情与价格结构 ──
-    close = fnum(quote.get("price"))
+def _resolve_etf_52w_ytd(quote: dict, raw: dict, date: str,
+                         close: float | None) -> tuple[float | None, float | None, float | None, str, str]:
+    """52 周高低与 YTD：quote 缺失时由 K 线复算，返回 (high52, low52, ytd, kl_src, ytd_src)（纯函数）。"""
     high52, low52 = fnum(quote.get("high_52week")), fnum(quote.get("low_52week"))
-
-    # ★ 2026-11-03：上游 quote 对部分 A 股 ETF 不回传 52 周高低与 YTD（本次 512170 三者为空），
-    #   而证据包自带 260 根日线 —— 这属于「手边数据就能算却报未取到」的假缺口。
-    #   缺失时用 K 线复算，并在输出里标明来源，避免下游把复算值当成上游口径。
     _kl_hdr, _kl_rows = parse_md_table(raw.get("kline", ""))
     _ix = {h: i for i, h in enumerate(_kl_hdr)}
 
@@ -559,169 +468,219 @@ def main(argv: list[str] | None = None) -> int:
         i = _ix.get(col)
         return row[i] if (i is not None and i < len(row)) else ""
 
-    _kl_src = ""
+    kl_src = ""
     if _kl_rows and (high52 is None or low52 is None):
-        _win = _kl_rows[:250]                      # 250 个交易日 ≈ 52 周
-        _his = [x for x in (fnum(_cell(r, "high")) for r in _win) if x is not None]
-        _los = [x for x in (fnum(_cell(r, "low")) for r in _win) if x is not None]
-        if _his and _los:
-            high52 = high52 if high52 is not None else max(_his)
-            low52 = low52 if low52 is not None else min(_los)
-            _kl_src = "（**自 K 线 250 根复算**，上游 quote 未回传）"
+        win = _kl_rows[:250]                      # 250 个交易日 ≈ 52 周
+        his = [x for x in (fnum(_cell(r, "high")) for r in win) if x is not None]
+        los = [x for x in (fnum(_cell(r, "low")) for r in win) if x is not None]
+        if his and los:
+            high52 = high52 if high52 is not None else max(his)
+            low52 = low52 if low52 is not None else min(los)
+            kl_src = "（**自 K 线 250 根复算**，上游 quote 未回传）"
 
-    # YTD：基准必须是**上一年最后一个交易日收盘**（不是当年第一根）。
-    #   ★ 2026-11-03 实测踩坑：用「2026 年第一根 K 线（01-05 收 0.358）」当基准算出 -6.42%，
-    #   而正确基准是 2025-12-31 收盘 0.340 ⇒ -1.47%，与 etf_overview 完全一致。
-    #   差 5 个百分点的原因是年初首日大涨 5.29%，把首日涨幅算进了「年内」。
-    _ytd = fnum(quote.get("chg_ytd"))
-    _ytd_src = ""
-    if _ytd is None and _kl_rows and close:
-        _year = str(date)[:4]
-        _last_idx = None
-        for _i, _r in enumerate(_kl_rows):          # 列表为降序 ⇒ 越靠后日期越早
-            if _cell(_r, "date").startswith(_year):
-                _last_idx = _i
-        if _last_idx is not None:
-            _base_row = (_kl_rows[_last_idx + 1]
-                         if _last_idx + 1 < len(_kl_rows) else _kl_rows[_last_idx])
-            _base = fnum(_cell(_base_row, "last"))
-            if _base:
-                _ytd = 100 * (close - _base) / _base
-                _ytd_src = f"（基准 {_cell(_base_row, 'date')} 收盘 {_base}）"
+    # YTD 基准必须是上一年最后一个交易日收盘（不是当年第一根）。
+    ytd = fnum(quote.get("chg_ytd"))
+    ytd_src = ""
+    if ytd is None and _kl_rows and close:
+        year = str(date)[:4]
+        last_idx = None
+        for i, r in enumerate(_kl_rows):          # 列表为降序 ⇒ 越靠后日期越早
+            if _cell(r, "date").startswith(year):
+                last_idx = i
+        if last_idx is not None:
+            base_row = (_kl_rows[last_idx + 1]
+                        if last_idx + 1 < len(_kl_rows) else _kl_rows[last_idx])
+            base = fnum(_cell(base_row, "last"))
+            if base:
+                ytd = 100 * (close - base) / base
+                ytd_src = f"（基准 {_cell(base_row, 'date')} 收盘 {base}）"
+    return high52, low52, ytd, kl_src, ytd_src
 
+
+def _render_etf_intro(ticker: str, date: str, wcode: str, ticker_name: str, n_ok: int,
+                      n_total: int, bad_str: str, mode: str, meta: dict, prof0: dict,
+                      track_index: str | None) -> list[str]:
+    """证据包抬头 + §0 载体判定段渲染（纯函数）。"""
+    lines: list[str] = []
+    kind = {"industry": "A股行业指数ETF", "strategy": "A股策略指数ETF",
+            "commodity": "A股商品型ETF（贵金属）"}.get(mode, "A股ETF")
+    lines.append(f"# 证据包：{ticker}（A股ETF）· 基准日 {date}")
+    lines.append("")
+    lines.append(f"- 采集日期: {date}")
+    lines.append(f"- 标的代码: {ticker} (westock: {wcode})")
+    lines.append(f"- 标的名称: {ticker_name}")
+    lines.append("- 数据来源: westock CLI (腾讯官方接口) + TradingAgents 内置层")
+    lines.append(f"- 通道健康度: 成功: {n_ok} / {n_total}")
+    lines.append(f"- **非全绿通道**: {bad_str}")
+    lines.append(f"- 市场状态: A股市场 {date} 15:00 CST **已正常收盘**（所有指标均基于当日收盘价）")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    lines.append("## 0. ★★ 载体判定与数据缺口声明（先读）")
+    lines.append("")
+    lines.append(f"### 载体属性：**{kind}**")
+    lines.append("- **单体财务报表与高管交易**：ETF 为被动证券投资基金，不具备单体上市公司的营业收入、净利润、"
+                 "资产负债表及董监高持股（Class A 结构性属性）。")
+    if mode == "industry":
+        lines.append(f"  本证据包以 **ETF 聚合估值、申万一级{meta.get('sector_name', '')}行业财务报表、十大重仓股穿透** "
+                     "作为基本面与估值依据。")
+    elif mode == "commodity":
+        lines.append(f"  本证据包以 **ETF 产品档案（费率/规模/跟踪指数/跟踪目标）、跟踪标的"
+                     f"（{meta.get('track_name') or prof0.get('trackIndexName') or track_index}）"
+                     "现货价格走势、净值与折溢价** 作为「基本面」依据。")
+        lines.append("  ⚠️ **商品型 ETF 不适用**：PE / PB / 股息率 / 红利溢价 / ROE 等**权益估值指标**"
+                     "（标的资产是黄金现货合约，不产生盈利与分红）⇒ 本证据包**不输出**这些字段，"
+                     "下游**不得**引用任何权益类估值读数。**其唯一可比较的成本项是费率与跟踪误差**。")
+    else:
+        # 按实际跟踪指数名生成，只声明「不套用申万行业通道」这一可验证事实。
+        _tn = meta.get("track_name") or track_index
+        lines.append(f"  本证据包以 **ETF 产品档案、跟踪指数（{_tn}）聚合估值（自带历史分位）、"
+                     "指数成分股与持仓穿透** 作为基本面与估值依据。")
+        lines.append(f"  ⚠️ 跟踪指数 **{_tn}** 为主题/策略指数，与申万一级行业口径不完全对齐 ⇒ "
+                     "本证据包**不套用申万行业财务通道**，估值一律以该指数自身的聚合分位为准"
+                     "（下游**不得**用申万行业 PE/PB 替代）。")
+    lines.append("- **期权维度（`option_structure` / `option_iv`）**：A 股目前仅有宽基 ETF 期权（50/300/500/1000/科创50），"
+                 "**无场内行业 / 策略 / 商品型 ETF 期权**（Class A/S 缺口）。缺失场内期权隐波与偏斜定价，按框架规则**结论降为条件式**；"
+                 "下行保护成本参考**上证50ETF/沪深300ETF 期权隐含波动率及本标的历史实现波动率（HV）**作为波动率环境代理"
+                 "（**口径不同，仅作环境参照**）。")
+    lines.append("- **散户社交舆情（`social:StockTwits`）**：海外 StockTwits 对 A 股 ETF 无讨论，"
+                 "以国内主流财经新闻与机构投研研报语气作为情绪代理，情绪置信度上限设为 Medium/Low。")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    return lines
+
+
+def _render_etf_quote_section(quote: dict, overview: dict, raw: dict, date: str,
+                              close: float | None, high52: float | None, low52: float | None,
+                              ytd: float | None, kl_src: str, ytd_src: str) -> list[str]:
+    """§1 行情与价格结构渲染（纯函数）。"""
+    lines: list[str] = []
     high_pct = f"{100*(close-high52)/high52:+.2f}%" if close and high52 else "—"
     low_pct = f"{100*(close-low52)/low52:+.2f}%" if close and low52 else "—"
-    L.append("## 1. 行情与价格结构")
-    L.append("")
-    L.append("```")
-    L.append(f"关键统计 ({date} 已收盘):")
-    L.append(f"  - 收盘价: {quote.get('price', '[未取到]')}")
-    L.append(f"  - 前收价: {quote.get('prev_close', '[未取到]')}")
-    L.append(f"  - 开盘价: {quote.get('open', '[未取到]')}")
-    L.append(f"  - 最高价: {quote.get('high', '[未取到]')}")
-    L.append(f"  - 最低价: {quote.get('low', '[未取到]')}")
+    lines.append("## 1. 行情与价格结构")
+    lines.append("")
+    lines.append("```")
+    lines.append(f"关键统计 ({date} 已收盘):")
+    lines.append(f"  - 收盘价: {quote.get('price', '[未取到]')}")
+    lines.append(f"  - 前收价: {quote.get('prev_close', '[未取到]')}")
+    lines.append(f"  - 开盘价: {quote.get('open', '[未取到]')}")
+    lines.append(f"  - 最高价: {quote.get('high', '[未取到]')}")
+    lines.append(f"  - 最低价: {quote.get('low', '[未取到]')}")
     cp, chg = fnum(quote.get("change_percent")), fnum(quote.get("change"))
-    L.append(f"  - 涨跌幅: {cp:+.2f}% ({chg:+.3f} 元)" if (cp is not None and chg is not None)
-             else f"  - 涨跌幅: {quote.get('change_percent', '[未取到]')}% ({quote.get('change', '[未取到]')} 元)")
-    L.append(f"  - 成交量: {quote.get('volume', '[未取到]')} 手")
-    L.append(f"  - 成交额: {quote.get('amount', '[未取到]')} 元")
-    L.append(f"  - 换手率: {quote.get('turnover_rate', '[未取到]')}%")
-    L.append(f"  - 量比: {quote.get('volume_ratio', '[未取到]')}")
-    L.append(f"  - ETF规模: {overview.get('etfSize', quote.get('total_market_cap', '[未取到]'))} 元")
-    # ★ 2026-10-16：`etf overview` 的 `etfSize` 是 **T−1 口径**（实测：`--date 2026-10-14` 返回
-    #   123.75 亿 = 10-13 的规模；`--date 2026-10-15` 返回 124.55 亿 = 10-14 的规模；
-    #   而第三方两个独立源（新浪 2026-10-16 / 经济观察网 2026-10-16）对 10-15 给出一致的
-    #   103.02 亿份 × 单位净值 1.1955 = **123.16 亿**）。
-    #   基金规模由管理人**日终结算后**发布 ⇒ 天然滞后一个交易日。不加声明会被下游
-    #   当成「基准日当日规模」直接引用（差额约 1.1%），属铁律 3 那类口径静默失败。
-    L.append("    ⚠️ 口径：`etfSize` 为 **T−1（上一交易日结算后）规模**，非基准日当日规模；")
-    L.append("       当日规模口径见 §6 净值表（最新份额 × 当日单位净值），引用时必须声明取哪一个。")
-    L.append(f"  - ETF总资产: {overview.get('totalAsset', '[未取到]')} 元")
+    lines.append(f"  - 涨跌幅: {cp:+.2f}% ({chg:+.3f} 元)" if (cp is not None and chg is not None)
+                 else f"  - 涨跌幅: {quote.get('change_percent', '[未取到]')}% ({quote.get('change', '[未取到]')} 元)")
+    lines.append(f"  - 成交量: {quote.get('volume', '[未取到]')} 手")
+    lines.append(f"  - 成交额: {quote.get('amount', '[未取到]')} 元")
+    lines.append(f"  - 换手率: {quote.get('turnover_rate', '[未取到]')}%")
+    lines.append(f"  - 量比: {quote.get('volume_ratio', '[未取到]')}")
+    lines.append(f"  - ETF规模: {overview.get('etfSize', quote.get('total_market_cap', '[未取到]'))} 元")
+    # etfSize 为 T−1 口径（管理人日终结算后发布），必须显式声明。
+    lines.append("    ⚠️ 口径：`etfSize` 为 **T−1（上一交易日结算后）规模**，非基准日当日规模；")
+    lines.append("       当日规模口径见 §6 净值表（最新份额 × 当日单位净值），引用时必须声明取哪一个。")
+    lines.append(f"  - ETF总资产: {overview.get('totalAsset', '[未取到]')} 元")
     disc = fnum(overview.get("etfDisc"))
     disc_note = ("" if disc is None else
                  (" (溢价)" if disc > 0 else (" (折价)" if disc < 0 else " (平水)")))
-    L.append(f"  - ETF折溢价率: {overview.get('etfDisc', '[未取到]')}%{disc_note}")
-    L.append(f"  - 52周最高: {high52 if high52 is not None else '[未取到]'}{_kl_src}")
-    L.append(f"  - 52周最低: {low52 if low52 is not None else '[未取到]'}{_kl_src}")
-    L.append(f"  - 距52周最高: {high_pct}")
-    L.append(f"  - 距52周最低: {low_pct}")
-    L.append(f"  - 5日涨跌幅: {quote.get('chg_5d', '[未取到]')}%")
-    L.append(f"  - 10日涨跌幅: {quote.get('chg_10d', '[未取到]')}%")
-    L.append(f"  - 20日涨跌幅: {quote.get('chg_20d', '[未取到]')}%")
-    L.append(f"  - 60日涨跌幅: {quote.get('chg_60d', '[未取到]')}%")
-    L.append(f"  - 年初至今(YTD): {_ytd:+.2f}%{_ytd_src}" if _ytd is not None else "  - 年初至今(YTD): [未取到]")
-    L.append(f"  - 1年最大回撤: {overview.get('maxDrawdown1Y', '[未取到]')}%")
-    L.append(f"  - 年初至今最大回撤: {overview.get('ytdMaxDrawdown', '[未取到]')}%")
-    L.append("```")
-    L.append("")
-    _kl_bars = len([r for r in parse_md_table(raw.get("kline", ""))[1] if r])
-    L.append(f"### 日K线历史序列 ({_kl_bars} 根，含 {date} 收盘)")
-    L.append("")
-    L.append(raw.get("kline", "").strip())
-    L.append("")
-    L.append("---")
-    L.append("")
+    lines.append(f"  - ETF折溢价率: {overview.get('etfDisc', '[未取到]')}%{disc_note}")
+    lines.append(f"  - 52周最高: {high52 if high52 is not None else '[未取到]'}{kl_src}")
+    lines.append(f"  - 52周最低: {low52 if low52 is not None else '[未取到]'}{kl_src}")
+    lines.append(f"  - 距52周最高: {high_pct}")
+    lines.append(f"  - 距52周最低: {low_pct}")
+    lines.append(f"  - 5日涨跌幅: {quote.get('chg_5d', '[未取到]')}%")
+    lines.append(f"  - 10日涨跌幅: {quote.get('chg_10d', '[未取到]')}%")
+    lines.append(f"  - 20日涨跌幅: {quote.get('chg_20d', '[未取到]')}%")
+    lines.append(f"  - 60日涨跌幅: {quote.get('chg_60d', '[未取到]')}%")
+    lines.append(f"  - 年初至今(YTD): {ytd:+.2f}%{ytd_src}" if ytd is not None else "  - 年初至今(YTD): [未取到]")
+    lines.append(f"  - 1年最大回撤: {overview.get('maxDrawdown1Y', '[未取到]')}%")
+    lines.append(f"  - 年初至今最大回撤: {overview.get('ytdMaxDrawdown', '[未取到]')}%")
+    lines.append("```")
+    lines.append("")
+    kl_bars = len([r for r in parse_md_table(raw.get("kline", ""))[1] if r])
+    lines.append(f"### 日K线历史序列 ({kl_bars} 根，含 {date} 收盘)")
+    lines.append("")
+    lines.append(raw.get("kline", "").strip())
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    return lines
 
-    # ── 2. 技术指标与筹码结构 ──
+
+def _render_etf_technical_chip(quote: dict, technical: dict, chip: dict,
+                               date: str, close: float | None) -> list[str]:
+    """§2 技术指标与筹码结构渲染（纯函数）。"""
+    lines: list[str] = []
     ma5, ma10, ma20 = fnum(technical.get("MA_5")), fnum(technical.get("MA_10")), fnum(technical.get("MA_20"))
     ma60, ma120, ma250 = fnum(technical.get("MA_60")), fnum(technical.get("MA_120")), fnum(technical.get("MA_250"))
     bu, bm, bl = fnum(technical.get("BOLL_UPPER")), fnum(technical.get("BOLL_MID")), fnum(technical.get("BOLL_LOWER"))
+
     def dev(m):
         return (f"{100*(close-m)/m:+.2f}%" if (close and m) else "—")
+
     bw = (bu - bl) if (bu is not None and bl is not None) else None
     bw_pct = f"{100*bw/bm:.2f}%" if (bw is not None and bm) else "—"
-    L.append("## 2. 技术指标与筹码结构")
-    L.append("")
-    L.append(f"### 2.1 均线与通道系统 ({date} 收盘)")
-    L.append("```")
-    L.append(f"收盘价: {technical.get('closePrice', quote.get('price', '[未取到]'))}")
-    L.append(f"MA_5:   {technical.get('MA_5', '[未取到]')} (偏离度: {dev(ma5)})")
-    L.append(f"MA_10:  {technical.get('MA_10', '[未取到]')} (偏离度: {dev(ma10)})")
-    L.append(f"MA_20:  {technical.get('MA_20', '[未取到]')} (偏离度: {dev(ma20)})")
-    L.append(f"MA_60:  {technical.get('MA_60', '[未取到]')} (偏离度: {dev(ma60)})")
-    L.append(f"MA_120: {technical.get('MA_120', '[未取到]')} (偏离度: {dev(ma120)})")
-    L.append(f"MA_250: {technical.get('MA_250', '[未取到]')} (年线，偏离度: {dev(ma250)})")
-    L.append("")
-    L.append("BOLL 布林带 (20, 2):")
-    L.append(f"  - 上轨: {technical.get('BOLL_UPPER', '[未取到]')}")
-    L.append(f"  - 中轨: {technical.get('BOLL_MID', '[未取到]')}")
-    L.append(f"  - 下轨: {technical.get('BOLL_LOWER', '[未取到]')}")
-    L.append(f"  - 带宽: {bw:.3f} ({bw_pct})" if bw is not None else "  - 带宽: [未取到]")
-    L.append(f"  - 现价距下轨: {(100*(close-bl)/bl):+.2f}%{note_gap_lower(close, bl)}"
-             if (close and bl) else "  - 现价距下轨: [未取到]")
-    L.append("```")
-    L.append("")
-    L.append("### 2.2 动量与超买超卖指标")
-    L.append("```")
-    L.append("MACD (12, 26, 9):")
-    L.append(f"  - DIF: {technical.get('DIF', '[未取到]')}")
-    L.append(f"  - DEA: {technical.get('DEA', '[未取到]')}")
-    L.append(f"  - 柱状图 (MACD): {technical.get('MACD', '[未取到]')}")
-    L.append("")
-    L.append("KDJ (9, 3, 3):")
-    L.append(f"  - K: {technical.get('KDJ_K', '[未取到]')}")
-    L.append(f"  - D: {technical.get('KDJ_D', '[未取到]')}")
-    L.append(f"  - J: {technical.get('KDJ_J', '[未取到]')}{note_j(technical.get('KDJ_J'))}")
-    L.append("")
-    L.append("RSI (6, 12, 24):")
-    L.append(f"  - RSI_6:  {technical.get('RSI_6', '[未取到]')}{note_rsi6(technical.get('RSI_6'))}")
-    L.append(f"  - RSI_12: {technical.get('RSI_12', '[未取到]')}")
-    L.append(f"  - RSI_24: {technical.get('RSI_24', '[未取到]')}")
-    L.append("```")
-    L.append("")
-    L.append(f"### 2.3 筹码分布 ({date})")
-    L.append("```")
+    lines.append("## 2. 技术指标与筹码结构")
+    lines.append("")
+    lines.append(f"### 2.1 均线与通道系统 ({date} 收盘)")
+    lines.append("```")
+    lines.append(f"收盘价: {technical.get('closePrice', quote.get('price', '[未取到]'))}")
+    lines.append(f"MA_5:   {technical.get('MA_5', '[未取到]')} (偏离度: {dev(ma5)})")
+    lines.append(f"MA_10:  {technical.get('MA_10', '[未取到]')} (偏离度: {dev(ma10)})")
+    lines.append(f"MA_20:  {technical.get('MA_20', '[未取到]')} (偏离度: {dev(ma20)})")
+    lines.append(f"MA_60:  {technical.get('MA_60', '[未取到]')} (偏离度: {dev(ma60)})")
+    lines.append(f"MA_120: {technical.get('MA_120', '[未取到]')} (偏离度: {dev(ma120)})")
+    lines.append(f"MA_250: {technical.get('MA_250', '[未取到]')} (年线，偏离度: {dev(ma250)})")
+    lines.append("")
+    lines.append("BOLL 布林带 (20, 2):")
+    lines.append(f"  - 上轨: {technical.get('BOLL_UPPER', '[未取到]')}")
+    lines.append(f"  - 中轨: {technical.get('BOLL_MID', '[未取到]')}")
+    lines.append(f"  - 下轨: {technical.get('BOLL_LOWER', '[未取到]')}")
+    lines.append(f"  - 带宽: {bw:.3f} ({bw_pct})" if bw is not None else "  - 带宽: [未取到]")
+    lines.append(f"  - 现价距下轨: {(100*(close-bl)/bl):+.2f}%{note_gap_lower(close, bl)}"
+                 if (close and bl) else "  - 现价距下轨: [未取到]")
+    lines.append("```")
+    lines.append("")
+    lines.append("### 2.2 动量与超买超卖指标")
+    lines.append("```")
+    lines.append("MACD (12, 26, 9):")
+    lines.append(f"  - DIF: {technical.get('DIF', '[未取到]')}")
+    lines.append(f"  - DEA: {technical.get('DEA', '[未取到]')}")
+    lines.append(f"  - 柱状图 (MACD): {technical.get('MACD', '[未取到]')}")
+    lines.append("")
+    lines.append("KDJ (9, 3, 3):")
+    lines.append(f"  - K: {technical.get('KDJ_K', '[未取到]')}")
+    lines.append(f"  - D: {technical.get('KDJ_D', '[未取到]')}")
+    lines.append(f"  - J: {technical.get('KDJ_J', '[未取到]')}{note_j(technical.get('KDJ_J'))}")
+    lines.append("")
+    lines.append("RSI (6, 12, 24):")
+    lines.append(f"  - RSI_6:  {technical.get('RSI_6', '[未取到]')}{note_rsi6(technical.get('RSI_6'))}")
+    lines.append(f"  - RSI_12: {technical.get('RSI_12', '[未取到]')}")
+    lines.append(f"  - RSI_24: {technical.get('RSI_24', '[未取到]')}")
+    lines.append("```")
+    lines.append("")
+    lines.append(f"### 2.3 筹码分布 ({date})")
+    lines.append("```")
     cac = fnum(chip.get("chipAvgCost"))
     cac_dev = f"{100*(close-cac)/cac:+.2f}%" if (close and cac) else "—"
-    L.append(f"筹码平均成本: {chip.get('chipAvgCost', '[未取到]')} 元 (现价相对平均成本: {cac_dev})")
-    L.append(f"获利盘比例:   {chip.get('chipProfitRate', '[未取到]')}%{note_chip(chip.get('chipProfitRate'))}")
-    L.append(f"70% 筹码集中度: {chip.get('chipConcentration70', '[未取到]')}%")
-    L.append(f"90% 筹码集中度: {chip.get('chipConcentration90', '[未取到]')}%")
-    L.append("```")
-    L.append("")
-    L.append("---")
-    L.append("")
+    lines.append(f"筹码平均成本: {chip.get('chipAvgCost', '[未取到]')} 元 (现价相对平均成本: {cac_dev})")
+    lines.append(f"获利盘比例:   {chip.get('chipProfitRate', '[未取到]')}%{note_chip(chip.get('chipProfitRate'))}")
+    lines.append(f"70% 筹码集中度: {chip.get('chipConcentration70', '[未取到]')}%")
+    lines.append(f"90% 筹码集中度: {chip.get('chipConcentration90', '[未取到]')}%")
+    lines.append("```")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    return lines
 
-    if mode == "industry":
-        _render_industry(L, raw, overview, fund_flow, ticker, date, meta, sector_code,
-                         news_asof=_caliber_gate.news_asof(dec))
-    else:
-        _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, track_index, mode=mode,
-                         news_asof=_caliber_gate.news_asof(dec))
 
-    content_md = "\n".join(L) + "\n"
-
-    # ★ 2026-10-26 盘中闸门：渲染函数内市场状态是**硬写**的，落盘前统一改写。
-    content_md = _caliber_gate.rewrite_header(content_md, ticker=ticker, kind="A股ETF", dec=dec)
-    content_md = _caliber_gate.append_intraday_section(
-        content_md, dec=dec, snapshot=intraday_snapshot,
-        anchor="日线、§2 技术指标、§2.3 筹码")
-
-    # ── JSON 摘要 ──
+def build_etf_summary_json(ticker: str, date: str, mode: str, ticker_name: str, meta: dict,
+                           quote: dict, overview: dict, technical: dict, chip: dict,
+                           fund_flow: dict, raw: dict, n_ok: int, n_total: int) -> dict:
+    """组装 A 股 ETF 证据 JSON 摘要（纯函数）。"""
     def g(d, k, default=None):
         return fnum(d.get(k), default)
 
-    summary_json = {
+    return {
         "ticker": ticker,
         "as_of": date,
         "type": "A_SHARE_ETF",
@@ -788,6 +747,93 @@ def main(argv: list[str] | None = None) -> int:
         "channels_ok": n_ok,
         "channels_total": n_total,
     }
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_arg_parser().parse_args(argv)
+
+    ticker = args.ticker
+    date = _clock.as_of_date(args.date, _clock.CN_TZ)
+    meta = KNOWN.get(ticker, {})
+    wcode = meta.get("wcode") or _wcode_of(ticker)
+    mode = args.mode or meta.get("mode") or "industry"
+    track_index = args.track_index or meta.get("track_index")
+    sector_code = args.sector or meta.get("sector")
+    ticker_name = meta.get("name", UNKNOWN_NAME)
+
+    # ★ 2026-10-26：**盘中闸门**已收口到 `_caliber_gate`（原先内联在本文件，
+    #   导致 A 股个股采集器要再抄一遍）。逻辑见该模块 docstring 的事故记录。
+    dec = _caliber_gate.resolve(date, market="A")
+    intraday_snapshot = ""
+    if dec.is_intraday:
+        intraday_snapshot = run_westock(["quote", wcode])
+        print(f"  ⚠️⚠️ 盘中闸门：{dec.now_local:%H:%M} CST 尚未收盘，"
+              f"指标基准日 {dec.requested_date} → {dec.effective_date}")
+    date = dec.effective_date
+
+    print(f"[A股ETF采集] {ticker} ({wcode})  模式={mode}  基准日 {date}")
+    if not WESTOCK.exists():
+        print(f"  ✗ westock 不存在：{WESTOCK}")
+        return 1
+
+    # ★ 2026-10-16 新增：**载体预判定**（必须在 `build_tasks` **之前** —— 模式决定采集哪些通道）。
+    #   起因：`--mode strategy` 的渲染文案是为 **515100 红利低波** 写的（股息率 vs 无风险利率、
+    #   红利溢价率、破净 PB 托底）。硬套到**商品型 ETF**（黄金/白银）上，会输出
+    #   「股息率低于无风险利率 ⇒ 红利策略吸引力不成立」这类**完全不适用**的结论
+    #   —— 黄金 ETF 既无股息也无 PB，属铁律 3 的静默失败（外观正常、结论荒谬）。
+    #   判据：基金名称含 黄金|金ETF|白银|贵金属（一次轻量 quote 调用，成本可忽略）。
+    if args.mode is None and meta.get("mode") is None:
+        _qh0, _qb0 = parse_md_table(run_westock(["quote", wcode]))
+        _nm = str((dict(zip(_qh0, _qb0[0])) if _qh0 and _qb0 else {}).get("name", ""))
+        if any(k in _nm for k in ("黄金", "金ETF", "白银", "贵金属")):
+            mode = "commodity"
+            print(f"  · 载体预判定：**商品型 ETF**（信号：{_nm}）")
+
+    # 1. 采集原始数据
+    raw: dict[str, str] = {}
+    for name, cmd in build_tasks(mode, wcode, track_index, sector_code, date):
+        raw[name] = run_westock(cmd)
+        print(f"  {'✓' if ok_of(raw[name]) else '✗'} {name:18} {len(raw[name])} 字符")
+
+    _ph, _pb = parse_md_table(raw.get("etf_profile", ""))
+    _prof0 = dict(zip(_ph, _pb[0])) if _ph and _pb else {}
+
+    # 2. 解析核心字典与确权校验（东财净值补正；无效日期/无数据不改写）
+    _apply_eastmoney_nav(raw, ticker, date, mode)
+    quote, overview, technical, chip, fund_flow, profile = _parse_etf_tables(raw)
+
+    # 3. 通道健康度（供 _gap_ledger.py 正则解析，格式不可改）
+    n_ok, n_total, bad_str = _etf_channel_health(raw, date, mode)
+
+    # 4. 组织证据包
+    L: list[str] = []
+    L += _render_etf_intro(ticker, date, wcode, ticker_name, n_ok, n_total, bad_str,
+                           mode, meta, _prof0, track_index)
+    close = fnum(quote.get("price"))
+    high52, low52, ytd_val, _kl_src, _ytd_src = _resolve_etf_52w_ytd(quote, raw, date, close)
+    L += _render_etf_quote_section(quote, overview, raw, date, close, high52, low52,
+                                   ytd_val, _kl_src, _ytd_src)
+    L += _render_etf_technical_chip(quote, technical, chip, date, close)
+
+    if mode == "industry":
+        _render_industry(L, raw, overview, fund_flow, ticker, date, meta, sector_code,
+                         news_asof=_caliber_gate.news_asof(dec))
+    else:
+        _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, track_index, mode=mode,
+                         news_asof=_caliber_gate.news_asof(dec))
+
+    content_md = "\n".join(L) + "\n"
+
+    # ★ 2026-10-26 盘中闸门：渲染函数内市场状态是**硬写**的，落盘前统一改写。
+    content_md = _caliber_gate.rewrite_header(content_md, ticker=ticker, kind="A股ETF", dec=dec)
+    content_md = _caliber_gate.append_intraday_section(
+        content_md, dec=dec, snapshot=intraday_snapshot,
+        anchor="日线、§2 技术指标、§2.3 筹码")
+
+    summary_json = build_etf_summary_json(
+        ticker, date, mode, ticker_name, meta, quote, overview, technical,
+        chip, fund_flow, raw, n_ok, n_total,
+    )
 
     # ★ 用 requested_date 命名：盘中闸门会把 date 回退到上一交易日，
     #   若仍用 date 命名，会**静默覆盖**该交易日已封存的证据包。
