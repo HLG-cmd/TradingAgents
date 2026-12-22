@@ -484,6 +484,118 @@ def _score(raw: pd.DataFrame, weights: dict | None = None) -> pd.DataFrame:
 
 # ────────────────────────────── 主流程 ──────────────────────────────
 
+def _try_load_screening_cache(
+    cache_file: Path,
+    top_n: int,
+    return_details: bool,
+    weights: dict | None,
+) -> pd.DataFrame | dict | None:
+    if not cache_file.exists():
+        return None
+    try:
+        payload = json.loads(cache_file.read_text(encoding="utf-8"))
+        if payload.get("schema") != CACHE_SCHEMA_VERSION:
+            print(f"[Quant Radar] 缓存 schema 为 {payload.get('schema')!r}，当前需 {CACHE_SCHEMA_VERSION}，重新拉取")
+            return None
+        df = pd.DataFrame(payload["records"])
+        failed = payload.get("failed_records", [])
+        meta = payload.get("metadata", {})
+        meta["cached"] = True
+
+        subs = {"quality_score", "val_score", "growth_score", "trend_score"}
+        if subs <= set(df.columns) and not df.empty:
+            df["综合量化分"] = _composite(df, weights)
+            df = df.sort_values("综合量化分", ascending=False).reset_index(drop=True)
+            meta["validation"] = validation_summary(weights)
+
+        print(f"[Quant Radar] 命中日内缓存 {cache_file.name}（{len(df)} 只，综合分按当前权重重算）")
+        if meta.get("validation", {}).get("caveat"):
+            print(f"[Quant Radar] ⚠️ 验证状态：{meta['validation']['caveat']}")
+        df.attrs["failed_records"] = failed
+        df.attrs["metadata"] = meta
+        if return_details:
+            return {"top_df": df.head(top_n), "full_df": df, "failed_records": failed, "metadata": meta}
+        return df
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Quant Radar] 缓存不可用（{exc}），重新拉取")
+        return None
+
+
+def _fetch_prices_with_retry(tickers: list[str], today: str) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
+    price_res = _concurrent_map(lambda t: _fetch_price(t, today), tickers, MAX_WORKERS)
+    failed: dict[str, str] = {}
+    good: dict[str, pd.DataFrame] = {}
+    for tk, (_t, df, err) in price_res.items():
+        if err:
+            failed[tk] = err
+        else:
+            good[tk] = df
+
+    for rnd in range(RETRY_PASSES):
+        if not failed:
+            break
+        retry_list = list(failed)
+        print(f"[Quant Radar] 第 {rnd + 1} 轮补拉 {len(retry_list)} 只失败标的...")
+        retry_res = _concurrent_map(lambda t: _fetch_price(t, today), retry_list, 2)
+        still: dict[str, str] = {}
+        for tk, (_t, df, err) in retry_res.items():
+            if err:
+                still[tk] = err
+            else:
+                good[tk] = df
+                failed.pop(tk, None)
+        failed.update(still)
+    return good, failed
+
+
+def _assemble_screening_records(
+    valid: list[str],
+    good: dict[str, pd.DataFrame],
+    fund_res: dict[str, tuple],
+    failed: dict[str, str],
+) -> list[dict]:
+    records: list[dict] = []
+    for tk in valid:
+        tech = _technical_from_frame(good[tk])
+        if tech is None:
+            failed[tk] = f"K线不足 {MIN_BARS} 根"
+            continue
+        f = fund_res.get(tk, (tk, {}, None))[1] or {}
+        records.append({
+            "Ticker": tk,
+            "Price": tech["Price"],
+            "Trend": tech["Trend"],
+            "is_bull": tech["is_bull"],
+            "has_sma200": tech["has_sma200"],
+            "mom20": tech["mom20"],
+            "mom60": tech["mom60"],
+            "rsi": tech["rsi"],
+            "vol_ratio": tech["vol_ratio"],
+            "last_bar": tech["last_bar"],
+            "bars": tech["bars"],
+            "pe": f.get("pe"),
+            "roe": f.get("roe"),
+            "margin": f.get("margin"),
+            "rev_growth": f.get("rev_growth"),
+            "debt_to_equity": f.get("debt_to_equity"),
+        })
+    return records
+
+
+def _format_display_columns(out: pd.DataFrame) -> pd.DataFrame:
+    out["ROE%"] = out["roe"].apply(lambda x: f"{x * 100:.1f}%" if pd.notna(x) else "N/A")
+    out["净利率%"] = out["margin"].apply(lambda x: f"{x * 100:.1f}%" if pd.notna(x) else "N/A")
+    out["营收增速%"] = out["rev_growth"].apply(lambda x: f"{x * 100:.1f}%" if pd.notna(x) else "N/A")
+    out["PE"] = out["pe"].apply(
+        lambda x: f"{x:.1f}" if pd.notna(x) and x > 0 else ("亏损/NA" if pd.notna(x) else "N/A")
+    )
+    out["60日涨幅%"] = out["mom60"].round(1)
+    out["20日涨幅%"] = out["mom20"].round(1)
+    out["RSI"] = out["rsi"].round(1)
+    out["量比"] = out["vol_ratio"].round(2)
+    return out.sort_values("综合量化分", ascending=False).reset_index(drop=True)
+
+
 def run_quant_screening(
     tickers: list[str],
     top_n: int = 5,
@@ -506,105 +618,20 @@ def run_quant_screening(
 
     today = _clock.iso_today()
     cache_file = _maybe_cache_path(pool_name, today, tickers)
-    # 写入前清掉同池的旧日期缓存：它们永远不会再被命中（见函数文档）。
     _purge_stale_screener_caches(cache_file)
 
-    # 1) 日内缓存（schema 版本不匹配则视为未命中）
-    if not force_refresh and cache_file.exists():
-        try:
-            payload = json.loads(cache_file.read_text(encoding="utf-8"))
-            if payload.get("schema") != CACHE_SCHEMA_VERSION:
-                print(f"[Quant Radar] 缓存 schema 为 {payload.get('schema')!r}，"
-                      f"当前需 {CACHE_SCHEMA_VERSION}，重新拉取")
-                raise ValueError("cache schema mismatch")
-            df = pd.DataFrame(payload["records"])
-            failed = payload.get("failed_records", [])
-            meta = payload.get("metadata", {})
-            meta["cached"] = True
-
-            # 缓存只存与权重无关的子分数；综合分必须用**当前**权重重算，
-            # 否则调用方传了不同的 weights 仍会读到用旧权重算好的榜单。
-            subs = {"quality_score", "val_score", "growth_score", "trend_score"}
-            if subs <= set(df.columns) and not df.empty:
-                df["综合量化分"] = _composite(df, weights)
-                df = df.sort_values("综合量化分", ascending=False).reset_index(drop=True)
-                meta["validation"] = validation_summary(weights)
-
-            print(f"[Quant Radar] 命中日内缓存 {cache_file.name}（{len(df)} 只，综合分按当前权重重算）")
-            # 验证提示在缓存命中的路径上同样要打印 —— 它是结论可信度的一部分
-            if meta.get("validation", {}).get("caveat"):
-                print(f"[Quant Radar] ⚠️ 验证状态：{meta['validation']['caveat']}")
-            df.attrs["failed_records"] = failed
-            df.attrs["metadata"] = meta
-            if return_details:
-                return {"top_df": df.head(top_n), "full_df": df,
-                        "failed_records": failed, "metadata": meta}
-            return df
-        except Exception as exc:  # noqa: BLE001
-            if not isinstance(exc, ValueError):
-                print(f"[Quant Radar] 缓存不可用（{exc}），重新拉取")
+    if not force_refresh:
+        cached = _try_load_screening_cache(cache_file, top_n, return_details, weights)
+        if cached is not None:
+            return cached
 
     print(f"\n[Quant Radar] 逐票拉取 {len(tickers)} 只标的行情（并发 {MAX_WORKERS}）...")
-
-    # 2) 行情：受限并发 + 失败补拉
-    price_res = _concurrent_map(lambda t: _fetch_price(t, today), tickers, MAX_WORKERS)
-    failed: dict[str, str] = {}
-    good: dict[str, pd.DataFrame] = {}
-    for tk, (_t, df, err) in price_res.items():
-        if err:
-            failed[tk] = err
-        else:
-            good[tk] = df
-
-    for rnd in range(RETRY_PASSES):
-        if not failed:
-            break
-        retry_list = list(failed)
-        print(f"[Quant Radar] 第 {rnd + 1} 轮补拉 {len(retry_list)} 只失败标的...")
-        retry_res = _concurrent_map(lambda t: _fetch_price(t, today), retry_list, 2)
-        still = {}
-        for tk, (_t, df, err) in retry_res.items():
-            if err:
-                still[tk] = err
-            else:
-                good[tk] = df
-                failed.pop(tk, None)
-        failed.update(still)
-
+    good, failed = _fetch_prices_with_retry(tickers, today)
     valid = [t for t in tickers if t in good]
     print(f"[Quant Radar] 行情就绪 {len(valid)}/{len(tickers)}，并发获取基本面...")
 
-    # 3) 基本面
     fund_res = _concurrent_map(_fetch_fundamental, valid, MAX_WORKERS)
-
-    # 4) 组装
-    records, tech_meta = [], {}
-    for tk in valid:
-        tech = _technical_from_frame(good[tk])
-        if tech is None:
-            failed[tk] = f"K线不足 {MIN_BARS} 根"
-            continue
-        tech_meta[tk] = tech
-        f = fund_res.get(tk, (tk, {}, None))[1] or {}
-        records.append({
-            "Ticker": tk,
-            "Price": tech["Price"],
-            "Trend": tech["Trend"],
-            "is_bull": tech["is_bull"],
-            "has_sma200": tech["has_sma200"],
-            "mom20": tech["mom20"],
-            "mom60": tech["mom60"],
-            "rsi": tech["rsi"],
-            "vol_ratio": tech["vol_ratio"],
-            "last_bar": tech["last_bar"],
-            "bars": tech["bars"],
-            "pe": f.get("pe"),
-            "roe": f.get("roe"),
-            "margin": f.get("margin"),
-            "rev_growth": f.get("rev_growth"),
-            "debt_to_equity": f.get("debt_to_equity"),
-        })
-
+    records = _assemble_screening_records(valid, good, fund_res, failed)
     if not records:
         print("[Quant Radar] 未取得任何有效标的！")
         empty = pd.DataFrame()
@@ -612,22 +639,7 @@ def run_quant_screening(
         empty.attrs["metadata"] = {"scanned": len(tickers), "valid": 0, "failed": len(failed)}
         return empty
 
-    raw = pd.DataFrame(records)
-    out = _score(raw, weights)
-
-    # 5) 展示字段
-    out["ROE%"] = out["roe"].apply(lambda x: f"{x*100:.1f}%" if pd.notna(x) else "N/A")
-    out["净利率%"] = out["margin"].apply(lambda x: f"{x*100:.1f}%" if pd.notna(x) else "N/A")
-    out["营收增速%"] = out["rev_growth"].apply(lambda x: f"{x*100:.1f}%" if pd.notna(x) else "N/A")
-    out["PE"] = out["pe"].apply(
-        lambda x: f"{x:.1f}" if pd.notna(x) and x > 0 else ("亏损/NA" if pd.notna(x) else "N/A"))
-    out["60日涨幅%"] = out["mom60"].round(1)
-    out["20日涨幅%"] = out["mom20"].round(1)
-    out["RSI"] = out["rsi"].round(1)
-    out["量比"] = out["vol_ratio"].round(2)
-
-    out = out.sort_values("综合量化分", ascending=False).reset_index(drop=True)
-
+    out = _format_display_columns(_score(pd.DataFrame(records), weights))
     failed_records = [{"ticker": k, "reason": v} for k, v in sorted(failed.items())]
     meta = {
         "cached": False,
@@ -641,27 +653,34 @@ def run_quant_screening(
         "validation": validation_summary(weights),
     }
 
-    # 6) 缓存
     try:
-        cache_file.write_text(json.dumps({
-            "schema": CACHE_SCHEMA_VERSION,
-            "date": today, "pool": pool_name, "metadata": meta,
-            "records": out.to_dict(orient="records"), "failed_records": failed_records,
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "schema": CACHE_SCHEMA_VERSION,
+                    "date": today,
+                    "pool": pool_name,
+                    "metadata": meta,
+                    "records": out.to_dict(orient="records"),
+                    "failed_records": failed_records,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
         print(f"[Quant Radar] 已缓存至 {cache_file.name}")
     except Exception as exc:  # noqa: BLE001
         print(f"[Quant Radar] 写缓存警告: {exc}")
 
     if meta["dropped_pct"] > 5.0:
         print(f"[Quant Radar] ⚠️ 剔除率 {meta['dropped_pct']}% 偏高，请检查 failed_records")
-
     print(f"[Quant Radar] ⚠️ 验证状态：{meta['validation']['caveat']}")
 
     out.attrs["failed_records"] = failed_records
     out.attrs["metadata"] = meta
     if return_details:
-        return {"top_df": out.head(top_n), "full_df": out,
-                "failed_records": failed_records, "metadata": meta}
+        return {"top_df": out.head(top_n), "full_df": out, "failed_records": failed_records, "metadata": meta}
     return out
 
 

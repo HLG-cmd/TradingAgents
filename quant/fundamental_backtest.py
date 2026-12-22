@@ -160,104 +160,75 @@ def composite(f: pd.DataFrame, w: dict) -> pd.Series:
 
 # ── 主流程 ───────────────────────────────────────────────────────────────
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="四因子时点回测（EDGAR 基本面）")
-    ap.add_argument("--forward", type=int, default=21, help="前瞻交易日（默认 21）")
-    ap.add_argument("--rebalance", type=int, default=1,
-                    help="调仓间隔月数（默认 1）。设为 forward/21 可避免窗口重叠")
-    ap.add_argument("--start", default=None, help="起始月份 YYYY-MM")
-    ap.add_argument("--neutral", action="store_true",
-                    help="行业中性化：每个因子先在行业内去均值再排名")
-    ap.add_argument("--pool", choices=["nasdaq", "sp500", "sp1500"], default="nasdaq",
-                    help="股票池（默认 nasdaq=纳指100，与历史回测口径一致）")
-    ap.add_argument("--include-delisted", action="store_true",
-                    help="纳入已知退市标的（缓解幸存者偏差）")
-    ap.add_argument("--watch", action="store_true", help="衰减监测模式")
-    ap.add_argument("--recent", type=int, default=12, help="监测的近期窗口期数")
-    args = ap.parse_args()
+_FACTOR_KEYS = ("quality", "value", "val_pb", "val2", "growth", "cagr", "composite")
+_FACTOR_LABELS = {
+    "quality": "质量(ROE+净利率)",
+    "value": "估值(低PE)",
+    "val_pb": "估值(低PB)",
+    "val2": "估值(PE+PB双低)",
+    "growth": "成长(单季营收同比)",
+    "cagr": "★成长(3年营收CAGR)",
+    "composite": "★ 基本面综合分",
+}
 
-    print("═" * 100)
-    print("四因子时点回测（SEC EDGAR 重建历史基本面）")
-    print("═" * 100)
 
-    if args.pool == "nasdaq":
+def _resolve_pool(pool_name: str, include_delisted: bool) -> tuple[list[str], str]:
+    if pool_name == "nasdaq":
         pool = get_latest_nasdaq_100()
-    elif args.pool == "sp500":
+    elif pool_name == "sp500":
         from quant.stock_pools import get_latest_sp500
+
         pool = get_latest_sp500()
     else:
         from quant.stock_pools import get_latest_sp1500
+
         pool = get_latest_sp1500()
     delisted_note = ""
-    if args.include_delisted:
+    if include_delisted:
         pool = list(dict.fromkeys(pool + DELISTED_NAMES))
         delisted_note = f" + 已退市 {len(DELISTED_NAMES)} 只"
-    as_of = _clock.iso_today()
-    print(f"  股票池 {len(pool)} 只{delisted_note} · 前瞻 {args.forward} 交易日 "
-          f"· 调仓间隔 {args.rebalance} 个月")
+    return pool, delisted_note
 
-    sector_map = {}
-    if args.neutral:
-        sector_map = get_nasdaq100_sectors()
-        if not sector_map:
-            print("  ⚠️ 行业分类不可用，--neutral 将不生效")
-    print(f"  行业中性化: {'开' if (args.neutral and sector_map) else '关'}")
 
-    C, dropped = load_prices(pool, as_of)
-    print(f"  行情: {C.shape[1]} 只有效，覆盖 {str(C.index[0])[:10]} ~ {str(C.index[-1])[:10]}")
-
-    facts, ffailed = load_facts(list(C.columns))
-    print(f"  EDGAR: {len(facts)} 家就绪" + (f"，{len(ffailed)} 家失败" if ffailed else ""))
-
-    # ── 预热拆股因子缓存 ────────────────────────────────────────────────
-    # ⚠️ 这是个**纯网络、且原先是无声的**阶段：每只标的要一次
-    #    ``yf.Ticker(tk).splits``。实测纳指100 约 3 分钟、标普500 约 15~25 分钟，
-    #    期间磁盘零写入 ⇒ 从外部看像是「卡住了」，实际上在正常请求。
-    #    （2026-09-20 实测：标普500 全程 44 分钟，其中拆股预热占了近一半。）
-    #    预热后 ``_SPLIT_CACHE`` 生效，后续 17 个调仓日不再发网络请求。
-    print(f"  预热拆股因子（{len(C.columns)} 只，逐只请求 yfinance.splits）...")
-    _t0 = time.time()
-    _cols = list(C.columns)
+def _warmup_split_cache(cols: list[str], end_date: str) -> list[tuple[str, str]]:
+    print(f"  预热拆股因子（{len(cols)} 只，逐只请求 yfinance.splits）...")
+    t0 = time.time()
     split_failed: list[tuple[str, str]] = []
-    for _i, _tk in enumerate(_cols, 1):
+    for idx, tk in enumerate(cols, 1):
         try:
-            cumulative_split_factor(_tk, str(C.index[-1])[:10])
+            cumulative_split_factor(tk, end_date)
         except Exception as exc:  # noqa: BLE001 — 单票拆股预热失败记录后继续
-            split_failed.append((_tk, f"{type(exc).__name__}: {exc}"))
-            log_gap(f"fundamental_backtest.split_warmup.{_tk}", exc)
-        if _i % 50 == 0 or _i == len(_cols):
-            _el = time.time() - _t0
-            _eta = _el / _i * (len(_cols) - _i)
-            print(f"    [{_i}/{len(_cols)}] 已用 {_el/60:.1f} 分钟，"
-                  f"预计还需 {_eta/60:.1f} 分钟")
-    _sf_note = (
-        f"，{len(split_failed)} 只失败（{[t for t, _ in split_failed][:8]}）"
-        if split_failed
-        else ""
-    )
-    print(f"  ✓ 拆股缓存就绪（{time.time()-_t0:.0f}s{_sf_note}）")
-    if ffailed:
-        print(f"    （含已退市无法取价的：{[t for t, _ in ffailed][:8]}）")
+            split_failed.append((tk, f"{type(exc).__name__}: {exc}"))
+            log_gap(f"fundamental_backtest.split_warmup.{tk}", exc)
+        if idx % 50 == 0 or idx == len(cols):
+            el = time.time() - t0
+            eta = el / idx * (len(cols) - idx)
+            print(f"    [{idx}/{len(cols)}] 已用 {el / 60:.1f} 分钟，预计还需 {eta / 60:.1f} 分钟")
+    sf_note = f"，{len(split_failed)} 只失败（{[t for t, _ in split_failed][:8]}）" if split_failed else ""
+    print(f"  ✓ 拆股缓存就绪（{time.time() - t0:.0f}s{sf_note}）")
+    return split_failed
 
-    # 调仓日：每 --rebalance 个月取一个
-    month_key = pd.Series(C.index, index=C.index).dt.to_period("M")
-    all_rebal = list(pd.Series(C.index, index=C.index).groupby(month_key.values).last())
-    rebal = all_rebal[::args.rebalance]
-    if args.start:
-        rebal = [d for d in rebal if str(d)[:7] >= args.start]
 
-    rows = []
+def _run_rebalance_loop(
+    C: pd.DataFrame,
+    facts: dict,
+    sector_map: dict[str, str],
+    rebal: list[pd.Timestamp],
+    forward: int,
+    neutral_enabled: bool,
+) -> list[dict]:
+    rows: list[dict] = []
     for t in rebal:
         i = C.index.get_loc(t)
-        if i < 210 or i + args.forward >= len(C):
+        if i < 210 or i + forward >= len(C):
             continue
         raw = raw_factors_at(C, facts, t)
         if raw.empty or len(raw) < 10:
             continue
-        fwd = (C.iloc[i + args.forward] / C.iloc[i] - 1.0).reindex(raw.index)
+        fwd = (C.iloc[i + forward] / C.iloc[i] - 1.0).reindex(raw.index)
 
         rec = {"date": str(t)[:10], "n": len(raw)}
-        for tag, neutral in (("raw", False), ("neu", bool(args.neutral and sector_map))):
+        for tag, neutral in (("raw", False), ("neu", neutral_enabled)):
             if tag == "neu" and not neutral:
                 continue
             sc = score_frame(raw, sector_map, neutral)
@@ -273,73 +244,49 @@ def main() -> int:
             rec[f"{tag}_IC_composite"] = spearman(comp, fwd)
             rec[f"{tag}_SP_composite"] = quintile_spread(comp, fwd)
         rows.append(rec)
+    return rows
 
-    if not rows:
-        print("\n✗ 样本不足")
-        return 1
 
-    R = pd.DataFrame(rows)
-    print(f"\n  有效调仓期数: {len(R)}（{R['date'].iloc[0]} ~ {R['date'].iloc[-1]}）"
-          f"  平均标的数 {R['n'].mean():.0f}")
-
-    # ── 重叠窗口警告 ─────────────────────────────────────────────────────
-    # 月度调仓 + 长前瞻 => 相邻观测共享大部分收益区间，彼此高度相关。
-    # 此时按独立样本算出的 t 值会**严重高估**显著性。
-    # ⚠️ 必须同时考虑调仓间隔：--rebalance 12 配合 --forward 252 是不重叠的。
-    #    （此处曾漏算 --rebalance，导致不重叠的配置也被误报为重叠。）
-    interval_days = 21.0 * args.rebalance
-    overlap = args.forward / interval_days
+def _print_overlap_warning(n_periods: int, forward: int, rebalance: int) -> None:
+    interval_days = 21.0 * rebalance
+    overlap = forward / interval_days
     if overlap > 1.5:
-        eff_n = max(1, int(len(R) / overlap))
-        print(f"  ⚠️ 前瞻 {args.forward} 交易日 ≈ {overlap:.1f} 倍调仓间隔"
-              f"（间隔 {args.rebalance} 个月）——")
+        eff_n = max(1, int(n_periods / overlap))
+        print(f"  ⚠️ 前瞻 {forward} 交易日 ≈ {overlap:.1f} 倍调仓间隔（间隔 {rebalance} 个月）——")
         print(f"     相邻观测收益区间重叠约 {overlap:.1f} 倍，t 值与显著性强被高估。")
-        print(f"     粗略的有效独立样本数约 {eff_n}（而非 {len(R)}），")
+        print(f"     粗略的有效独立样本数约 {eff_n}（而非 {n_periods}），")
         print("     **请以量级与符号为参考，不要把 t 值当作确切显著性。**")
     else:
-        print(f"  ✓ 前瞻 {args.forward} 日 vs 调仓间隔 {interval_days:.0f} 日 —— "
-              f"窗口不重叠，观测可视为近似独立")
-
-    # 不重叠但样本过少时，显著性同样无从谈起 —— 必须明说
-    if len(R) < 8:
-        print(f"  ⚠️ 有效观测仅 {len(R)} 个，**统计上无法得出任何结论**。")
+        print(f"  ✓ 前瞻 {forward} 日 vs 调仓间隔 {interval_days:.0f} 日 —— 窗口不重叠，观测可视为近似独立")
+    if n_periods < 8:
+        print(f"  ⚠️ 有效观测仅 {n_periods} 个，**统计上无法得出任何结论**。")
         print("     根因：价格历史只有 5 年（load_ohlcv 固定窗口），")
-        print(f"          扣掉 {args.forward} 日前瞻后余不出足够的不重叠窗口。")
+        print(f"          扣掉 {forward} 日前瞻后余不出足够的不重叠窗口。")
         print("     要得到可信的长周期结论，需先把价格历史拉长到 10~20 年。")
 
-    KEYS = ("quality", "value", "val_pb", "val2", "growth", "cagr", "composite")
+
+def _print_ic_tables(R: pd.DataFrame, prefix: str) -> None:
     print()
     print("═" * 100)
     print("单因子 IC（与前瞻收益的 Spearman 秩相关）")
     print("═" * 100)
-    prefix = "neu" if ("neu_IC_composite" in R.columns) else "raw"
     scope = "行业中性化后" if prefix == "neu" else "原始（未中性化）"
     print(f"  口径: {scope}")
     print(f"  {'因子':<20}{'IC均值':>10}{'ICIR':>8}{'t值':>8}{'胜率':>8}{'N':>5}   判定")
     print("  " + "-" * 92)
-    label = {"quality": "质量(ROE+净利率)", "value": "估值(低PE)",
-             "val_pb": "估值(低PB)", "val2": "估值(PE+PB双低)",
-             "growth": "成长(单季营收同比)", "cagr": "★成长(3年营收CAGR)",
-             "composite": "★ 基本面综合分"}
-    for k in KEYS:
+    for k in _FACTOR_KEYS:
         col = f"{prefix}_IC_{k}"
         if col not in R.columns:
             continue
         s = summarize(R[col])
-        if abs(s["t"]) >= SIGNIFICANT_T:
-            verdict = "✓ 显著"
-        elif abs(s["t"]) >= MARGINAL_T:
-            verdict = "~ 弱"
-        else:
-            verdict = "  不显著"
-        print(f"  {label[k]:<20}{s['IC']:>10.4f}{s['ICIR']:>8.3f}{s['t']:>8.2f}"
-              f"{s['胜率']:>8.1%}{s['N']:>5}   {verdict}")
+        verdict = "✓ 显著" if abs(s["t"]) >= SIGNIFICANT_T else ("~ 弱" if abs(s["t"]) >= MARGINAL_T else "  不显著")
+        print(f"  {_FACTOR_LABELS[k]:<20}{s['IC']:>10.4f}{s['ICIR']:>8.3f}{s['t']:>8.2f}{s['胜率']:>8.1%}{s['N']:>5}   {verdict}")
 
-    if f"SP_{prefix}_composite" in R.columns:
-        print(f"\n  综合分分组价差（高20% − 低20%）: "
-              f"{R[f'SP_{prefix}_composite'].mean():+.2%}")
+    # ★ 修复历史列名笔误：写入键为 `{prefix}_SP_composite`，旧代码查 `SP_{prefix}_composite` 恒假
+    sp_col = f"{prefix}_SP_composite"
+    if sp_col in R.columns:
+        print(f"\n  综合分分组价差（高20% − 低20%）: {R[sp_col].mean():+.2%}")
 
-    # 中性化前后对照 —— 如果中性化后 IC 明显衰减，说明原先的"信号"只是行业暴露
     if "neu_IC_composite" in R.columns and "raw_IC_composite" in R.columns:
         print()
         print("═" * 100)
@@ -347,32 +294,30 @@ def main() -> int:
         print("═" * 100)
         print(f"  {'因子':<20}{'原始 IC':>12}{'中性化 IC':>12}{'衰减':>12}")
         print("  " + "-" * 58)
-        for k in KEYS:
+        for k in _FACTOR_KEYS:
             a, b = f"raw_IC_{k}", f"neu_IC_{k}"
             if a in R.columns and b in R.columns:
                 ma, mb = R[a].mean(), R[b].mean()
-                print(f"  {label[k]:<20}{ma:>12.4f}{mb:>12.4f}{mb - ma:>+12.4f}")
+                print(f"  {_FACTOR_LABELS[k]:<20}{ma:>12.4f}{mb:>12.4f}{mb - ma:>+12.4f}")
 
     print()
     print("═" * 100)
     print("逐年 IC（检验稳定性）")
     print("═" * 100)
     R["year"] = R["date"].str[:4]
-    print(f"  {'年份':<8}{'期数':>6}{'质量':>11}{'估值PE':>11}{'估值PB':>11}"
-          f"{'成长单季':>11}{'成长CAGR':>11}{'综合':>11}")
+    print(f"  {'年份':<8}{'期数':>6}{'质量':>11}{'估值PE':>11}{'估值PB':>11}{'成长单季':>11}{'成长CAGR':>11}{'综合':>11}")
     print("  " + "-" * 80)
     for y, g in R.groupby("year"):
-        def m(k, df_group=g):
+        def _mean(k, df_group=g):
             return df_group.get(f"{prefix}_IC_{k}", pd.Series(dtype=float)).mean()
-        print(f"  {y:<8}{len(g):>6}{m('quality'):>11.4f}{m('value'):>11.4f}{m('val_pb'):>11.4f}"
-              f"{m('growth'):>11.4f}{m('cagr'):>11.4f}{m('composite'):>11.4f}")
 
-    _out_dir = PROJECT_ROOT / "reports" / "_datasets"
-    _out_dir.mkdir(parents=True, exist_ok=True)
-    out = _out_dir / f"fundamental_backtest_{as_of.replace('-', '')}.csv"
-    R.to_csv(out, index=False, encoding="utf-8-sig")
-    print(f"\n  明细已保存: {out.name}")
+        print(
+            f"  {y:<8}{len(g):>6}{_mean('quality'):>11.4f}{_mean('value'):>11.4f}{_mean('val_pb'):>11.4f}"
+            f"{_mean('growth'):>11.4f}{_mean('cagr'):>11.4f}{_mean('composite'):>11.4f}"
+        )
 
+
+def _print_conclusion(R: pd.DataFrame, prefix: str, include_delisted: bool) -> None:
     print()
     print("═" * 100)
     print("结论")
@@ -387,16 +332,17 @@ def main() -> int:
 
     print()
     print("  如何读这个结果：")
-    print(f"    · 符号为正 = 高分股跑赢；为负 = 高分股反而跑输（逆向信号）。实测为 "
-          f"{'正' if s['IC'] > 0 else '负'}。")
+    print(f"    · 符号为正 = 高分股跑赢；为负 = 高分股反而跑输（逆向信号）。实测为 {'正' if s['IC'] > 0 else '负'}。")
     print("    · **窗口长度会改变结论**：1 个月口径接近随机，12 个月口径显著为负。")
     print("      后者主要反映「2023-2026 大盘科技/成长持续跑赢价值」这**一个市场状态**，")
     print("      加上重叠窗口放大了显著性 —— 不等于可重复的效应。")
     print("    · **本回测不能支持「这套打分有选股能力」这个主张。**")
     print("      它给出的是「尚未证明有」，而不是「已证明无」。")
-    print("  ⚠ 幸存者偏差：已退市标的不在池中，结果偏乐观"
-          if not args.include_delisted else
-          "  ⚠ 幸存者偏差：已纳入已知退市标的，但范围仍有限（只覆盖曾属纳指100 者）")
+    print(
+        "  ⚠ 幸存者偏差：已退市标的不在池中，结果偏乐观"
+        if not include_delisted
+        else "  ⚠ 幸存者偏差：已纳入已知退市标的，但范围仍有限（只覆盖曾属纳指100 者）"
+    )
     print("  ⚠ 未计交易成本；基本面按季更新，月度调仓时多数月份因子值不变")
     if prefix == "neu":
         print("  ✓ 已做行业中性化（行业用当前分类近似历史，存在微小前视偏差）")
@@ -406,31 +352,96 @@ def main() -> int:
         print("     说明结论主要不是行业暴露造成的；但『成长』因子 +0.0224→+0.0006，")
         print("     那点微弱信号确实是行业暴露。")
 
+
+def _watch_decay(R: pd.DataFrame, prefix: str, recent_n: int) -> int:
+    print()
+    print("═" * 100)
+    print(f"监测：最近 {recent_n} 期 vs 此前基线")
+    print("═" * 100)
+    recent, base = R.iloc[-recent_n:], R.iloc[:-recent_n]
+    alerts = 0
+    for k in _FACTOR_KEYS:
+        col = f"{prefix}_IC_{k}"
+        if col not in R.columns:
+            continue
+        b, r = base[col].dropna(), recent[col].dropna()
+        if len(b) < 5 or len(r) < 5:
+            continue
+        se = np.sqrt(b.var(ddof=1) / len(b) + r.var(ddof=1) / len(r))
+        t = (r.mean() - b.mean()) / se if se > 0 else np.nan
+        flip = np.sign(r.mean()) != np.sign(b.mean()) and abs(r.mean()) > 0.005 and abs(b.mean()) > 0.005
+        tag = (
+            "★ 显著翻转" if (flip and abs(t) >= SIGNIFICANT_T)
+            else ("★ 显著偏离" if abs(t) >= SIGNIFICANT_T else ("~ 符号不稳" if flip else "  稳定"))
+        )
+        if tag.startswith("★"):
+            alerts += 1
+        print(f"  {_FACTOR_LABELS[k]:<20} 基线 {b.mean():+.4f}  近期 {r.mean():+.4f}  t={t:+.2f}   {tag}")
+    return alerts
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="四因子时点回测（EDGAR 基本面）")
+    ap.add_argument("--forward", type=int, default=21, help="前瞻交易日（默认 21）")
+    ap.add_argument("--rebalance", type=int, default=1, help="调仓间隔月数（默认 1）。设为 forward/21 可避免窗口重叠")
+    ap.add_argument("--start", default=None, help="起始月份 YYYY-MM")
+    ap.add_argument("--neutral", action="store_true", help="行业中性化：每个因子先在行业内去均值再排名")
+    ap.add_argument("--pool", choices=["nasdaq", "sp500", "sp1500"], default="nasdaq", help="股票池（默认 nasdaq=纳指100，与历史回测口径一致）")
+    ap.add_argument("--include-delisted", action="store_true", help="纳入已知退市标的（缓解幸存者偏差）")
+    ap.add_argument("--watch", action="store_true", help="衰减监测模式")
+    ap.add_argument("--recent", type=int, default=12, help="监测的近期窗口期数")
+    args = ap.parse_args(argv)
+
+    print("═" * 100)
+    print("四因子时点回测（SEC EDGAR 重建历史基本面）")
+    print("═" * 100)
+
+    pool, delisted_note = _resolve_pool(args.pool, args.include_delisted)
+    as_of = _clock.iso_today()
+    print(f"  股票池 {len(pool)} 只{delisted_note} · 前瞻 {args.forward} 交易日 · 调仓间隔 {args.rebalance} 个月")
+
+    sector_map = get_nasdaq100_sectors() if args.neutral else {}
+    if args.neutral and not sector_map:
+        print("  ⚠️ 行业分类不可用，--neutral 将不生效")
+    neutral_enabled = bool(args.neutral and sector_map)
+    print(f"  行业中性化: {'开' if neutral_enabled else '关'}")
+
+    C, _dropped = load_prices(pool, as_of)
+    print(f"  行情: {C.shape[1]} 只有效，覆盖 {str(C.index[0])[:10]} ~ {str(C.index[-1])[:10]}")
+
+    facts, ffailed = load_facts(list(C.columns))
+    print(f"  EDGAR: {len(facts)} 家就绪" + (f"，{len(ffailed)} 家失败" if ffailed else ""))
+    _warmup_split_cache(list(C.columns), str(C.index[-1])[:10])
+    if ffailed:
+        print(f"    （含已退市无法取价的：{[t for t, _ in ffailed][:8]}）")
+
+    month_key = pd.Series(C.index, index=C.index).dt.to_period("M")
+    all_rebal = list(pd.Series(C.index, index=C.index).groupby(month_key.values).last())
+    rebal = all_rebal[:: args.rebalance]
+    if args.start:
+        rebal = [d for d in rebal if str(d)[:7] >= args.start]
+
+    rows = _run_rebalance_loop(C, facts, sector_map, rebal, args.forward, neutral_enabled)
+    if not rows:
+        print("\n✗ 样本不足")
+        return 1
+
+    R = pd.DataFrame(rows)
+    print(f"\n  有效调仓期数: {len(R)}（{R['date'].iloc[0]} ~ {R['date'].iloc[-1]}）  平均标的数 {R['n'].mean():.0f}")
+    _print_overlap_warning(len(R), args.forward, args.rebalance)
+
+    prefix = "neu" if ("neu_IC_composite" in R.columns) else "raw"
+    _print_ic_tables(R, prefix)
+
+    out_dir = PROJECT_ROOT / "reports" / "_datasets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"fundamental_backtest_{as_of.replace('-', '')}.csv"
+    R.to_csv(out, index=False, encoding="utf-8-sig")
+    print(f"\n  明细已保存: {out.name}")
+
+    _print_conclusion(R, prefix, args.include_delisted)
     if args.watch and len(R) > args.recent + 5:
-        print()
-        print("═" * 100)
-        print(f"监测：最近 {args.recent} 期 vs 此前基线")
-        print("═" * 100)
-        recent, base = R.iloc[-args.recent:], R.iloc[:-args.recent]
-        alerts = 0
-        for k in KEYS:
-            col = f"{prefix}_IC_{k}"
-            if col not in R.columns:
-                continue
-            b, r = base[col].dropna(), recent[col].dropna()
-            if len(b) < 5 or len(r) < 5:
-                continue
-            se = np.sqrt(b.var(ddof=1) / len(b) + r.var(ddof=1) / len(r))
-            t = (r.mean() - b.mean()) / se if se > 0 else np.nan
-            flip = (np.sign(r.mean()) != np.sign(b.mean())
-                    and abs(r.mean()) > 0.005 and abs(b.mean()) > 0.005)
-            tag = ("★ 显著翻转" if (flip and abs(t) >= SIGNIFICANT_T) else
-                   "★ 显著偏离" if abs(t) >= SIGNIFICANT_T else
-                   "~ 符号不稳" if flip else "  稳定")
-            if tag.startswith("★"):
-                alerts += 1
-            print(f"  {label[k]:<20} 基线 {b.mean():+.4f}  近期 {r.mean():+.4f}  t={t:+.2f}   {tag}")
-        return 2 if alerts else 0
+        return 2 if _watch_decay(R, prefix, args.recent) else 0
     return 0
 
 

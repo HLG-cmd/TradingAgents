@@ -147,72 +147,47 @@ WATCH_FACTORS = ["mom60", "is_bull", "trend_score"]
 HISTORY_NAME = "factor_ic_history.csv"
 
 
-def watch_report(R: pd.DataFrame, recent_n: int, history_path: Path) -> int:
-    """对比「最近 recent_n 期」与「此前全部期」的 IC，检测因子是否已衰减/翻转。
+_WATCH_LABELS = {"mom60": "60日动量", "is_bull": "均线多头", "trend_score": "趋势综合分"}
 
-    用**非重叠双样本 t 检验**（近期窗口 vs 其前的样本），而不是拿近期均值
-    与含它自身在内的全样本均值比 —— 后者会低估差异、掩盖真实衰减。
 
-    返回告警条数，供调用方决定退出码。
-    """
-    print()
-    print("═" * 96)
-    print(f"监测模式：最近 {recent_n} 期 vs 此前基线（非重叠双样本检验）")
-    print("═" * 96)
-
-    if len(R) <= recent_n + 5:
-        print(f"  ⚠ 总期数 {len(R)} 不足以切出非重叠窗口（需 > {recent_n + 5}），跳过监测")
-        return 0
-
-    recent = R.iloc[-recent_n:]
-    base = R.iloc[:-recent_n]
-
-    print(f"  基线窗口: {base['date'].iloc[0]} ~ {base['date'].iloc[-1]}（{len(base)} 期）")
-    print(f"  近期窗口: {recent['date'].iloc[0]} ~ {recent['date'].iloc[-1]}（{len(recent)} 期）")
-    print()
-    print(f"  {'因子':<14}{'基线IC':>10}{'近期IC':>10}{'变化':>10}{'t值':>8}   判定")
-    print("  " + "-" * 78)
-
-    label = {"mom60": "60日动量", "is_bull": "均线多头", "trend_score": "趋势综合分"}
-    alerts = []
+def _evaluate_watch_factors(base: pd.DataFrame, recent: pd.DataFrame) -> list[tuple[str, str]]:
+    """对近期 vs 基线做非重叠双样本 t 检验，输出明细并返回告警列表。"""
+    alerts: list[tuple[str, str]] = []
     for col in WATCH_FACTORS:
         b = base[f"IC_{col}"].dropna()
         r = recent[f"IC_{col}"].dropna()
         if len(b) < 5 or len(r) < 5:
-            print(f"  {label[col]:<14}{'样本不足':>10}")
+            print(f"  {_WATCH_LABELS[col]:<14}{'样本不足':>10}")
             continue
         bm, rm = b.mean(), r.mean()
         se = np.sqrt(b.var(ddof=1) / len(b) + r.var(ddof=1) / len(r))
         t = (rm - bm) / se if se > 0 else np.nan
         flip = (np.sign(rm) != np.sign(bm)) and abs(rm) > 0.005 and abs(bm) > 0.005
 
-        # 两级告警：符号翻转**且**显著才是强告警；仅翻转但 t 很小属噪声，只作提示。
-        # （实测该样本上 t≈0.8，若一律强告警会持续误报。）
         if flip and abs(t) >= SIGNIFICANT_T:
             verdict = "★ 显著翻转"
-            alerts.append(("strong",
-                           f"{label[col]}：IC 由 {bm:+.4f} 显著翻转为 {rm:+.4f}（t={t:.2f}）"))
+            alerts.append(("strong", f"{_WATCH_LABELS[col]}：IC 由 {bm:+.4f} 显著翻转为 {rm:+.4f}（t={t:.2f}）"))
         elif abs(t) >= SIGNIFICANT_T:
             verdict = "★ 显著偏离"
-            alerts.append(("strong",
-                           f"{label[col]}：近期 {rm:+.4f} 相对基线 {bm:+.4f} 显著偏离（t={t:.2f}）"))
+            alerts.append(("strong", f"{_WATCH_LABELS[col]}：近期 {rm:+.4f} 相对基线 {bm:+.4f} 显著偏离（t={t:.2f}）"))
         elif flip:
             verdict = "~ 符号不稳"
-            alerts.append(("weak",
-                           f"{label[col]}：符号已翻转（{bm:+.4f}→{rm:+.4f}），但 t={t:.2f} 不显著"))
+            alerts.append(("weak", f"{_WATCH_LABELS[col]}：符号已翻转（{bm:+.4f}→{rm:+.4f}），但 t={t:.2f} 不显著"))
         elif abs(t) >= MARGINAL_T:
             verdict = "~ 轻度偏离"
         else:
             verdict = "  稳定"
-        print(f"  {label[col]:<14}{bm:>10.4f}{rm:>10.4f}{rm - bm:>+10.4f}{t:>8.2f}   {verdict}")
+        print(f"  {_WATCH_LABELS[col]:<14}{bm:>10.4f}{rm:>10.4f}{rm - bm:>+10.4f}{t:>8.2f}   {verdict}")
+    return alerts
 
-    # ── 窗口敏感性检验：同一个因子，换不同回看窗口，符号是否一致？
-    #    符号随窗口漂移 = 信号不稳健的直接证据（比单点 IC 更有说服力）。
+
+def _window_sensitivity_check(R: pd.DataFrame) -> tuple[list[str], dict[str, bool]]:
+    """跨 6/12/18/24 期回看窗口检验 IC 符号一致性。"""
     print()
     print("  窗口敏感性检验（同一因子在不同回看窗口下的 IC 符号）")
     print(f"  {'因子':<14}" + "".join(f"{f'近{w}期':>11}" for w in (6, 12, 18, 24)) + "   一致性")
     print("  " + "-" * 78)
-    unstable = []
+    unstable: list[str] = []
     unstable_map: dict[str, bool] = {}
     for col in WATCH_FACTORS:
         vals, signs = [], []
@@ -225,9 +200,81 @@ def watch_report(R: pd.DataFrame, recent_n: int, history_path: Path) -> int:
         consistent = len(set(signs)) <= 1 if signs else True
         unstable_map[col] = not consistent
         if not consistent:
-            unstable.append(label[col])
+            unstable.append(_WATCH_LABELS[col])
         cells = "".join(f"{v:>+11.4f}" if v == v else f"{'—':>11}" for v in vals)
-        print(f"  {label[col]:<14}{cells}   {'✓ 一致' if consistent else '✗ 符号漂移'}")
+        print(f"  {_WATCH_LABELS[col]:<14}{cells}   {'✓ 一致' if consistent else '✗ 符号漂移'}")
+    return unstable, unstable_map
+
+
+def _persist_watch_history(
+    R: pd.DataFrame,
+    base: pd.DataFrame,
+    recent: pd.DataFrame,
+    recent_n: int,
+    unstable_map: dict[str, bool],
+    history_path: Path,
+) -> None:
+    key_cols = ["run_date", "span_start", "span_end", "recent_n", "factor"]
+    row_base = {
+        "run_date": _clock.iso_today(),
+        "span_start": R["date"].iloc[0],
+        "span_end": R["date"].iloc[-1],
+        "recent_n": recent_n,
+    }
+    new_rows = []
+    for col in WATCH_FACTORS:
+        b = base[f"IC_{col}"].dropna()
+        r = recent[f"IC_{col}"].dropna()
+        if len(b) < 5 or len(r) < 5:
+            continue
+        se = np.sqrt(b.var(ddof=1) / len(b) + r.var(ddof=1) / len(r))
+        new_rows.append({
+            **row_base,
+            "factor": col,
+            "baseline_ic": round(b.mean(), 5),
+            "recent_ic": round(r.mean(), 5),
+            "delta": round(r.mean() - b.mean(), 5),
+            "t": round((r.mean() - b.mean()) / se, 3) if se > 0 else np.nan,
+            "sign_unstable": bool(unstable_map.get(col, False)),
+            "n_base": len(b),
+            "n_recent": len(r),
+        })
+    if not new_rows:
+        return
+    hist = pd.DataFrame(new_rows)
+    if history_path.exists():
+        try:
+            old = pd.read_csv(history_path, encoding="utf-8-sig")
+            hist = pd.concat([old, hist], ignore_index=True).drop_duplicates(subset=key_cols, keep="last")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  (历史文件读取失败，将覆盖: {exc})")
+    hist = hist.sort_values(["run_date", "factor"])
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    hist.to_csv(history_path, index=False, encoding="utf-8-sig")
+    print(f"\n  监测历史已累积: {history_path.name}（{len(hist)} 条记录，UTF-8 BOM）")
+
+
+def watch_report(R: pd.DataFrame, recent_n: int, history_path: Path) -> int:
+    """对比「最近 recent_n 期」与「此前全部期」的 IC，检测因子是否已衰减/翻转。"""
+    print()
+    print("═" * 96)
+    print(f"监测模式：最近 {recent_n} 期 vs 此前基线（非重叠双样本检验）")
+    print("═" * 96)
+
+    if len(R) <= recent_n + 5:
+        print(f"  ⚠ 总期数 {len(R)} 不足以切出非重叠窗口（需 > {recent_n + 5}），跳过监测")
+        return 0
+
+    recent = R.iloc[-recent_n:]
+    base = R.iloc[:-recent_n]
+    print(f"  基线窗口: {base['date'].iloc[0]} ~ {base['date'].iloc[-1]}（{len(base)} 期）")
+    print(f"  近期窗口: {recent['date'].iloc[0]} ~ {recent['date'].iloc[-1]}（{len(recent)} 期）")
+    print()
+    print(f"  {'因子':<14}{'基线IC':>10}{'近期IC':>10}{'变化':>10}{'t值':>8}   判定")
+    print("  " + "-" * 78)
+
+    alerts = _evaluate_watch_factors(base, recent)
+    unstable, unstable_map = _window_sensitivity_check(R)
 
     print()
     strong = [a for lvl, a in alerts if lvl == "strong"]
@@ -254,50 +301,13 @@ def watch_report(R: pd.DataFrame, recent_n: int, history_path: Path) -> int:
     if not strong and not weak and not unstable:
         print("  ✓ 未检测到显著衰减或符号漂移")
 
-    # 累积历史（同一区间重复运行则覆盖，避免膨胀）
-    key_cols = ["run_date", "span_start", "span_end", "recent_n", "factor"]
-    row_base = {
-        "run_date": _clock.iso_today(),
-        "span_start": R["date"].iloc[0],
-        "span_end": R["date"].iloc[-1],
-        "recent_n": recent_n,
-    }
-    new_rows = []
-    for col in WATCH_FACTORS:
-        b = base[f"IC_{col}"].dropna()
-        r = recent[f"IC_{col}"].dropna()
-        if len(b) < 5 or len(r) < 5:
-            continue
-        se = np.sqrt(b.var(ddof=1) / len(b) + r.var(ddof=1) / len(r))
-        new_rows.append({
-            **row_base, "factor": col,
-            "baseline_ic": round(b.mean(), 5), "recent_ic": round(r.mean(), 5),
-            "delta": round(r.mean() - b.mean(), 5),
-            "t": round((r.mean() - b.mean()) / se, 3) if se > 0 else np.nan,
-            "sign_unstable": bool(unstable_map.get(col, False)),
-            "n_base": len(b), "n_recent": len(r),
-        })
-    if new_rows:
-        hist = pd.DataFrame(new_rows)
-        if history_path.exists():
-            try:
-                old = pd.read_csv(history_path, encoding="utf-8-sig")
-                merged = pd.concat([old, hist], ignore_index=True)
-                merged = merged.drop_duplicates(subset=key_cols, keep="last")
-                hist = merged
-            except Exception as exc:  # noqa: BLE001
-                print(f"  (历史文件读取失败，将覆盖: {exc})")
-        hist = hist.sort_values(["run_date", "factor"])
-        hist.to_csv(history_path, index=False, encoding="utf-8-sig")
-        print(f"\n  监测历史已累积: {history_path.name}（{len(hist)} 条记录，UTF-8 BOM）")
-
-    # 退出码：仅强告警或符号漂移才算需要关注，避免在噪声上误报
+    _persist_watch_history(R, base, recent, recent_n, unstable_map, history_path)
     return len(strong) + (1 if unstable else 0)
 
 
 # ─────────────────────────── 主流程 ───────────────────────────
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="因子有效性回测（时点严格）")
     ap.add_argument("--forward", type=int, default=21, help="前瞻收益交易日数（默认 21≈1个月）")
     ap.add_argument("--min-history", type=int, default=210, help="最少历史K线（默认 210）")
@@ -305,7 +315,7 @@ def main() -> int:
                     help="监测模式：对比近期与历史基线，检测因子衰减/翻转，并累积 IC 历史")
     ap.add_argument("--recent", type=int, default=12,
                     help="监测模式下的「近期」窗口期数（默认 12，约一年）")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     as_of = _clock.iso_today()
     print("═" * 96)
