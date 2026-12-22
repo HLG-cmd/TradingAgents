@@ -694,7 +694,13 @@ BASELINE_K = "not DeepSeekLive"
 #   `test_bull_gate_and_dedup.py` 15 项（`_bull_gate` 四条硬门控/零评级词泄露、`_lint_drafts` 铁律 62 拦截、`_dedup_reports` 有界分桶与安全护栏）
 # 2026-12-02（第四笔）：1759 → 1766。依据＝期权 OI 墙 / Max Pain 机算模块，+7 项：
 #   `test_option_levels.py` 7 项（Max Pain 精确解、活跃带 ±25% 过滤深虚值彩票、Gamma 磁吸、OI 不可信屏蔽、45天汇总与派生输出）
-BASELINE_PASSED = 1800
+# 2026-12-23（第十六笔）：1800 → 1853（Gemini +8 / DeepSeek +45，协作优化轮次）：
+#   · `tests/test_exception_narrowing.py` +8（铁律 61 零裸 `except Exception: pass` AST 守卫、
+#     `_reports_index`/`_scorecard`/`_selftest`/`price_history`/`_prune_cold_reports`/`_settlement`
+#     异常收窄与 `log_gap` 留痕及 `requirements.lock.txt` 契约）；
+#   · `tests/test_wb_{derive_stock,derive_etf,collect_a_etf,collect_a_stock}_pure.py` +45
+#     （4 个超长核心函数拆出的纯函数离线夹具单测）。
+BASELINE_PASSED = 1853
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
@@ -1013,7 +1019,10 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 26  # 2026-12-02：load_ohlcv 拆出 _read_ohlcv_cache/_write_ohlcv_cache_atomic，预算 27 -> 26。
+LONG_FUNC_BUDGET = 22  # 2026-12-23：拆出 4 个核心超长函数纯逻辑（_derive_stock::report 409→23、
+                       #   _derive_a_etf::build 241→81、collect_a_stock::collect_a_stock 357→115、
+                       #   collect_a_etf::main 406→97），预算 26 → 22。
+                       # 2026-12-02：load_ohlcv 拆出 _read_ohlcv_cache/_write_ohlcv_cache_atomic，预算 27 -> 26。
                        #   _prepare_run_artifacts / _wrap_buffer_for_logging / _process_stream_messages /
                        #   _handle_investment_debate_chunk / _handle_trader_plan_chunk / _handle_risk_debate_chunk /
                        #   _stream_analysis_chunks / _finalize_run_state / _post_analysis_prompts），预算 29 -> 27。
