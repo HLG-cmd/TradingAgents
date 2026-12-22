@@ -1686,7 +1686,7 @@ def _emit_stub(ticker: str, as_of: str, evidence_md: Path, health: dict) -> Path
         },
         "notes": notes,
     }
-    stub_path.write_text(json.dumps(stub, ensure_ascii=False, indent=2), encoding="utf-8")
+    stub_path.write_text(json.dumps(stub, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     return stub_path
 
 
@@ -1727,6 +1727,7 @@ def _collect_statements_section(
                 "## 4.7 SEC EDGAR 官方财报与最新业绩公告全文（8-K / 10-Q / 10-K）\n\n" + sec_md
             )
     except Exception as exc:  # noqa: BLE001
+        log_gap("collect.sec_filings", exc)
         health["sec_filings"] = "fail"
         blocks.append(
             "## 4.7 SEC EDGAR 官方财报与最新业绩公告全文（8-K / 10-Q / 10-K）\n\n"
@@ -1999,11 +2000,10 @@ def _print_option_session_gate() -> None:
         if _n.weekday() < 5 and 9.5 <= _h < 16.0:
             print(f"  ✓ 期权时点闸门：美东 {_n:%H:%M} 处常规交易时段，期权链应实时刷新")
         else:
-            _phase = "盘前" if _h < 9.5 else ("盘后" if _n.weekday() < 5 else "非交易日")
+            _phase = "非交易日" if _n.weekday() >= 5 else ("盘前" if _h < 9.5 else "盘后")
             print(
                 f"  ⚠️⚠️ 期权时点闸门：当前美东 {_n:%m-%d %H:%M} 属**{_phase}** —— "
-                "期权链此时**不刷新**，本次采到的 IV / 偏斜大概率整体陈旧、等级为 `NONE`。"
-                " **建议改在美东 09:30–16:00 重采。**"
+                "yfinance 期权链此时**不刷新**，将自动尝试 CBOE 延迟报价快照（上一时段收盘）。"
             )
     except Exception as _gate_exc:  # noqa: BLE001
         print(
@@ -2058,6 +2058,7 @@ def _collect_options_and_vol_sections(
                 sec_health["option_quote_freshness"] = "unknown"
         sec_blocks.append(f"## 11. 期权市场内部结构（{ticker} 自身期权链）\n\n" + _render_option_block(ticker, opts))
     except Exception as exc:  # noqa: BLE001
+        log_gap("collect.option_structure", exc)
         sec_health["option_structure"] = "fail"
         sec_blocks.append(f"## 11. 期权市场内部结构（{ticker} 自身期权链）\n\n(不可用: {type(exc).__name__}: {exc})")
 
@@ -2077,6 +2078,7 @@ def _collect_options_and_vol_sections(
             + _render_vol_proxy_block(vp)
         )
     except Exception as exc:  # noqa: BLE001
+        log_gap("collect.vol_proxies", exc)
         sec_health["vol_proxies"] = "fail"
         sec_blocks.append(f"## 12. 波动率与债券代理通道（弥补 FRED 发布滞后）\n\n(不可用: {type(exc).__name__}: {exc})")
 
@@ -2094,6 +2096,7 @@ def _collect_realtime_and_extended_sections(ticker: str, as_of: str) -> tuple[di
             ) else "unavailable"
             return st, "## 13. 最新交易日实时收盘补充\n\n" + rt_md, rt_stats
         except Exception as exc:  # noqa: BLE001
+            log_gap("collect.realtime_close", exc)
             return "fail", f"## 13. 最新交易日实时收盘补充\n\n(不可用: {type(exc).__name__}: {exc})", None
 
     def _run_eh():
@@ -2102,6 +2105,7 @@ def _collect_realtime_and_extended_sections(ticker: str, as_of: str) -> tuple[di
             st = "ok" if eh_stats.get("sessions") else "unavailable"
             return st, "## 14. 盘前 / 盘后（扩展时段）\n\n" + eh_md, eh_stats
         except Exception as exc:  # noqa: BLE001
+            log_gap("collect.extended_hours", exc)
             return "fail", f"## 14. 盘前 / 盘后（扩展时段）\n\n(不可用: {type(exc).__name__}: {exc})", None
 
     with ThreadPoolExecutor(max_workers=2) as ex:
@@ -2298,7 +2302,7 @@ def date_caliber_guard(date_str: str, allow_stale: bool) -> bool:
     return bool(allow_stale)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     os.chdir(PROJECT_ROOT)
     ap = argparse.ArgumentParser(description="TradingAgents 免费证据采集器（不调用 LLM）")
     ap.add_argument("tickers", nargs="+", help="股票代码，可多个，如 NVDA AMD")
@@ -2314,7 +2318,7 @@ def main() -> int:
                     help="跳过期权链/波动率代理通道（期权链需较长时间）")
     ap.add_argument("--session", choices=["pre_market", "in_session", "after_hours"], default=None,
                     help="显式指定交易时段（如盘前 pre_market）")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.session:
         os.environ["FORCE_SESSION_PHASE"] = args.session
