@@ -31,8 +31,13 @@ jobs:
           mkdir -p reports
           cp .env.example .env
           echo "SEC_USER_AGENT=CI_Runner ci_runner@example.com" >> .env
+      - name: Run test suite (with coverage on py3.12)
+        if: matrix.python-version == '3.12'
+        # 仅单版本采集分支覆盖率以降低矩阵开销；2026-12-23 实测 57%，水位线留 2pp 跨平台余量
+        run: pytest -q --cov=tradingagents --cov=quant --cov=wb_analysis --cov-report=term-missing --cov-fail-under=55
       - name: Run test suite
-        run: pytest -q --cov=tradingagents --cov=quant --cov=wb_analysis --cov-report=term-missing
+        if: matrix.python-version != '3.12'
+        run: pytest -q
 
   gates:
     name: repo-intrinsic gates (_health --ci)

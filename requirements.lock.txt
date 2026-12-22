@@ -1,9 +1,9 @@
 # TradingAgents 依赖锁定快照（第三方依赖，精确版本）
 #
-# 生成：2026-10-16，Python 3.13.7，.venv 实测可用组合（回归基线以 scripts/_health.py 的 BASELINE_PASSED 为准）
+# 生成：2026-12-23，Python 3.13.7，.venv 实测可用组合（含 dev/测试/审计工具，回归基线以 scripts/_health.py 的 BASELINE_PASSED 为准）
 # 用法：pip install -r requirements.lock.txt
 #
-# 说明：本项目自身不在此文件内（它是 editable 安装，指向本地目录而非 git）。
+# 说明：本项目自身（tradingagents editable）与 pip 本身不在此文件内。
 #       重建环境完整步骤：
 #         1) python -m venv .venv
 #         2) .venv/Scripts/python.exe -m pip install -r requirements.lock.txt
@@ -28,6 +28,7 @@ certifi==2026.10.18
 cffi==2.1.1
 charset-normalizer==3.5.1
 colorama==0.4.6
+coverage==7.16.2
 cryptography==50.0.1
 cssselect==1.5.0
 curl_cffi==0.16.3
@@ -90,7 +91,9 @@ pydantic==2.13.5
 pydantic-settings==2.15.0
 pydantic_core==2.46.5
 Pygments==2.21.0
+pypdf==7.0.0
 pytest==9.1.1
+pytest-cov==7.1.0
 pytest-subtests==0.15.0
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.3
@@ -102,6 +105,7 @@ regex==2026.9.10
 requests==2.34.2
 requests-toolbelt==1.0.0
 rich==15.0.0
+ruff==0.17.1
 setuptools==84.1.0
 shellingham==1.5.4
 six==1.17.0

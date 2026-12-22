@@ -7,12 +7,12 @@ name: CI (Windows)
 # 但 ci.yml 只在 ubuntu-latest 上验证 —— 平台相关的代码路径从来没有进过 CI。
 #
 # 这个 workflow 只补平台回归面，不改动 ci.yml。
-# 首次接入建议先 workflow_dispatch 手动触发一次看结果；稳定后再打开 push 触发。
+# Windows 回归已验证稳定，已开启 main 分支 push 触发，并补跑平台内生门禁（_health --ci）。
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
-  # push:
-  #   branches: [main]
 
 concurrency:
   group: ci-win-${{ github.ref }}
@@ -42,7 +42,29 @@ jobs:
           Copy-Item .env.example .env
           Add-Content .env "SEC_USER_AGENT=CI_Runner ci_runner@example.com"
       - name: Run test suite
-        run: pytest -q --cov=tradingagents --cov=quant --cov=wb_analysis --cov-report=term-missing
+        # 覆盖率已在 Linux py3.12 作业采集，Windows 仅跑快速平台回归
+        run: pytest -q
+
+  gates-windows:
+    name: repo-intrinsic gates (windows, _health --ci)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (with dev extras)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Setup CI test environment
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path reports | Out-Null
+          Copy-Item .env.example .env
+          Add-Content .env "SEC_USER_AGENT=CI_Runner ci_runner@example.com"
+      - name: Repo-intrinsic gates
+        run: python scripts/_health.py --ci
 
   lint-whole-repo:
     name: ruff (含 wb_analysis / scripts)

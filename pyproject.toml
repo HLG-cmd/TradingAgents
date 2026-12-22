@@ -9,6 +9,10 @@ description = "TradingAgents: Multi-Agents LLM Financial Trading Framework"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    # 上游 LLM 框架栈（tradingagents/ 与 cli/ 在模块顶层导入，且 CI smoke-install
+    # 要求 `pip install .` 后可直接 import tradingagents, cli.main）。
+    # wb_analysis/ 与 quant/ 零调用此栈；后续若需拆入可选 extra（如 `[llm]`），
+    # 须先将 tradingagents/ 与 cli/ 改为懒加载，以免破坏默认安装契约。
     "langchain-core>=0.3.81",
     "langchain-anthropic>=0.3.15",
     "langchain-experimental>=0.3.4",
@@ -100,6 +104,7 @@ combine-as-imports = true
 
 [tool.coverage.run]
 branch = true
+data_file = ".cache/coverage"
 source = ["tradingagents", "quant", "wb_analysis"]
 
 [tool.coverage.report]
