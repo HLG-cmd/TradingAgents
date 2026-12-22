@@ -677,7 +677,7 @@ def _write_stock_evidence_md(dec, ticker: str, ctx: dict, intraday_snapshot: str
         content_md, dec=dec, snapshot=intraday_snapshot, anchor="日线、技术指标、筹码")
     # 文件名必须用 requested_date：盘中回退会改 date，用 date 会静默覆盖已封存证据包。
     ev_md_path = EVID_DIR / f"{ticker}_{dec.requested_date}.md"
-    ev_md_path.write_text(content_md, encoding="utf-8")
+    ev_md_path.write_text(content_md, encoding="utf-8", newline="\n")
     write_manifest(ev_md_path)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
     print(f"  ✓ 证据包已写入: {ev_md_path}")
 
@@ -799,11 +799,11 @@ def collect_a_stock(ticker: str, date: str) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="采集 A 股个股证据包（westock + TradingAgents）")
     ap.add_argument("--ticker", default="601899.SS", help="A 股个股代码（如 601899.SS / sh601899）")
     ap.add_argument("--date", default=None, help="数据基准日 YYYY-MM-DD（默认取北京时间当日）")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     return collect_a_stock(args.ticker, _clock.as_of_date(args.date, _clock.CN_TZ))
 

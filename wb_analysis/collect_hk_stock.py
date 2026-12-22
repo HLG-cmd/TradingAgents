@@ -125,11 +125,11 @@ def collect(ticker: str, date: str) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="港股个股补充采集器（westock）")
     ap.add_argument("ticker", help="港股代码，如 0700.HK")
     ap.add_argument("date", help="基准日，如 2026-10-16")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     return collect(a.ticker, a.date)
 
 
