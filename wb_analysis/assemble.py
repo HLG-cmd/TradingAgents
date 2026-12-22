@@ -50,6 +50,7 @@ from wb_analysis._contract import (  # noqa: E402
     PROPOSAL_STRICT_RE as _TRADER_STOP_LINE,
     THREE_LEVELS as TRADER_ACTIONS,
 )
+from wb_analysis._log import log_gap  # noqa: E402
 
 ANALYSIS_DIR = PROJECT_ROOT / "wb_analysis" / "analysis"
 
@@ -164,12 +165,13 @@ def load_from_dir(draft_dir: Path, strict: bool = True) -> dict:
 
 
 def _upstream_extract_rating(text: str) -> str | None:
-    """调用上游解析器提取评级；不可用时返回 None（降级为跳过该检查）。"""
+    """调用上游解析器提取评级；不可用时记录降级并返回 None（降级为跳过该检查）。"""
     try:
         from tradingagents.agents.utils.rating import extract_rating
 
         return extract_rating(text)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — 上游解析器异常时留痕降级，不阻断渲染
+        log_gap("assemble.upstream_extract_rating", exc)
         return None
 
 
@@ -593,26 +595,13 @@ def code_revision() -> dict:
     }
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="把分析结果渲染成 TradingAgents 同构报告树")
-    ap.add_argument("target", nargs="?", help="ticker（如 NVDA）或分析结果 JSON 路径")
-    ap.add_argument("--from-dir", help="从草稿目录读取（12 个 .md + **必备** meta.json），优先于 target")
-    ap.add_argument("--date", default=None, help="基准日期 YYYY-MM-DD，用于定位 JSON")
-    ap.add_argument("--out", default=str(PROJECT_ROOT / "reports"), help="报告输出根目录")
-    ap.add_argument("--stamp", default=None, help="自定义时间戳 YYYYmmdd_HHMMSS（默认取当前时间）")
-    ap.add_argument("--flat", action="store_true",
-                    help="使用旧布局：直接写 <out>/<TICKER>_<stamp>/，不再按标的分子目录")
-    ap.add_argument("--allow-incomplete", action="store_true",
-                    help="跳过「正文不得为空」硬门禁（仅在明确知道自己在做什么时使用）")
-    ap.add_argument("--allow-no-meta", action="store_true",
-                    help="允许 --from-dir 缺 meta.json 渲染（**会静默产生空 as_of/ratings**，仅排障用）")
-    args = ap.parse_args()
-
+def _load_assembly_input(args: argparse.Namespace) -> tuple[dict | None, Path | None, str, int]:
+    """按 CLI 参数加载草稿目录或 JSON 文件，返回 (data, src_path, desc, err_rc)。"""
     if args.from_dir:
         src = Path(args.from_dir)
         if not src.is_dir():
             print(f"✗ 草稿目录不存在: {src}", file=sys.stderr)
-            return 1
+            return None, None, "", 1
         try:
             data = load_from_dir(src, strict=not args.allow_no_meta)
         except MetaMissingError as exc:
@@ -628,43 +617,158 @@ def main() -> int:
                 "    3) 确需无 meta 渲染时，显式加 --allow-no-meta（自担静默降级风险）\n",
                 file=sys.stderr,
             )
-            return 2
-        source_desc = str(src)
-    else:
-        if not args.target:
-            print("✗ 需要提供 ticker / JSON 路径，或用 --from-dir 指定草稿目录", file=sys.stderr)
-            return 1
-        src = resolve_input(args.target, args.date)
-        if not src.exists():
-            print(f"✗ 找不到分析结果: {src}", file=sys.stderr)
-            print("  请按 FRAMEWORK.md 第 4 节的契约写出该 JSON，或用 --from-dir 指定草稿目录。", file=sys.stderr)
-            return 1
-        data = json.loads(src.read_text(encoding="utf-8"))
-        source_desc = str(src)
+            return None, None, "", 2
+        return data, src, str(src), 0
+
+    if not args.target:
+        print("✗ 需要提供 ticker / JSON 路径，或用 --from-dir 指定草稿目录", file=sys.stderr)
+        return None, None, "", 1
+    src = resolve_input(args.target, args.date)
+    if not src.exists():
+        print(f"✗ 找不到分析结果: {src}", file=sys.stderr)
+        print("  请按 FRAMEWORK.md 第 4 节的契约写出该 JSON，或用 --from-dir 指定草稿目录。", file=sys.stderr)
+        return None, None, "", 1
+    data = json.loads(src.read_text(encoding="utf-8"))
+    return data, src, str(src), 0
+
+
+def _reject_if_incomplete(data: dict, allow_incomplete: bool) -> bool:
+    """硬门禁一：拦截空占位骨架；被阻断时返回 True。"""
+    empty_sections = check_completeness(data)
+    if not empty_sections or allow_incomplete:
+        return False
+    print(f"\n✗ 拒绝渲染：{len(empty_sections)} 个必需角色小节正文为空。", file=sys.stderr)
+    for sec in empty_sections:
+        print(f"    - {sec}", file=sys.stderr)
+    print(
+        "\n  这通常意味着你命中了 `wb_analysis/analysis/<TICKER>_<date>.json` 的**空占位骨架**\n"
+        "  （`collect.py` 产出：评级预填 Hold、12 段正文全空）。直接渲染会产出一份\n"
+        "  「只有标题、评级全 Hold」的假报告，且外观与真实报告无异。\n"
+        "\n  正确做法（任选其一）：\n"
+        "    1) 用草稿目录渲染：--from-dir wb_analysis/drafts/<TICKER>_<date>\n"
+        "    2) 先把真实分析回写成该 JSON，再走 ticker 入口\n"
+        "    3) 确实需要渲染空壳时，显式加 --allow-incomplete\n",
+        file=sys.stderr,
+    )
+    return True
+
+
+def _write_html_sidecar(data: dict, save_path: Path) -> Path | None:
+    """渲染单页自包含 HTML 报告（失败仅告警留痕，不阻断交付）。"""
+    try:
+        from wb_analysis._report_html import render_html_report
+
+        html_content = render_html_report(data)
+        html_path = save_path / "complete_report.html"
+        html_path.write_text(html_content, encoding="utf-8", newline="\n")
+        print(f"  [HTML] 自包含单页 HTML 报告已生成: {html_path.name}")
+        return html_path
+    except Exception as exc:  # noqa: BLE001
+        log_gap("assemble.html_render", exc)
+        print(f"  [WARN] HTML 报告生成异常（不阻断交付）: {exc!r}")
+        return None
+
+
+def _backfill_indicator_as_of_from_evidence(data: dict, ticker: str) -> None:
+    """当 data 缺 indicator_as_of 时，从证据包 last_bar_date 兜底回填。"""
+    if data.get("indicator_as_of"):
+        return
+    ev = PROJECT_ROOT / "wb_analysis" / "evidence" / f"{ticker}_{data.get('as_of', '')}.md"
+    try:
+        if ev.is_file():
+            m = re.search(r"^-\s*last_bar_date:\s*(\d{4}-\d{2}-\d{2})\s*$",
+                          ev.read_text(encoding="utf-8"), re.M)
+            if m and m.group(1) != data.get("as_of"):
+                data["indicator_as_of"] = m.group(1)
+                print(f"  [清单] 指标基准日由证据包兜底：last_bar_date = {m.group(1)}"
+                      f"（请求日 {data.get('as_of')}）")
+    except OSError as exc:
+        log_gap(f"assemble.backfill_indicator_date.{ev.name}", exc)
+
+
+def _resolve_caliber_tag(data: dict) -> str:
+    """区分正常收盘、盘中采集回退与非交易日三种口径标签。"""
+    rolled = (data.get("indicator_as_of") or "") not in ("", data.get("as_of"))
+    if not rolled:
+        return "close"
+    return "intraday_rolled_back" if data.get("intraday") else "non_trading_day"
+
+
+def _write_run_manifest(
+    data: dict, ticker: str, stamp: str, src: Path | None, save_path: Path, flat: bool
+) -> dict | None:
+    """构建并写入 RUN.json 运行清单（写失败不阻断交付但必须告警留痕）。"""
+    try:
+        ev_files = sorted(
+            p.name for p in (PROJECT_ROOT / "wb_analysis" / "evidence").glob(f"{ticker}_*")
+            if p.is_file() and p.stat().st_mtime <= save_path.stat().st_mtime + 1
+        )
+        role_n = len([p for p in save_path.rglob("*.md") if p.is_file()])
+        _backfill_indicator_as_of_from_evidence(data, ticker)
+        caliber = _resolve_caliber_tag(data)
+
+        run = {
+            "ticker": ticker,
+            "stamp": stamp,
+            "data_date": data.get("as_of", ""),
+            "indicator_date": data.get("indicator_as_of") or data.get("as_of", ""),
+            "caliber": caliber,
+            "rendered_at": _clock.now().isoformat(timespec="seconds"),
+            "source_drafts": str(Path(src).resolve()) if src else "",
+            "evidence": ev_files,
+            "ratings": data.get("ratings", {}),
+            "role_files": role_n,
+            "layout": "flat" if flat else "nested",
+            "code": code_revision(),
+        }
+        (save_path / "RUN.json").write_text(
+            json.dumps(run, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
+        code = run["code"]
+        tag = ""
+        if code.get("commit"):
+            tag = f"，代码 {code['commit']}" + ("（**dirty**：有未提交改动）" if code.get("dirty") else "")
+            if not code.get("dirty") and code.get("dirty_untracked"):
+                tag += f"（另有 {code['dirty_untracked']} 个未跟踪文件，不影响已跟踪代码）"
+        if run["caliber"] != "close":
+            why = ("盘中采集回退" if run["caliber"] == "intraday_rolled_back"
+                   else "非交易日，指标止于最近收盘日")
+            print(f"  [清单] ⚠ 口径：请求日 {run['data_date']}，"
+                  f"指标基准日 {run['indicator_date']}（{why}）")
+        print(f"  [清单] RUN.json 已写入（数据基准日 {run['data_date'] or '未知'}，"
+              f"来源 {run['source_drafts'] or '—'}{tag}）")
+        return run
+    except Exception as exc:  # noqa: BLE001
+        log_gap("assemble.run_manifest", exc)
+        print(f"  [WARN] RUN.json 写入失败（不阻断交付）: {exc!r}")
+        return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="把分析结果渲染成 TradingAgents 同构报告树")
+    ap.add_argument("target", nargs="?", help="ticker（如 NVDA）或分析结果 JSON 路径")
+    ap.add_argument("--from-dir", help="从草稿目录读取（12 个 .md + **必备** meta.json），优先于 target")
+    ap.add_argument("--date", default=None, help="基准日期 YYYY-MM-DD，用于定位 JSON")
+    ap.add_argument("--out", default=str(PROJECT_ROOT / "reports"), help="报告输出根目录")
+    ap.add_argument("--stamp", default=None, help="自定义时间戳 YYYYmmdd_HHMMSS（默认取当前时间）")
+    ap.add_argument("--flat", action="store_true",
+                    help="使用旧布局：直接写 <out>/<TICKER>_<stamp>/，不再按标的分子目录")
+    ap.add_argument("--allow-incomplete", action="store_true",
+                    help="跳过「正文不得为空」硬门禁（仅在明确知道自己在做什么时使用）")
+    ap.add_argument("--allow-no-meta", action="store_true",
+                    help="允许 --from-dir 缺 meta.json 渲染（**会静默产生空 as_of/ratings**，仅排障用）")
+    args = ap.parse_args(argv)
+
+    data, src, source_desc, err_rc = _load_assembly_input(args)
+    if err_rc or data is None:
+        return err_rc
 
     ticker = data.get("ticker") or "UNKNOWN"
     print(f"[输入] {source_desc}")
-
-    # ★ 硬门禁一：正文不得为空（拦截 collect.py 写的空占位骨架）
-    empty_sections = check_completeness(data)
-    if empty_sections and not args.allow_incomplete:
-        print(f"\n✗ 拒绝渲染：{len(empty_sections)} 个必需角色小节正文为空。", file=sys.stderr)
-        for s in empty_sections:
-            print(f"    - {s}", file=sys.stderr)
-        print(
-            "\n  这通常意味着你命中了 `wb_analysis/analysis/<TICKER>_<date>.json` 的**空占位骨架**\n"
-            "  （`collect.py` 产出：评级预填 Hold、12 段正文全空）。直接渲染会产出一份\n"
-            "  「只有标题、评级全 Hold」的假报告，且外观与真实报告无异。\n"
-            "\n  正确做法（任选其一）：\n"
-            "    1) 用草稿目录渲染：--from-dir wb_analysis/drafts/<TICKER>_<date>\n"
-            "    2) 先把真实分析回写成该 JSON，再走 ticker 入口\n"
-            "    3) 确实需要渲染空壳时，显式加 --allow-incomplete\n",
-            file=sys.stderr,
-        )
+    if _reject_if_incomplete(data, args.allow_incomplete):
         return 2
 
-    warns = validate(data)
-    warns += crosscheck_with_upstream(data)
+    warns = validate(data) + crosscheck_with_upstream(data)
     if warns:
         print("[契约校验] 发现以下问题（仍会渲染，但建议修正）：")
         for w in warns:
@@ -673,107 +777,15 @@ def main() -> int:
         print("[契约校验] 通过：格式与上游解析器兼容，且评级可被正确提取。")
 
     stamp = args.stamp or _clock.now().strftime("%Y%m%d_%H%M%S")
-    # ★ 2026-09-23 起：默认按**标的分子目录**落盘 —— `reports/<TICKER>/<TICKER>_<stamp>/`
-    #   旧行为是把所有报告树平铺在 `reports/` 顶层，跑几十次后就分不清哪个是哪个。
-    #   需要旧布局时加 `--flat`。
     ticker_dir = _safe_component(ticker)
-    save_path = (Path(args.out) / f"{ticker_dir}_{stamp}" if args.flat
-                 else Path(args.out) / ticker_dir / f"{ticker_dir}_{stamp}")
+    save_path = (
+        Path(args.out) / f"{ticker_dir}_{stamp}"
+        if args.flat
+        else Path(args.out) / ticker_dir / f"{ticker_dir}_{stamp}"
+    )
     complete = render_report_tree(data, save_path)
-
-    # ★ 2026-10-10 新增：渲染单页自包含 HTML 报告（吸收上游 report_html 亮点）
-    #   提供暗黑模式、自适应排版、纯离线内联 CSS、支持一键打印 PDF。
-    try:
-        from wb_analysis._report_html import render_html_report
-        html_content = render_html_report(data)
-        html_path = save_path / "complete_report.html"
-        html_path.write_text(html_content, encoding="utf-8", newline="\n")
-        print(f"  [HTML] 自包含单页 HTML 报告已生成: {html_path.name}")
-    except Exception as exc:  # noqa: BLE001
-        print(f"  [WARN] HTML 报告生成异常（不阻断交付）: {exc!r}")
-
-    # ★ 2026-09-23 新增：**运行清单（RUN.json）** —— 把一次运行的四个命名空间显式串起来。
-    #   动机：产物分散在 evidence / drafts / analysis / reports 四处，且只有 reports 带时间戳，
-    #   重跑时三处被覆盖、一处堆积 ⇒ 事后无法判断「哪棵树对应哪批草稿」，孤儿产物只能靠猜。
-    #   写入本清单后，`_reports_index.py` 可据此精确关联，孤儿与错配会**自动暴露**。
-    try:
-        _src = locals().get("src")
-        ev_files = sorted(
-            p.name for p in (PROJECT_ROOT / "wb_analysis" / "evidence").glob(f"{ticker}_*")
-            if p.is_file() and p.stat().st_mtime <= save_path.stat().st_mtime + 1
-        )
-        role_n = len([p for p in save_path.rglob("*.md") if p.is_file()])
-
-        # ★ 2026-10-30：**指标基准日要能从证据包兜底读出来**。
-        #   美股盘中采集会剔除未收盘 bar（`unclosed_bar_dropped: True`），此时
-        #   `last_bar_date` 是 10-29 而请求日是 10-30 —— 但 `collect.py` 的骨架
-        #   JSON 不写 `indicator_as_of`，于是 `indicator_date` 回退成 as_of，
-        #   RUN.json 就记成「指标止于 10-30」，而那天**根本没有已收盘的 bar**。
-        #   实测 NVDA 2026-10-30：RUN.json 写 indicator_date=2026-10-30、caliber=close，
-        #   与 precheck 读出的「指标止于 2026-10-29」自相矛盾。
-        #   修法：缺字段时直接解析证据包「关键统计」里的 `last_bar_date`。
-        if not data.get("indicator_as_of"):
-            _ev = PROJECT_ROOT / "wb_analysis" / "evidence" / f"{ticker}_{data.get('as_of', '')}.md"
-            try:
-                if _ev.is_file():
-                    _m = re.search(r"^-\s*last_bar_date:\s*(\d{4}-\d{2}-\d{2})\s*$",
-                                   _ev.read_text(encoding="utf-8"), re.M)
-                    if _m and _m.group(1) != data.get("as_of"):
-                        data["indicator_as_of"] = _m.group(1)
-                        print(f"  [清单] 指标基准日由证据包兜底：last_bar_date = {_m.group(1)}"
-                              f"（请求日 {data.get('as_of')}）")
-            except OSError:
-                pass
-
-        # ★ 2026-10-31：**「指标日 ≠ 请求日」有两种原因，标签必须分开**。
-        #   盘中采集：当日 bar 未走完 ⇒ 回退到上一交易日（intraday=True）
-        #   非交易日：周六/周日/节假日请求 ⇒ 本来就只有上一交易日（intraday=False）
-        #   原实现只看两个日期是否相等，于是 SPX 2026-10-31（周六）被标成
-        #   「盘中采集回退」，而那天根本没有盘中。`intraday` 由 _gen_meta 从证据包
-        #   的 `unclosed_bar_dropped: True` 判出（周末证据包没有这一行）。
-        _rolled = (data.get("indicator_as_of") or "") not in ("", data.get("as_of"))
-        if not _rolled:
-            _caliber = "close"
-        elif data.get("intraday"):
-            _caliber = "intraday_rolled_back"
-        else:
-            _caliber = "non_trading_day"
-
-        run = {
-            "ticker": ticker,
-            "stamp": stamp,
-            "data_date": data.get("as_of", ""),
-            # ★ 2026-10-26：指标实际基准日（盘中回退时 ≠ data_date）。`data_date` 保持
-            #   原语义（请求日）以免破坏 `_precheck` 的报告树反读对账。
-            "indicator_date": data.get("indicator_as_of") or data.get("as_of", ""),
-            "caliber": _caliber,
-            "rendered_at": _clock.now().isoformat(timespec="seconds"),
-            "source_drafts": str(Path(_src).resolve()) if _src else "",
-            "evidence": ev_files,
-            "ratings": data.get("ratings", {}),
-            "role_files": role_n,
-            "layout": "flat" if args.flat else "nested",
-            "code": code_revision(),
-        }
-        (save_path / "RUN.json").write_text(
-            json.dumps(run, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
-        )
-        _code = run["code"]
-        _tag = ""
-        if _code.get("commit"):
-            _tag = f"，代码 {_code['commit']}" + ("（**dirty**：有未提交改动）" if _code.get("dirty") else "")
-            if not _code.get("dirty") and _code.get("dirty_untracked"):
-                _tag += f"（另有 {_code['dirty_untracked']} 个未跟踪文件，不影响已跟踪代码）"
-        if run["caliber"] != "close":
-            _why = ("盘中采集回退" if run["caliber"] == "intraday_rolled_back"
-                    else "非交易日，指标止于最近收盘日")
-            print(f"  [清单] ⚠ 口径：请求日 {run['data_date']}，"
-                  f"指标基准日 {run['indicator_date']}（{_why}）")
-        print(f"  [清单] RUN.json 已写入（数据基准日 {run['data_date'] or '未知'}，"
-              f"来源 {run['source_drafts'] or '—'}{_tag}）")
-    except Exception as exc:  # noqa: BLE001
-        # 清单是辅助产物，写失败不应阻断交付 —— 但**必须出声**，不能静默。
-        print(f"  [WARN] RUN.json 写入失败（不阻断交付）: {exc!r}")
+    _write_html_sidecar(data, save_path)
+    _write_run_manifest(data, ticker, stamp, src, save_path, args.flat)
 
     ratings = data.get("ratings") or {}
     print(f"\n[OK] 报告树已生成: {save_path}")
