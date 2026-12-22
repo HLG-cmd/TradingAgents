@@ -145,143 +145,145 @@ def _quarterly_unreliable(q, inc) -> bool:
         return False
 
 
-def analyze_one(ticker: str, pe_tolerance: float = PE_TOLERANCE) -> dict:
-    """返回该标的的收益质量指标与判定。任何抓取失败都返回 ok=False，不抛异常。"""
-    rec: dict = {"ticker": ticker, "note": ""}
+def _extract_non_operating_gain(
+    q_inc, inc, ni: float | None
+) -> tuple[float | None, float | None, str | None, float | None]:
+    """计算 Q5 非经营/非常规收益占比：优先季度 TTM（须通过年报对账），失败回退 FY 年报。"""
+    gain_ttm = gain_ni_share = gain_src = rec_ni_ttm = None
     try:
-        tk = yf.Ticker(ticker)
-        inc, cf, info = tk.income_stmt, tk.cashflow, tk.info
-
-        rev = _at(_series(inc, "Total Revenue", "Operating Revenue"))
-        oi = _at(_series(inc, "Operating Income"))
-        pre = _at(_series(inc, "Pretax Income", "Income Before Tax"))
-        tax = _at(_series(inc, "Tax Provision", "Income Tax Expense"))
-        ni = _at(_series(inc, "Net Income", "Net Income Common Stockholders"))
-        sbc = _at(_series(cf, "Stock Based Compensation"))
-        ocf = _at(_series(cf, "Operating Cash Flow", "Total Cash From Operating Activities"))
-        capex = _at(_series(cf, "Capital Expenditure"))
-        mc = info.get("marketCap")
-
-        # ── Q5 非经营收益闸门：TTM 口径（年报会漏掉年内才爆发的浮盈）──────────
-        #   为什么必须用 TTM：GOOG FY2025 年报的 Gain On Sale 只有 24.2B（占比 18%，
-        #   够不着 25% 阈值），但 H1 2026 单半年就 135.9B —— 只看年报**完全看不见**。
-        #   降级链：季报合计 → 年报 → None（记 "—" 不判定，绝不猜）。
-        gain_ttm = gain_ni_share = gain_src = None
-        rec_ni_ttm = None
-        try:
-            q = tk.quarterly_income_stmt
-            # ★ 2026-10-15：季度序列必须先与年报对账；不一致即整段降级到 FY 口径。
-            #   否则外国发行人的累计/错标数据会造出假 FAIL（见 `_quarterly_unreliable`）。
-            if _quarterly_unreliable(q, inc):
-                raise ValueError("quarterly series unreconciled with annual revenue")
-            gq = _series(q, "Total Unusual Items", "Gain On Sale Of Security",
-                         "Gain On Sale Of Business", "Gain On Sale Of Security 1",
-                         "Special Income Charges")
-            nq = _series(q, "Net Income", "Net Income Common Stockholders")
-            if gq is not None and nq is not None:
-                g4 = [_at(gq, i) for i in range(4)]
-                n4 = [_at(nq, i) for i in range(4)]
-                g4 = [v for v in g4 if v is not None]
-                n4 = [v for v in n4 if v is not None]
-                if len(g4) >= 3 and len(n4) >= 3:
-                    gain_ttm, ni_ttm_q = sum(g4), sum(n4)
-                    if ni_ttm_q > 0:
-                        gain_ni_share = gain_ttm / ni_ttm_q
-                        gain_src = f"TTM({len(n4)}Q)"
-                        rec_ni_ttm = ni_ttm_q   # 供 pe_ex_gain 用，与 gain 同口径
-        except Exception as _gap_exc:  # noqa: BLE001
-            log_gap("_verify_earnings_quality.analyze_one", _gap_exc)
-            pass
-        if gain_ttm is None:
-            # 降级到年报（不聚合季度时至少能拦住常年性的浮盈）
-            g_a = _at(_series(inc, "Total Unusual Items", "Gain On Sale Of Security",
-                              "Gain On Sale Of Business", "Special Income Charges"))
-            if g_a is not None and ni and ni > 0:
-                gain_ttm, gain_ni_share, gain_src = g_a, g_a / ni, "FY"
-
-        # 历史有效税率（跳过非正税前利润的期）
-        pre_all, tax_all = _series(inc, "Pretax Income", "Income Before Tax"), _series(inc, "Tax Provision", "Income Tax Expense")
-        etrs = []
-        if pre_all is not None and tax_all is not None:
-            for i in range(min(TAX_LOOKBACK, len(pre_all))):
-                p, x = _at(pre_all, i), _at(tax_all, i)
-                if p and p > 0 and x is not None:
-                    etrs.append(x / p)
-        med_etr = sorted(etrs)[len(etrs) // 2] if etrs else None
-
-        fcf = (ocf + capex) if (ocf is not None and capex is not None) else None
-        norm_ni = pre * (1 - med_etr) if (pre and med_etr is not None) else None
-
-        rec.update(
-            mc=mc, rev=rev, oi=oi, pre=pre, tax=tax, ni=ni, sbc=sbc, ocf=ocf, fcf=fcf,
-            etr=(tax / pre if (pre and tax is not None) else None),
-            med_etr=med_etr,
-            oi_margin=(oi / rev if (oi and rev) else None),
-            ni_margin=(ni / rev if (ni and rev) else None),
-            sbc_oi=(sbc / oi if (sbc and oi and oi > 0) else None),
-            pe_rep=(mc / ni if (mc and ni and ni > 0) else None),
-            # ★★ 2026-10-12 新增（GOOG 轮实测）：**TTM 口径**的报表 PE。
-            #   起因：下面的 `pe_ex_gain` 用的是 **TTM 净利**（`rec_ni_ttm`），
-            #   而 `pe_rep` 用的是 **FY 净利** ⇒ 二者并排展示时**口径不同**，
-            #   读者会把「报表PE 32.2x → 剥离浮盈后 44.6x」当成同一口径下的对比，
-            #   而真实同口径对比是「PE(TTM) 17.4x → 44.6x」。
-            #   这个口径错配恰好让本工具的输出与铁律 40 记录的
-            #   「17.29x → 44.09x」对不上 —— 工具与人记的两个数不一致，根因在此。
-            #   ⇒ `pe_rep` 继续保留 FY 口径（Q4 正常化一致性闸门的对照物 `pe_norm`
-            #     也是 FY 口径，两者**必须同口径**才能比），
-            #     另立 `pe_ttm` 专供「剥离浮盈」一侧做同口径比较。
-            pe_ttm=(mc / rec_ni_ttm if (mc and rec_ni_ttm and rec_ni_ttm > 0) else None),
-            pe_norm=(mc / norm_ni if (mc and norm_ni and norm_ni > 0) else None),
-            mc_fcf_sbc=(mc / (fcf - sbc) if (mc and fcf and sbc is not None and (fcf - sbc) > 0) else None),
-            gain_ttm=gain_ttm,
-            gain_ni_share=gain_ni_share,
-            gain_src=gain_src,
-            # 经营性 PE：剥离「证券处置/公允价值变动」后的净利做分母。
-            #   ★ 分子分母必须**同口径**：gain 来自 TTM 时，ni 也必须用 TTM，
-            #     否则会拿 FY 净利减 TTM 浮盈 ⇒ 分母变负 ⇒ 指标报废（首版实测踩过）。
-            #   与 mc_fcf_sbc 一样是**顾问性**指标 —— 回答「不靠浮盈的话，这价贵不贵」。
-            pe_ex_gain=(mc / ((rec_ni_ttm or ni) - gain_ttm)
-                        if (mc and gain_ttm is not None
-                            and ((rec_ni_ttm or ni) is not None)
-                            and ((rec_ni_ttm or ni) - gain_ttm) > 0) else None),
+        if _quarterly_unreliable(q_inc, inc):
+            raise ValueError("quarterly series unreconciled with annual revenue")
+        gq = _series(
+            q_inc,
+            "Total Unusual Items",
+            "Gain On Sale Of Security",
+            "Gain On Sale Of Business",
+            "Gain On Sale Of Security 1",
+            "Special Income Charges",
         )
-    except Exception as e:  # noqa: BLE001
-        log_gap("_verify_earnings_quality.analyze_one", e)
-        rec["ok"] = False
-        rec["note"] = f"抓取失败: {type(e).__name__}"
-        return rec
+        nq = _series(q_inc, "Net Income", "Net Income Common Stockholders")
+        if gq is not None and nq is not None:
+            g4 = [v for v in (_at(gq, i) for i in range(4)) if v is not None]
+            n4 = [v for v in (_at(nq, i) for i in range(4)) if v is not None]
+            if len(g4) >= 3 and len(n4) >= 3:
+                ni_ttm_q = sum(n4)
+                if ni_ttm_q > 0:
+                    gain_ttm = sum(g4)
+                    gain_ni_share = gain_ttm / ni_ttm_q
+                    gain_src = f"TTM({len(n4)}Q)"
+                    rec_ni_ttm = ni_ttm_q
+    except Exception as exc:  # noqa: BLE001 — 季度异常或对账失败即降级到 FY 年报并留痕
+        log_gap("_verify_earnings_quality.analyze_one", exc)
 
-    # ── 判定：硬闸门（FAIL，可接 CI）与软警告（WARN，人工过目）分开 ──────
-    #   硬闸门只放「事实层面确定被扭曲」的项；阈值的价值判断留给软警告，
-    #   否则工具会因误报过多而被无视。
+    if gain_ttm is None:
+        g_a = _at(
+            _series(
+                inc,
+                "Total Unusual Items",
+                "Gain On Sale Of Security",
+                "Gain On Sale Of Business",
+                "Special Income Charges",
+            )
+        )
+        if g_a is not None and ni and ni > 0:
+            gain_ttm, gain_ni_share, gain_src = g_a, g_a / ni, "FY"
+    return gain_ttm, gain_ni_share, gain_src, rec_ni_ttm
+
+
+def _compute_median_etr(inc) -> float | None:
+    """计算最近 TAX_LOOKBACK 个正税前利润期的历史有效税率中位数。"""
+    pre_all = _series(inc, "Pretax Income", "Income Before Tax")
+    tax_all = _series(inc, "Tax Provision", "Income Tax Expense")
+    etrs: list[float] = []
+    if pre_all is not None and tax_all is not None:
+        for i in range(min(TAX_LOOKBACK, len(pre_all))):
+            p, x = _at(pre_all, i), _at(tax_all, i)
+            if p and p > 0 and x is not None:
+                etrs.append(x / p)
+    return sorted(etrs)[len(etrs) // 2] if etrs else None
+
+
+def _compute_quality_metrics(inc, cf, info: dict, q_inc) -> dict:
+    """从三大报表与快照纯计算收益质量指标（无网络 IO）。"""
+    rev = _at(_series(inc, "Total Revenue", "Operating Revenue"))
+    oi = _at(_series(inc, "Operating Income"))
+    pre = _at(_series(inc, "Pretax Income", "Income Before Tax"))
+    tax = _at(_series(inc, "Tax Provision", "Income Tax Expense"))
+    ni = _at(_series(inc, "Net Income", "Net Income Common Stockholders"))
+    sbc = _at(_series(cf, "Stock Based Compensation"))
+    ocf = _at(_series(cf, "Operating Cash Flow", "Total Cash From Operating Activities"))
+    capex = _at(_series(cf, "Capital Expenditure"))
+    mc = info.get("marketCap")
+
+    gain_ttm, gain_ni_share, gain_src, rec_ni_ttm = _extract_non_operating_gain(q_inc, inc, ni)
+    med_etr = _compute_median_etr(inc)
+    fcf = (ocf + capex) if (ocf is not None and capex is not None) else None
+    norm_ni = pre * (1 - med_etr) if (pre and med_etr is not None) else None
+    gain_denom_ni = rec_ni_ttm or ni
+
+    return {
+        "mc": mc,
+        "rev": rev,
+        "oi": oi,
+        "pre": pre,
+        "tax": tax,
+        "ni": ni,
+        "sbc": sbc,
+        "ocf": ocf,
+        "fcf": fcf,
+        "etr": (tax / pre if (pre and tax is not None) else None),
+        "med_etr": med_etr,
+        "oi_margin": (oi / rev if (oi and rev) else None),
+        "ni_margin": (ni / rev if (ni and rev) else None),
+        "sbc_oi": (sbc / oi if (sbc and oi and oi > 0) else None),
+        "pe_rep": (mc / ni if (mc and ni and ni > 0) else None),
+        "pe_ttm": (mc / rec_ni_ttm if (mc and rec_ni_ttm and rec_ni_ttm > 0) else None),
+        "pe_norm": (mc / norm_ni if (mc and norm_ni and norm_ni > 0) else None),
+        "mc_fcf_sbc": (
+            mc / (fcf - sbc)
+            if (mc and fcf and sbc is not None and (fcf - sbc) > 0)
+            else None
+        ),
+        "gain_ttm": gain_ttm,
+        "gain_ni_share": gain_ni_share,
+        "gain_src": gain_src,
+        "pe_ex_gain": (
+            mc / (gain_denom_ni - gain_ttm)
+            if (
+                mc
+                and gain_ttm is not None
+                and gain_denom_ni is not None
+                and (gain_denom_ni - gain_ttm) > 0
+            )
+            else None
+        ),
+    }
+
+
+def evaluate_quality_verdict(rec: dict, pe_tolerance: float = PE_TOLERANCE) -> dict:
+    """对指标字典应用 Q3/Q4/Q5 硬闸门与软警告规则，就地填充 verdict 字段并返回。"""
     fails, warns = [], []
 
-    # 硬 1：负税的**实质贡献**（不是「税率是否 < 0」——−0.1% 是噪声）
     tax, ni = rec.get("tax"), rec.get("ni")
     tax_share = None
     if tax is not None and tax < 0 and ni and ni > 0:
         tax_share = (-tax) / ni
         if tax_share >= TAX_BENEFIT_FAIL:
             fails.append(f"一次性税收收益占净利 {tax_share*100:.0f}%")
-    # 硬 2：亏损（不符合「盈利且低估」的前提）
     if ni is not None and ni <= 0:
         fails.append("净利为负")
-    # 硬 3：正常化 PE 显著高于报表 PE（只挡「报表被高估」方向）
     pe_rep, pe_norm = rec.get("pe_rep"), rec.get("pe_norm")
     if pe_rep and pe_norm and pe_norm > pe_rep * pe_tolerance:
         fails.append(f"正常化PE偏离 {pe_rep:.1f}x→{pe_norm:.1f}x")
 
-    # 硬 4：非经营/非常规收益（证券处置/业务出售/重组等）占净利过高 —— Q5 闸门
-    #   与硬 1~3 单向一致：只挡「报表被**抬高**」方向（gain 为正才算）。
-    #   若 gain 为负（浮亏拖低净利），报表 PE 是**偏高**的，不属本闸门管辖。
+    soft_gain = False
     g_share, g_ttm, g_src = rec.get("gain_ni_share"), rec.get("gain_ttm"), rec.get("gain_src")
     if g_share is not None and g_ttm is not None and g_ttm > 0:
         if g_share >= GAIN_SECURITY_FAIL:
             fails.append(f"非经营/非常规收益占净利 {g_share*100:.0f}%（{g_src}）")
         elif g_share >= GAIN_SECURITY_WARN:
-            rec.setdefault("_soft_gain", True)
+            soft_gain = True
 
-    # 软警告：不阻断，但需人工判断
     oim = rec.get("oi_margin")
     if oim is not None and oim < MIN_OI_MARGIN:
         warns.append(f"经营利润率 {oim*100:.1f}%")
@@ -291,14 +293,36 @@ def analyze_one(ticker: str, pe_tolerance: float = PE_TOLERANCE) -> dict:
     mfs = rec.get("mc_fcf_sbc")
     if mfs is not None and mfs > MC_FCF_SBC_WARN:
         warns.append(f"市值/(FCF−SBC) {mfs:.0f}x")
-    if rec.pop("_soft_gain", False):
-        warns.append(f"非经营/非常规收益占净利 {g_share*100:.0f}%（{g_src}，未达 {GAIN_SECURITY_FAIL*100:.0f}% 硬线）")
+    if soft_gain:
+        warns.append(
+            f"非经营/非常规收益占净利 {g_share*100:.0f}%（{g_src}，未达 {GAIN_SECURITY_FAIL*100:.0f}% 硬线）"
+        )
 
     rec["tax_share"] = tax_share
     rec["reasons"] = fails
     rec["warns"] = warns
     rec["ok"] = not fails
     return rec
+
+
+def analyze_one(ticker: str, pe_tolerance: float = PE_TOLERANCE) -> dict:
+    """返回该标的的收益质量指标与判定。任何抓取失败都返回 ok=False，不抛异常。"""
+    rec: dict = {"ticker": ticker, "note": ""}
+    try:
+        tk = yf.Ticker(ticker)
+        inc, cf, info = tk.income_stmt, tk.cashflow, tk.info or {}
+        try:
+            q_inc = tk.quarterly_income_stmt
+        except Exception as exc:  # noqa: BLE001 — 季报拉取失败时交给 FY 兜底并留痕
+            log_gap("_verify_earnings_quality.quarterly_fetch", exc)
+            q_inc = None
+        rec.update(_compute_quality_metrics(inc, cf, info, q_inc))
+    except Exception as exc:  # noqa: BLE001
+        log_gap("_verify_earnings_quality.analyze_one", exc)
+        rec["ok"] = False
+        rec["note"] = f"抓取失败: {type(exc).__name__}"
+        return rec
+    return evaluate_quality_verdict(rec, pe_tolerance=pe_tolerance)
 
 
 def _fmt(v, pct=False, suf="x", nd=1):
@@ -333,7 +357,147 @@ def _pe_bad(*vals) -> bool:
     return any(v is not None and not (PE_SANE[0] <= v <= PE_SANE[1]) for v in vals)
 
 
-def main() -> int:
+def _resolve_tickers(args: argparse.Namespace) -> list[str] | None:
+    """从 --tickers 或 --from-radar 解析待验标的列表；入参错误时返回 None。"""
+    if args.tickers:
+        return [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
+    if args.from_radar:
+        p = Path(args.from_radar)
+        if not p.exists():
+            print(f"[错误] 找不到 {p}")
+            return None
+        df = pd.read_csv(p)
+        if "综合量化分" in df.columns:
+            df = df.sort_values("综合量化分", ascending=False)
+        tickers = df["Ticker"].dropna().astype(str).tolist()
+        return tickers[: args.top] if args.top else tickers
+    print("[错误] 需指定 --from-radar 或 --tickers")
+    return None
+
+
+def _render_report_table(recs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """打印收益质量验证结果表与 FAIL/WARN 清单，返回 (fails, warns)。"""
+    hdr = (
+        f"{'代码':7s}{'有效税率':>11s}{'税收/净利':>10s}{'非经营/净利':>12s}{'报表PE(FY)':>12s}"
+        f"{'PE(TTM)':>10s}{'经营性PE':>10s}{'经营利润率':>11s}{'SBC/经营利润':>12s}{'市值/(FCF-SBC)':>15s}  判定"
+    )
+    print()
+    print(hdr)
+    print("-" * 140)
+    fails, warns = [], []
+    for r in recs:
+        if "reasons" not in r:
+            print(f"{r['ticker']:7s} {r.get('note', '')}")
+            continue
+        if r["reasons"]:
+            fails.append(r)
+        elif r["warns"]:
+            warns.append(r)
+        verdict = (
+            "FAIL: " + " / ".join(r["reasons"])
+            if r["reasons"]
+            else ("WARN: " + " / ".join(r["warns"]) if r["warns"] else "通过")
+        )
+        caliber_bad = _pe_bad(r.get("pe_rep"), r.get("pe_ttm"), r.get("pe_ex_gain"), r.get("mc_fcf_sbc"))
+        verdict2 = verdict + (
+            "  ⚠ **PE 类读数口径异常**（市值与报表不同币种？）"
+            if caliber_bad and "PE" not in verdict
+            else ""
+        )
+        print(
+            f"{r['ticker']:7s}{_fmt(r.get('etr'), True):>11s}{_fmt(r.get('tax_share'), True):>10s}"
+            f"{_fmt(r.get('gain_ni_share'), True):>12s}{_fmt_pe(r.get('pe_rep')):>12s}"
+            f"{_fmt_pe(r.get('pe_ttm')):>12s}"
+            f"{_fmt_pe(r.get('pe_ex_gain')):>12s}{_fmt(r.get('oi_margin'), True):>11s}"
+            f"{_fmt(r.get('sbc_oi'), True):>12s}{_fmt_pe(r.get('mc_fcf_sbc')):>15s}  {verdict2}"
+        )
+
+    print("-" * 132)
+    print(
+        f"\n通过 {len(recs) - len(fails) - len(warns)} 只 | 仅警告 {len(warns)} 只 | "
+        f"FAIL {len(fails)} 只（共分析 {len(recs)} 只）"
+    )
+    if fails:
+        print("\n=== FAIL 清单（硬闸门：必须剔除或改用经营性口径）===")
+        for r in fails:
+            extra = ""
+            bad = _pe_bad(r.get("pe_rep"), r.get("pe_ttm"), r.get("pe_ex_gain"), r.get("mc_fcf_sbc"))
+            if bad:
+                extra = (
+                    "   ⚠ **PE 类倍数不可用**：市值（来自 info，美元）与报表（韩元）"
+                    "**不同币种** ⇒ 分子分母口径不一致，一律**不得引用**。"
+                )
+            else:
+                if r.get("pe_rep") and r.get("pe_norm") and r.get("pe_norm") > r["pe_rep"]:
+                    extra = f"   报表PE(FY) {_fmt_pe(r['pe_rep'])} → 正常化 {_fmt_pe(r['pe_norm'])}（同口径）"
+                if r.get("pe_ex_gain") and r.get("pe_ttm"):
+                    extra += (
+                        f"   剥离浮盈后 PE {_fmt_pe(r['pe_ex_gain'])}"
+                        f"（PE(TTM) {_fmt_pe(r['pe_ttm'])} → 同口径）"
+                    )
+            print(f"  {r['ticker']:7s} {' / '.join(r['reasons'])}{extra}")
+    if warns:
+        print("\n=== 仅警告清单（软指标，需人工判断；不阻断）===")
+        for r in warns:
+            print(f"  {r['ticker']:7s} {' / '.join(r['warns'])}")
+    print(
+        "\n★ 提醒：本验证器只挡「报表净利被一次性/非经营项目抬高」"
+        "（负税、异常税率、证券公允价值变动）。"
+        "通过 ≠ 值得买，只表示**报表 PE 是一个可信的输入**。"
+    )
+    return fails, warns
+
+
+def _write_earnings_sidecars(recs: list[dict], as_of: str) -> list[Path]:
+    """把每只标的的收益质量判定写入 `wb_analysis/evidence/<T>_<date>.earnings.json`。"""
+    ev = ROOT / "wb_analysis" / "evidence"
+    if not ev.exists():
+        return []
+    written: list[Path] = []
+    for r in recs:
+        if "reasons" not in r:
+            continue
+        status = "FAIL" if r["reasons"] else ("WARN" if r["warns"] else "OK")
+        pe_bad = _pe_bad(r.get("pe_rep"), r.get("pe_ttm"), r.get("pe_ex_gain"), r.get("mc_fcf_sbc"))
+        detail = (
+            ("收益质量闸门 FAIL：" + " / ".join(r["reasons"]))
+            if r["reasons"]
+            else ("收益质量闸门 WARN：" + " / ".join(r["warns"]))
+            if r["warns"]
+            else "收益质量闸门通过"
+        )
+        if pe_bad:
+            detail += (
+                "；⚠ **但 PE 类倍数一律不可用**：市值与报表**不同币种**"
+                " ⇒ 本项的标准代理口径（经营性 PE）**在本标的上不成立**，"
+                "只能改用「非经营收益占净利的比例」这一无量纲读数。"
+            )
+        out = ev / f"{r['ticker']}_{as_of}.earnings.json"
+        payload = {
+            "ticker": r["ticker"],
+            "as_of": as_of,
+            "status": status,
+            "reasons": r.get("reasons", []),
+            "warns": r.get("warns", []),
+            "gain_ni_share": r.get("gain_ni_share"),
+            "gain_src": r.get("gain_src"),
+            "pe_rep_fy": r.get("pe_rep"),
+            "pe_ttm": r.get("pe_ttm"),
+            "pe_ex_gain": r.get("pe_ex_gain"),
+            "pe_norm": r.get("pe_norm"),
+            "pe_caliber_warn": pe_bad,
+            "oi_margin": r.get("oi_margin"),
+            "sbc_oi": r.get("sbc_oi"),
+            "mc_fcf_sbc": r.get("mc_fcf_sbc"),
+            "detail": detail,
+        }
+        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+        print(f"[earnings] 状态副档 -> {out.relative_to(ROOT).as_posix()}（status={status}）")
+        written.append(out)
+    return written
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="收益质量验证器（负税 / 正常化偏离）")
     ap.add_argument("--from-radar", help="雷达 CSV 路径；配合 --top 取前 N 只")
     ap.add_argument("--top", type=int, default=None, help="按综合量化分取前 N 只")
@@ -341,135 +505,30 @@ def main() -> int:
     ap.add_argument("--pe-tolerance", type=float, default=PE_TOLERANCE,
                     help=f"正常化PE/报表PE 的容忍上限（默认 {PE_TOLERANCE}）")
     ap.add_argument("--exit-on-fail", action="store_true", help="存在 FAIL 时退出码 2（CI 用）")
-    # ★ 2026-10-12 新增：把判定落成**状态副档** `evidence/<T>_<date>.earnings.json`，
-    #   供 `_gap_ledger.py` 消费。起因与 edgar_raw 完全同族：
-    #   Q5 是**手工触发**的一步，它的结论此前只存在于终端输出里 ——
-    #   简报作者忘了写、门禁就永远抓不到，属于「检测器看着在工作、其实什么也没检」。
-    #   给了 `--as-of` 才落盘（不传则行为不变，向后兼容）。
     ap.add_argument("--as-of", default=None, metavar="YYYY-MM-DD",
                     help="基准日；给了它就把每只的判定落成 evidence/<T>_<date>.earnings.json")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    if args.tickers:
-        tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
-    elif args.from_radar:
-        p = Path(args.from_radar)
-        if not p.exists():
-            print(f"[错误] 找不到 {p}")
-            return 1
-        df = pd.read_csv(p)
-        if "综合量化分" in df.columns:
-            df = df.sort_values("综合量化分", ascending=False)
-        tickers = df["Ticker"].dropna().astype(str).tolist()
-        if args.top:
-            tickers = tickers[: args.top]
-    else:
-        print("[错误] 需指定 --from-radar 或 --tickers")
+    tickers = _resolve_tickers(args)
+    if tickers is None:
         return 1
 
-    print(f"[收益质量验证] {len(tickers)} 只 | 负税闸门 + 正常化一致性闸门 + 非经营收益闸门"
-          f"（容忍 {PE_TOLERANCE}x，非经营硬线 {GAIN_SECURITY_FAIL*100:.0f}%）"
-          f"| 经营利润率下限 {MIN_OI_MARGIN*100:.0f}%")
+    print(
+        f"[收益质量验证] {len(tickers)} 只 | 负税闸门 + 正常化一致性闸门 + 非经营收益闸门"
+        f"（容忍 {PE_TOLERANCE}x，非经营硬线 {GAIN_SECURITY_FAIL*100:.0f}%）"
+        f"| 经营利润率下限 {MIN_OI_MARGIN*100:.0f}%"
+    )
     print("=" * 122)
 
     recs = []
     for i, t in enumerate(tickers, 1):
-        r = analyze_one(t, args.pe_tolerance)
-        recs.append(r)
+        recs.append(analyze_one(t, args.pe_tolerance))
         if i % 20 == 0 or i == len(tickers):
             print(f"  ...已分析 {i}/{len(tickers)}", file=sys.stderr)
 
-    # ⚠️ 两列 PE 口径不同、**不可互相比较**（2026-10-12 加标注）：
-    #    `报表PE(FY)` 用年报净利（与 `正常化PE` 同口径，供 Q4 闸门比对）；
-    #    `PE(TTM)` 用滚动四季净利（与「非经营/净利」同一口径）。
-    hdr = (f"{'代码':7s}{'有效税率':>11s}{'税收/净利':>10s}{'非经营/净利':>12s}{'报表PE(FY)':>12s}"
-           f"{'PE(TTM)':>10s}{'经营性PE':>10s}{'经营利润率':>11s}{'SBC/经营利润':>12s}{'市值/(FCF-SBC)':>15s}  判定")
-    print()
-    print(hdr)
-    print("-" * 140)
-    fails, warns = [], []
-    for r in recs:
-        if "reasons" not in r:
-            print(f"{r['ticker']:7s} {r.get('note','')}")
-            continue
-        if r["reasons"]:
-            fails.append(r)
-        elif r["warns"]:
-            warns.append(r)
-        verdict = "FAIL: " + " / ".join(r["reasons"]) if r["reasons"] else (
-            "WARN: " + " / ".join(r["warns"]) if r["warns"] else "通过")
-        caliber_bad = _pe_bad(r.get("pe_rep"), r.get("pe_ttm"), r.get("pe_ex_gain"),
-                              r.get("mc_fcf_sbc"))
-        verdict2 = verdict + ("  ⚠ **PE 类读数口径异常**（市值与报表不同币种？）"
-                              if caliber_bad and "PE" not in verdict else "")
-        print(f"{r['ticker']:7s}{_fmt(r.get('etr'), True):>11s}{_fmt(r.get('tax_share'), True):>10s}"
-              f"{_fmt(r.get('gain_ni_share'), True):>12s}{_fmt_pe(r.get('pe_rep')):>12s}"
-              f"{_fmt_pe(r.get('pe_ttm')):>12s}"
-              f"{_fmt_pe(r.get('pe_ex_gain')):>12s}{_fmt(r.get('oi_margin'), True):>11s}"
-              f"{_fmt(r.get('sbc_oi'), True):>12s}{_fmt_pe(r.get('mc_fcf_sbc')):>15s}  {verdict2}")
-
-    print("-" * 132)
-    print(f"\n通过 {len(recs) - len(fails) - len(warns)} 只 | 仅警告 {len(warns)} 只 | "
-          f"FAIL {len(fails)} 只（共分析 {len(recs)} 只）")
-    if fails:
-        print("\n=== FAIL 清单（硬闸门：必须剔除或改用经营性口径）===")
-        for r in fails:
-            extra = ""
-            bad = _pe_bad(r.get("pe_rep"), r.get("pe_ttm"), r.get("pe_ex_gain"),
-                          r.get("mc_fcf_sbc"))
-            if bad:
-                # ★ 口径异常时**不打印任何倍数** —— 打印出来的数字再"准确"也是无意义的，
-                #   而读者会把它当成真实倍数（本轮 SKHY 实测：旧版印 `0.0x`）。
-                extra = ("   ⚠ **PE 类倍数不可用**：市值（来自 info，美元）与报表（韩元）"
-                         "**不同币种** ⇒ 分子分母口径不一致，一律**不得引用**。")
-            else:
-                if r.get("pe_rep") and r.get("pe_norm") and r.get("pe_norm") > r["pe_rep"]:
-                    extra = (f"   报表PE(FY) {_fmt_pe(r['pe_rep'])}"
-                             f" → 正常化 {_fmt_pe(r['pe_norm'])}（同口径）")
-                if r.get("pe_ex_gain") and r.get("pe_ttm"):
-                    extra += (f"   剥离浮盈后 PE {_fmt_pe(r['pe_ex_gain'])}"
-                              f"（PE(TTM) {_fmt_pe(r['pe_ttm'])} → 同口径）")
-            print(f"  {r['ticker']:7s} {' / '.join(r['reasons'])}{extra}")
-    if warns:
-        print("\n=== 仅警告清单（软指标，需人工判断；不阻断）===")
-        for r in warns:
-            print(f"  {r['ticker']:7s} {' / '.join(r['warns'])}")
-    print("\n★ 提醒：本验证器只挡「报表净利被一次性/非经营项目抬高」"
-          "（负税、异常税率、证券公允价值变动）。"
-          "通过 ≠ 值得买，只表示**报表 PE 是一个可信的输入**。")
-
-    # ── 落状态副档（供 _gap_ledger 消费）────────────────────────────────
+    fails, _warns = _render_report_table(recs)
     if args.as_of:
-        ev = ROOT / "wb_analysis" / "evidence"
-        if ev.exists():
-            for r in recs:
-                if "reasons" not in r:
-                    continue
-                status = "FAIL" if r["reasons"] else ("WARN" if r["warns"] else "OK")
-                out = ev / f"{r['ticker']}_{args.as_of}.earnings.json"
-                out.write_text(json.dumps({
-                    "ticker": r["ticker"], "as_of": args.as_of, "status": status,
-                    "reasons": r.get("reasons", []), "warns": r.get("warns", []),
-                    "gain_ni_share": r.get("gain_ni_share"),
-                    "gain_src": r.get("gain_src"),
-                    "pe_rep_fy": r.get("pe_rep"), "pe_ttm": r.get("pe_ttm"),
-                    "pe_ex_gain": r.get("pe_ex_gain"), "pe_norm": r.get("pe_norm"),
-                    # ★ PE 类读数是否落在合理区间外（⇒ 分子分母口径不一致，一律不得引用）
-                    "pe_caliber_warn": _pe_bad(r.get("pe_rep"), r.get("pe_ttm"),
-                                               r.get("pe_ex_gain"), r.get("mc_fcf_sbc")),
-                    "oi_margin": r.get("oi_margin"), "sbc_oi": r.get("sbc_oi"),
-                    "mc_fcf_sbc": r.get("mc_fcf_sbc"),
-                    "detail": (("收益质量闸门 FAIL：" + " / ".join(r["reasons"]))
-                               if r["reasons"] else
-                               ("收益质量闸门 WARN：" + " / ".join(r["warns"]))
-                               if r["warns"] else "收益质量闸门通过")
-                              + ("；⚠ **但 PE 类倍数一律不可用**：市值与报表**不同币种**"
-                                 " ⇒ 本项的标准代理口径（经营性 PE）**在本标的上不成立**，"
-                                 "只能改用「非经营收益占净利的比例」这一无量纲读数。"
-                                 if _pe_bad(r.get("pe_rep"), r.get("pe_ttm"),
-                                            r.get("pe_ex_gain"), r.get("mc_fcf_sbc")) else ""),
-                }, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
-                print(f"[earnings] 状态副档 -> {out.relative_to(ROOT).as_posix()}（status={status}）")
+        _write_earnings_sidecars(recs, args.as_of)
     return 2 if (fails and args.exit_on_fail) else 0
 
 
