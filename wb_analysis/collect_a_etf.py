@@ -935,11 +935,7 @@ def _render_industry(L, raw, overview, fund_flow, ticker, date, meta, sector_cod
                           news_asof=news_asof)
 
 
-def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, track_index,
-                     news_asof: str | None = None,
-                     mode: str = "strategy") -> None:
-    """策略 ETF 段：产品档案 + 指数估值分位 + 成分股穿透 + 净值折溢价 + 资金流 + 新闻。"""
-    # 3. 产品档案
+def _render_etf_profile_section(L, raw, overview, profile, meta, track_index) -> None:
     L.append("## 3. ETF 产品档案与要素")
     L.append("")
     L.append("```")
@@ -958,11 +954,10 @@ def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, t
     L.append("")
     L.append("---")
     L.append("")
-    # 4. 指数估值（自带分位 —— 这是红利类策略 ETF 的核心）
+
+
+def _render_strategy_valuation_section(L, overview, profile, mode: str) -> None:
     if mode == "commodity":
-        # ★ 2026-10-16：商品型 ETF **没有**权益估值（标的资产是黄金现货合约，不产生盈利/分红）。
-        #   原先套用策略模式的 PE/PB/股息率渲染，会输出一串 0 或空值，并被下游误当「极低估值」。
-        #   ⇒ 本节改为输出**产品要素与成本**（这是商品 ETF 唯一可比的维度）。
         L.append("## 4. 产品要素与持有成本（商品型 ETF 的可比维度）")
         L.append("")
         L.append("> 口径：商品型 ETF 跟踪**现货合约价格**，各产品底层相同 ⇒ **收益几乎一致**，"
@@ -986,37 +981,34 @@ def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, t
         L.append("   ⇒ 下游**禁止**引用任何权益类估值读数；估值判断应改为「**费率 + 跟踪误差 + 折溢价**」。")
         L.append("```")
         L.append("")
-    else:
-        L.append("## 4. 跟踪指数估值（聚合，含历史分位）")
-        L.append("")
-        L.append("> 口径：ETF 持仓加权聚合估值，来自 westock `etf overview`；**历史分位为区间内百分位**，"
-                 "数值越高代表当前估值在该区间历史中越贵。")
-        L.append("")
-        L.append("```")
-        L.append(f"PE (TTM):   {overview.get('peTtm', '[未取到]')} (历史分位: {overview.get('peTtmPct', '[未取到]')}%{note_pe_pct(overview.get('peTtmPct'))})")
-        L.append(f"PB (LF):    {overview.get('pb', '[未取到]')} (历史分位: {overview.get('pbPct', '[未取到]')}%)")
-        L.append(f"PCF (TTM):  {overview.get('pcfTtm', '[未取到]')} (历史分位: {overview.get('pcfTtmPct', '[未取到]')}%)")
-        L.append(f"PS (TTM):   {overview.get('psTtm', '[未取到]')} (历史分位: {overview.get('psTtmPct', '[未取到]')}%)")
-        L.append(f"PEG:        {overview.get('peg', '[未取到]')} (历史分位: {overview.get('pegPct', '[未取到]')}%{note_peg(overview.get('peg'))})")
-        L.append(f"ROE:        {overview.get('roe', '[未取到]')}% (历史分位: {overview.get('roePct', '[未取到]')}%{note_roe_pct(overview.get('roePct'))})")
-        L.append(f"股息率(TTM):{overview.get('divTtm', '[未取到]')}% (历史分位: {overview.get('divTtmPct', '[未取到]')}%)")
-        # ⚠️ 刻意不输出 `overview.netValue`：实测该字段回传的是**资产总额量级**（5,525,339,709.5），
-        #    并非单位净值（单位净值应为 1.39 量级，见 §6 `etf nav`）。字段名与语义不符 ⇒ 弃用。
-        L.append("```")
-        L.append("")
-    # 红利类策略 ETF 的核心读数：股息率 vs 无风险利率
+        return
+
+    L.append("## 4. 跟踪指数估值（聚合，含历史分位）")
+    L.append("")
+    L.append("> 口径：ETF 持仓加权聚合估值，来自 westock `etf overview`；**历史分位为区间内百分位**，"
+             "数值越高代表当前估值在该区间历史中越贵。")
+    L.append("")
+    L.append("```")
+    L.append(f"PE (TTM):   {overview.get('peTtm', '[未取到]')} (历史分位: {overview.get('peTtmPct', '[未取到]')}%{note_pe_pct(overview.get('peTtmPct'))})")
+    L.append(f"PB (LF):    {overview.get('pb', '[未取到]')} (历史分位: {overview.get('pbPct', '[未取到]')}%)")
+    L.append(f"PCF (TTM):  {overview.get('pcfTtm', '[未取到]')} (历史分位: {overview.get('pcfTtmPct', '[未取到]')}%)")
+    L.append(f"PS (TTM):   {overview.get('psTtm', '[未取到]')} (历史分位: {overview.get('psTtmPct', '[未取到]')}%)")
+    L.append(f"PEG:        {overview.get('peg', '[未取到]')} (历史分位: {overview.get('pegPct', '[未取到]')}%{note_peg(overview.get('peg'))})")
+    L.append(f"ROE:        {overview.get('roe', '[未取到]')}% (历史分位: {overview.get('roePct', '[未取到]')}%{note_roe_pct(overview.get('roePct'))})")
+    L.append(f"股息率(TTM):{overview.get('divTtm', '[未取到]')}% (历史分位: {overview.get('divTtmPct', '[未取到]')}%)")
+    L.append("```")
+    L.append("")
+
+
+def _render_strategy_yield_and_perf(L, raw, overview, mode: str) -> None:
     div = fnum(overview.get("divTtm"))
     y10, y10_date = parse_yield(raw.get("macro_term_spread", ""), raw.get("macro_yield", ""))
-
-    # 解析期限利差与溢价率
     h_ts, b_ts = parse_md_table(raw.get("macro_term_spread", ""))
     ts_dict = dict(zip(h_ts, b_ts[-1])) if h_ts and b_ts else {}
     h_pm, b_pm = parse_md_table(raw.get("macro_premium", ""))
     pm_dict = dict(zip(h_pm, b_pm[-1])) if h_pm and b_pm else {}
 
     if mode == "commodity":
-        # ★ 2026-10-16：商品型 ETF **无股息** ⇒ 红利读数（股息率/红利溢价率）不适用。
-        #   但 10Y 无风险利率对黄金有直接意义 —— 它是**持有黄金的机会成本**（金价与实际利率负相关）。
         L.append("### 4.1 无风险利率（持有黄金的机会成本）")
         L.append("```")
         if y10 is not None:
@@ -1054,13 +1046,11 @@ def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, t
             L.append("股息率 [未取到] ⇒ 溢价不计算")
         L.append("```")
         L.append("")
+
     L.append("### 4.2 ETF 区间表现与规模")
     L.append("```")
     L.append(f"5日涨跌: {overview.get('chgPct5D', '[未取到]')}%  ｜ 20日: {overview.get('chgPct20D', '[未取到]')}%  ｜ 60日: {overview.get('chgPct60D', '[未取到]')}%  ｜ 52周: {overview.get('chgPct52W', '[未取到]')}%  ｜ YTD: {overview.get('chgPctYtd', '[未取到]')}%")
     L.append(f"ETF规模: {overview.get('etfSize', '[未取到]')} 元（**T−1 口径**，见 §1 声明）  ｜ 规模周变动: {overview.get('etfSizeWChg', '[未取到]')}%  ｜ 月变动: {overview.get('etfSizeMChg', '[未取到]')}%")
-    # ★ 2026-10-16：实测 ETF 规模份额日变动字段恒为 0（etfSizeWChg/etfSizeMChg 均为 "0"），
-    #   而第三方披露 10-15 净申购 1400 万份 —— 该字段不可信，须显式标注，
-    #   否则下游会把「0%」当作「规模无变化」的事实（铁律 3 静默失败）。
     if str(overview.get("etfSizeWChg", "")).strip() in ("0", "0.0", "0%"):
         L.append("    ⚠️ `etfSizeWChg`/`etfSizeMChg` 恒为 0 ⇒ **这两个字段不可用**（上游未回传真实变动），")
         L.append("       规模变动一律以 §6 净值表的份额/净值自行复算，或引用第三方披露。")
@@ -1071,33 +1061,12 @@ def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, t
     L.append("")
     L.append("---")
     L.append("")
-    L.append("## 5. 持仓穿透与指数成分股")
-    L.append("")
-    L.append(raw.get("etf_holdings", "").strip())
-    L.append("")
-    if raw.get("index_constituent"):
-        L.append(f"### 5.1 跟踪指数成分股（{track_index}）")
-        L.append("")
-        L.append(raw.get("index_constituent", "").strip())
-        L.append("")
-    L.append("---")
-    L.append("")
-    L.append("## 6. 净值与折溢价")
-    L.append("")
-    _nav_note = ("商品型 ETF **无分红**，净值与价格的偏离仅来自申赎与二级市场供需。"
-                 if mode == "commodity" else
-                 "红利类 ETF 常因分红除息出现净值与价格同步下移，**不可读作下跌**。")
-    L.append("> 口径：ETF 单位净值（NAV）与二级市场收盘价对比，二者之差即折溢价；" + _nav_note)
-    L.append("")
-    L.append(raw.get("etf_nav", "").strip())
-    L.append("")
-    L.append("---")
-    L.append("")
-    _append_flow_and_news(L, fund_flow, raw, date, start=7, news_asof=news_asof)
 
-    # 8. 波动率与风险定价结构（HV 与期权代理环境）
+
+def _render_strategy_vol_section(L, raw, mode: str) -> None:
     import math
     import statistics
+
     h_kl, b_kl = parse_md_table(raw.get("kline", ""))
     hv20_str = "[未计算]"
     if h_kl and b_kl and "last" in h_kl:
@@ -1106,8 +1075,7 @@ def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, t
         closes = [fnum(r[ilast]) for r in rows if fnum(r[ilast]) is not None]
         if len(closes) >= 21:
             rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
-            hv20_val = math.sqrt(252) * statistics.stdev(rets[-20:]) * 100
-            hv20_str = f"{hv20_val:.2f}%"
+            hv20_str = f"{math.sqrt(252) * statistics.stdev(rets[-20:]) * 100:.2f}%"
 
     h_tech, b_tech = parse_md_table(raw.get("technical", ""))
     tech_dict = dict(zip(h_tech, b_tech[0])) if h_tech and b_tech else {}
@@ -1122,13 +1090,51 @@ def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, t
     L.append("波动率与下行风险定价基准:")
     L.append(f"  - 20日历史年化实现波动率 (HV20): {hv20_str}")
     L.append(f"  - 布林通道带宽 (Bandwidth):       {bw_pct} (处于极端波动挤压态，变盘在即)")
-    _opt_note = ("A股商品型ETF无独立场内期权，下行风险由**黄金现货价格**本身承担（无股息 / 无 PB 托底）"
-                 if mode == "commodity" else
-                 "A股策略指数ETF无独立场内期权，下行风险由底层资产高股息与破净PB托底")
+    _opt_note = (
+        "A股商品型ETF无独立场内期权，下行风险由**黄金现货价格**本身承担（无股息 / 无 PB 托底）"
+        if mode == "commodity"
+        else "A股策略指数ETF无独立场内期权，下行风险由底层资产高股息与破净PB托底"
+    )
     L.append(f"  - 场内期权结构说明:               {_opt_note}")
     L.append("  - 宽基期权参考环境:               上证50ETF期权 / 沪深300ETF期权隐波为大盘宏观波动环境参考")
     L.append("```")
     L.append("")
+
+
+def _render_strategy(L, raw, overview, profile, fund_flow, ticker, date, meta, track_index,
+                     news_asof: str | None = None,
+                     mode: str = "strategy") -> None:
+    """策略 ETF 段：产品档案 + 指数估值分位 + 成分股穿透 + 净值折溢价 + 资金流 + 新闻。"""
+    _render_etf_profile_section(L, raw, overview, profile, meta, track_index)
+    _render_strategy_valuation_section(L, overview, profile, mode)
+    _render_strategy_yield_and_perf(L, raw, overview, mode)
+
+    L.append("## 5. 持仓穿透与指数成分股")
+    L.append("")
+    L.append(raw.get("etf_holdings", "").strip())
+    L.append("")
+    if raw.get("index_constituent"):
+        L.append(f"### 5.1 跟踪指数成分股（{track_index}）")
+        L.append("")
+        L.append(raw.get("index_constituent", "").strip())
+        L.append("")
+    L.append("---")
+    L.append("")
+    L.append("## 6. 净值与折溢价")
+    L.append("")
+    _nav_note = (
+        "商品型 ETF **无分红**，净值与价格的偏离仅来自申赎与二级市场供需。"
+        if mode == "commodity"
+        else "红利类 ETF 常因分红除息出现净值与价格同步下移，**不可读作下跌**。"
+    )
+    L.append("> 口径：ETF 单位净值（NAV）与二级市场收盘价对比，二者之差即折溢价；" + _nav_note)
+    L.append("")
+    L.append(raw.get("etf_nav", "").strip())
+    L.append("")
+    L.append("---")
+    L.append("")
+    _append_flow_and_news(L, fund_flow, raw, date, start=7, news_asof=news_asof)
+    _render_strategy_vol_section(L, raw, mode)
 
 
 def _append_flow_and_news(L, fund_flow, raw, date, start: int = 5, news_prefix: str = "",

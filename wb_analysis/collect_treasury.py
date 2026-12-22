@@ -112,6 +112,122 @@ def fetch(sid: str, date: str, lookback: int) -> dict:
     return rec
 
 
+def _compute_curve_shape(by_series: dict[str, dict]) -> dict[str, float]:
+    """根据已成功采集的美债序列计算曲线形态派生量（可复算）。"""
+    shape: dict[str, float] = {}
+    ten, two = by_series.get("DGS10"), by_series.get("DGS2")
+    if ten and two:
+        shape["10y_minus_2y_manual"] = round(ten["latest"] - two["latest"], 4)
+    if "T10Y2Y" in by_series:
+        shape["10y_minus_2y_fred"] = by_series["T10Y2Y"]["latest"]
+    if "T10Y3M" in by_series:
+        shape["10y_minus_3m_fred"] = by_series["T10Y3M"]["latest"]
+    if ten and "DGS3MO" in by_series:
+        shape["10y_minus_3m_manual"] = round(ten["latest"] - by_series["DGS3MO"]["latest"], 4)
+    if ten and "DFII10" in by_series and "T10YIE" in by_series:
+        shape["dfii10_plus_t10yie"] = round(by_series["DFII10"]["latest"] + by_series["T10YIE"]["latest"], 4)
+        shape["nominal_minus_breakeven_dfii10"] = round(ten["latest"] - shape["dfii10_plus_t10yie"], 4)
+    return shape
+
+
+def _render_category_lines(
+    cat: str, grp: list[dict], by_series: dict[str, dict], shape: dict[str, float]
+) -> list[str]:
+    lines: list[str] = []
+    if cat == "curve":
+        lines.extend(["| 期限 | 收益率(%) | 观测日 | 窗口变化(pp) |", "|---|---|---|---|"])
+        for r in grp:
+            lines.append(f"| {r['cn']} | **{r['latest']}** | {r['latest_date']} | {r.get('change', '—')} |")
+        lines.extend(["", "**曲线形态**（相邻期限比较，全部用上表原始值）："])
+        seq = [r for r in grp if r["latest"] is not None]
+        for a, b in zip(seq, seq[1:]):
+            diff = round(b["latest"] - a["latest"], 4)
+            flag = "↑" if diff > 0 else ("↓" if diff < 0 else "=")
+            lines.append(f"- {a['cn']} → {b['cn']}：{a['latest']} → {b['latest']}　**{flag} {diff:+.4f} pp**")
+        return lines
+    if cat == "spread":
+        for r in grp:
+            lines.append(
+                f"- **{r['cn']}**（`{r['series']}`）：**{r['latest']}%**（{r['latest_date']}），"
+                f"窗口变化 {r.get('change', '—')} pp"
+            )
+        lines.extend(["", "⇒ 利差为正 = 正常形态；为负 = **倒挂**。请以本表数值判断，不要凭记忆。"])
+        return lines
+    for r in grp:
+        lines.append(f"- **{r['cn']}**：**{r['latest']}%**（{r['latest_date']}），窗口变化 {r.get('change', '—')} pp")
+    if cat == "inflation" and "dfii10_plus_t10yie" in shape:
+        ten = by_series["DGS10"]
+        lines.extend([
+            "",
+            "**费雪恒等式自检**（名义 ≈ 实际 + 通胀预期）：",
+            f"- DFII10 {by_series['DFII10']['latest']} + T10YIE {by_series['T10YIE']['latest']}"
+            f" = **{shape['dfii10_plus_t10yie']}**",
+            f"- DGS10 实测 **{ten['latest']}** ⇒ 差额 **{shape['nominal_minus_breakeven_dfii10']:+.4f} pp**",
+            "- ⚠️ 差额应接近 0（该恒等式在 TIPS 与盈亏平衡口径下近似成立）；"
+            "若偏差大，说明 **两者观测日不同**（见 §0 纪律①），不得当作矛盾。",
+        ])
+    return lines
+
+
+def _render_treasury_markdown(
+    date: str, lookback: int, rows: list[dict], ok: list[dict], by_series: dict[str, dict], shape: dict[str, float]
+) -> str:
+    unique_dates = sorted({r["latest_date"] for r in ok})
+    L: list[str] = [
+        f"# 证据包：美债收益率曲线（FRED）· 基准日 {date}",
+        "",
+        f"- 采集时刻：{_clock.now(_clock.CN_TZ).strftime('%Y-%m-%d %H:%M')}（北京时间）",
+        "- 数据源：**FRED**（St. Louis Fed），`tradingagents.dataflows.fred` 封装，逐 series 原始取数",
+        f"- 回溯窗口：{lookback} 自然日",
+        f"- 通道健康度：**{len(ok)}/{len(rows)}**",
+        "",
+        "## 0. ★★ 先读本节：三条口径纪律",
+        "",
+        "**① 各 series 的最新观测日可能不同**（FRED 各序列发布节奏不一致）。",
+        f"本次实测的最新观测日集合：`{unique_dates}`",
+    ]
+    if len(unique_dates) > 1:
+        L.append(
+            f"⇒ **存在 {len(unique_dates)} 个不同的最新日** ⇒ 跨序列比较时必须逐条注明日期，"
+            "**不得**默认它们同日。"
+        )
+    L.extend([
+        "",
+        "**② H.15 系列（DGS*/T10Y*）发布滞后约 1 个工作日** ⇒ 最新日 < 基准日属**正常滞后**，"
+        "与「缺数据」是两回事，引用时须声明。",
+        "",
+        "**③ 收益率是「百分点」量纲** ⇒ 变化须写清绝对值与基数（如 `+0.49 个百分点，"
+        "自 4.49 起`），**不得**只说「上涨 10.91%」而不给基准。",
+        "",
+        "## 1. 逐 series 原始读数",
+        "",
+        "| FRED | 名称 | 最新值(%) | 观测日 | 窗口变化(pp) | 起点值(%) | 状态 |",
+        "|---|---|---|---|---|---|---|",
+    ])
+    for r in rows:
+        if r["status"] == "ok":
+            L.append(
+                f"| `{r['series']}` | {r['cn']} | **{r['latest']}** | {r['latest_date']} | "
+                f"{r.get('change', '—')} | {r.get('from_val', '—')} | ✓ |"
+            )
+        else:
+            L.append(f"| `{r['series']}` | {r['cn']} | — | — | — | — | ✗ {r['status']} |")
+    L.append("")
+
+    for cat, title in _CAT_TITLE.items():
+        grp = [r for r in ok if r["cat"] == cat]
+        if not grp:
+            continue
+        L.extend([f"## {title}", "", *_render_category_lines(cat, grp, by_series, shape), ""])
+
+    if shape:
+        L.extend(["## 六、派生量（全部可复算）", ""])
+        for k, v in shape.items():
+            L.append(f"- `{k}` = **{v}**")
+        L.append("")
+    return "\n".join(L) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="采集美债收益率曲线（FRED）")
     ap.add_argument("--date", required=True, help="基准日 YYYY-MM-DD")
@@ -134,116 +250,12 @@ def main(argv: list[str] | None = None) -> int:
 
     ok = [r for r in rows if r["status"] == "ok"]
     by_series = {r["series"]: r for r in ok}
-
-    # --- 曲线形态（仅在期限齐全时计算）---
-    shape = {}
-    ten, two = by_series.get("DGS10"), by_series.get("DGS2")
-    if ten and two:
-        shape["10y_minus_2y_manual"] = round(ten["latest"] - two["latest"], 4)
-    if "T10Y2Y" in by_series:
-        shape["10y_minus_2y_fred"] = by_series["T10Y2Y"]["latest"]
-    if "T10Y3M" in by_series:
-        shape["10y_minus_3m_fred"] = by_series["T10Y3M"]["latest"]
-    if ten and "DGS3MO" in by_series:
-        shape["10y_minus_3m_manual"] = round(ten["latest"] - by_series["DGS3MO"]["latest"], 4)
-    if ten and "DFII10" in by_series and "T10YIE" in by_series:
-        shape["dfii10_plus_t10yie"] = round(by_series["DFII10"]["latest"] + by_series["T10YIE"]["latest"], 4)
-        shape["nominal_minus_breakeven_dfii10"] = round(ten["latest"] - shape["dfii10_plus_t10yie"], 4)
-
-    # --- 各期限最新观测日是否一致（★ 口径纪律 1）---
+    shape = _compute_curve_shape(by_series)
     dates = {r["series"]: r["latest_date"] for r in ok}
-    unique_dates = sorted(set(dates.values()))
-
-    # --- 渲染 ---
-    L: list[str] = []
-    L.append(f"# 证据包：美债收益率曲线（FRED）· 基准日 {date}")
-    L.append("")
-    L.append(f"- 采集时刻：{_clock.now(_clock.CN_TZ).strftime('%Y-%m-%d %H:%M')}（北京时间）")
-    L.append("- 数据源：**FRED**（St. Louis Fed），`tradingagents.dataflows.fred` 封装，逐 series 原始取数")
-    L.append(f"- 回溯窗口：{lookback} 自然日")
-    L.append(f"- 通道健康度：**{len(ok)}/{len(rows)}**")
-    L.append("")
-    L.append("## 0. ★★ 先读本节：三条口径纪律")
-    L.append("")
-    L.append("**① 各 series 的最新观测日可能不同**（FRED 各序列发布节奏不一致）。")
-    L.append(f"本次实测的最新观测日集合：`{unique_dates}`")
-    if len(unique_dates) > 1:
-        L.append(f"⇒ **存在 {len(unique_dates)} 个不同的最新日** ⇒ 跨序列比较时必须逐条注明日期，"
-                 "**不得**默认它们同日。")
-    L.append("")
-    L.append("**② H.15 系列（DGS*/T10Y*）发布滞后约 1 个工作日** ⇒ 最新日 < 基准日属**正常滞后**，"
-             "与「缺数据」是两回事，引用时须声明。")
-    L.append("")
-    L.append("**③ 收益率是「百分点」量纲** ⇒ 变化须写清绝对值与基数（如 `+0.49 个百分点，"
-             "自 4.49 起`），**不得**只说「上涨 10.91%」而不给基准。")
-    L.append("")
-    L.append("## 1. 逐 series 原始读数")
-    L.append("")
-    L.append("| FRED | 名称 | 最新值(%) | 观测日 | 窗口变化(pp) | 起点值(%) | 状态 |")
-    L.append("|---|---|---|---|---|---|---|")
-    for r in rows:
-        if r["status"] == "ok":
-            L.append(
-                f"| `{r['series']}` | {r['cn']} | **{r['latest']}** | {r['latest_date']} | "
-                f"{r.get('change', '—')} | {r.get('from_val', '—')} | ✓ |"
-            )
-        else:
-            L.append(f"| `{r['series']}` | {r['cn']} | — | — | — | — | ✗ {r['status']} |")
-    L.append("")
-
-    for cat, title in _CAT_TITLE.items():
-        grp = [r for r in ok if r["cat"] == cat]
-        if not grp:
-            continue
-        L.append(f"## {title}")
-        L.append("")
-        if cat == "curve":
-            L.append("| 期限 | 收益率(%) | 观测日 | 窗口变化(pp) |")
-            L.append("|---|---|---|---|")
-            for r in grp:
-                L.append(f"| {r['cn']} | **{r['latest']}** | {r['latest_date']} | {r.get('change', '—')} |")
-            L.append("")
-            L.append("**曲线形态**（相邻期限比较，全部用上表原始值）：")
-            seq = [r for r in grp if r["latest"] is not None]
-            for a, b in zip(seq, seq[1:]):
-                d = round(b["latest"] - a["latest"], 4)
-                flag = "↑" if d > 0 else ("↓" if d < 0 else "=")
-                L.append(f"- {a['cn']} → {b['cn']}：{a['latest']} → {b['latest']}　**{flag} {d:+.4f} pp**")
-        elif cat == "spread":
-            for r in grp:
-                L.append(f"- **{r['cn']}**（`{r['series']}`）：**{r['latest']}%**（{r['latest_date']}），"
-                         f"窗口变化 {r.get('change', '—')} pp")
-            L.append("")
-            L.append("⇒ 利差为正 = 正常形态；为负 = **倒挂**。请以本表数值判断，不要凭记忆。")
-        elif cat == "real":
-            for r in grp:
-                L.append(f"- **{r['cn']}**：**{r['latest']}%**（{r['latest_date']}），窗口变化 {r.get('change', '—')} pp")
-        elif cat == "inflation":
-            for r in grp:
-                L.append(f"- **{r['cn']}**：**{r['latest']}%**（{r['latest_date']}），窗口变化 {r.get('change', '—')} pp")
-            if "dfii10_plus_t10yie" in shape:
-                L.append("")
-                L.append("**费雪恒等式自检**（名义 ≈ 实际 + 通胀预期）：")
-                L.append(f"- DFII10 {by_series['DFII10']['latest']} + T10YIE {by_series['T10YIE']['latest']}"
-                         f" = **{shape['dfii10_plus_t10yie']}**")
-                L.append(f"- DGS10 实测 **{ten['latest']}** ⇒ 差额 **{shape['nominal_minus_breakeven_dfii10']:+.4f} pp**")
-                L.append("- ⚠️ 差额应接近 0（该恒等式在 TIPS 与盈亏平衡口径下近似成立）；"
-                         "若偏差大，说明 **两者观测日不同**（见 §0 纪律①），不得当作矛盾。")
-        else:
-            for r in grp:
-                L.append(f"- **{r['cn']}**：**{r['latest']}%**（{r['latest_date']}），窗口变化 {r.get('change', '—')} pp")
-        L.append("")
-
-    if shape:
-        L.append("## 六、派生量（全部可复算）")
-        L.append("")
-        for k, v in shape.items():
-            L.append(f"- `{k}` = **{v}**")
-        L.append("")
 
     out_md = OUT_DIR / f"TREASURY_{date}.md"
     out_js = OUT_DIR / f"TREASURY_{date}.json"
-    out_md.write_text("\n".join(L) + "\n", encoding="utf-8", newline="\n")
+    out_md.write_text(_render_treasury_markdown(date, lookback, rows, ok, by_series, shape), encoding="utf-8", newline="\n")
     out_js.write_text(
         json.dumps({"date": date, "ok": len(ok), "total": len(rows), "series": rows, "shape": shape,
                     "latest_dates": dates}, ensure_ascii=False, indent=2),
