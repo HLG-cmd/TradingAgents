@@ -63,6 +63,187 @@ from wb_analysis._integrity import write_manifest  # noqa: E402
 from wb_analysis._westock import WESTOCK, parse_md_table, run_westock  # noqa: E402
 
 
+def _to_float(x: object) -> float | None:
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_component_rows(cons: list[dict]) -> list[dict]:
+    """把 westock 批量行情表解析为成分股结构化列表。"""
+    rows: list[dict] = []
+    for c in cons:
+        rows.append({
+            "code": c.get("code"),
+            "name": c.get("name"),
+            "price": _to_float(c.get("price", "")),
+            "pe": _to_float(c.get("pe_ratio", "")),
+            "pb": _to_float(c.get("pb_ratio", "")),
+            "mktcap": _to_float(c.get("total_market_cap", "")),
+            "chg_pct": c.get("change_percent"),
+            "chg_ytd": _to_float(c.get("chg_ytd", "")),
+            "chg_5d": _to_float(c.get("chg_5d", "")),
+            "chg_20d": _to_float(c.get("chg_20d", "")),
+        })
+    return rows
+
+
+def aggregate_hk_valuation(rows: list[dict]) -> dict:
+    """按铁律 11 调和口径计算指数级 PE/PB，并披露负 PE / 缺失市值剔除明细。"""
+    valid_pe = [r for r in rows if r["pe"] and r["pe"] > 0 and r["mktcap"]]
+    dropped = [r for r in rows if r not in valid_pe]
+    total_mv = sum(r["mktcap"] for r in rows if r["mktcap"])
+    agg: dict = {}
+    if valid_pe:
+        sum_mv = sum(r["mktcap"] for r in valid_pe)
+        sum_earn = sum(r["mktcap"] / r["pe"] for r in valid_pe)
+        agg["pe_aggregate"] = round(sum_mv / sum_earn, 2) if sum_earn > 0 else None
+        agg["sum_mktcap_valid"] = round(sum_mv, 2)
+        agg["sum_earnings_implied"] = round(sum_earn, 2)
+    valid_pb = [r for r in rows if r["pb"] and r["pb"] > 0 and r["mktcap"]]
+    if valid_pb:
+        agg["pb_aggregate"] = round(
+            sum(r["mktcap"] for r in valid_pb) / sum(r["mktcap"] / r["pb"] for r in valid_pb), 2
+        )
+        agg["pb_valid_count"] = len(valid_pb)
+    agg["components_total"] = len(rows)
+    agg["components_with_positive_pe"] = len(valid_pe)
+    agg["dropped"] = [
+        {"code": r["code"], "name": r["name"], "pe": r["pe"], "mktcap": r["mktcap"]}
+        for r in dropped
+    ]
+    if total_mv:
+        agg["dropped_mktcap_share_pct"] = round(
+            sum(r["mktcap"] for r in dropped if r["mktcap"]) / total_mv * 100, 3
+        )
+    return agg
+
+
+def is_fund_flow_usable(raw_fund_flow: str) -> bool:
+    """纪律 3：港股指数 fund flow 返回全 0 属静默失败，须判不可用。"""
+    fh, fb = parse_md_table(raw_fund_flow)
+    if fh and fb:
+        return any(_to_float(v) not in (None, 0) for v in fb[0])
+    return False
+
+
+def render_hk_index_markdown(
+    idx: str,
+    date: str,
+    quote: dict,
+    rows: list[dict],
+    agg: dict,
+    fund_usable: bool,
+    raw: dict[str, str],
+) -> str:
+    """把港股指数采集结果与聚合估值渲染为完整证据包 Markdown。"""
+    dropped = agg.get("dropped") or []
+    valid_pe_n = agg.get("components_with_positive_pe", 0)
+    lines: list[str] = [
+        f"# 证据包：{idx}（港股指数）· 基准日 {date}",
+        "",
+        f"- 采集时刻：{_clock.now(_clock.CN_TZ).strftime('%Y-%m-%d %H:%M')}（北京时间）",
+        "- 数据源：**westock CLI**（腾讯自选股接口），逐通道原始取数",
+        f"- 指数名称：{quote.get('name', '?')}",
+        "",
+        "## 0. ★★ 三条口径纪律（先读）",
+        "",
+        "**① 指数本身无 PE/PB**：`quote` 的 `pe_ratio`/`pb_ratio` 恒为 0 ⇒ 估值必须**从成分股聚合**。",
+        "   聚合式（铁律 11）：`指数PE = Σ市值 / Σ净利润`（净利_i = 市值_i / PE_i），**不可算术平均**。",
+        "",
+        "**② 负 PE / 亏损成分股必须剔除**：本表已过滤 `PE > 0`，被剔除者**单独列出**。",
+        f"   ⇒ 本次剔除 **{len(dropped)} 只**，占成分总市值 **{agg.get('dropped_mktcap_share_pct', '?')}%**。",
+        "",
+        f"**③ `fund flow` 对港股指数**：本次判定 **{'可用' if fund_usable else '★ 不可用（全 0，属静默失败）'}**。",
+        "",
+        "## 1. 指数行情",
+        "",
+    ]
+    if quote:
+        for k in (
+            "code", "name", "price", "prev_close", "open", "high", "low",
+            "change", "change_percent", "low_52week", "high_52week",
+            "chg_5d", "chg_10d", "chg_20d", "chg_60d", "chg_ytd", "time",
+        ):
+            if k in quote:
+                lines.append(f"- {k}: **{quote[k]}**")
+    else:
+        lines.append("（解析失败，见附录原始输出）")
+    lines.append("")
+    if quote.get("price") and quote.get("low_52week") and quote.get("high_52week"):
+        p_, lo, hi = _to_float(quote["price"]), _to_float(quote["low_52week"]), _to_float(quote["high_52week"])
+        if p_ and lo and hi:
+            lines.append(
+                f"**区间位置**：距 52 周低 {lo} 为 **{(p_/lo-1)*100:+.2f}%**；"
+                f"距 52 周高 {hi} 为 **{(p_/hi-1)*100:+.2f}%**"
+            )
+            lines.append("")
+    lines += [
+        "## 2. 技术指标（原始）",
+        "",
+        "```",
+        raw["technical"].strip()[:1200],
+        "```",
+        "",
+        "## 3. 成分股（原始行情）",
+        "",
+        f"- 成分股只数：**{len(rows)}**",
+        "",
+        "| 代码 | 名称 | 价格 | PE | PB | 市值(亿) | 当日涨跌% | **YTD%** | 5日% | 20日% |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| {r['code']} | {r['name']} | {r['price']} | {r['pe']} | {r['pb']} | "
+            f"{r['mktcap']} | {r['chg_pct']} | **{r.get('chg_ytd')}** | "
+            f"{r.get('chg_5d')} | {r.get('chg_20d')} |"
+        )
+    lines += ["", "## 4. ★ 指数级估值聚合（可复算）", ""]
+    for k, v in agg.items():
+        if k != "dropped":
+            lines.append(f"- `{k}` = **{v}**")
+    lines.append("")
+    if valid_pe_n:
+        lines.append("**剔除明细**（PE ≤ 0 或市值缺失）：")
+        for d in dropped:
+            lines.append(f"  - {d['code']} {d['name']}：PE={d['pe']}，市值={d['mktcap']}")
+        lines += [
+            "",
+            "**聚合算式**：",
+            f"- Σ市值（有效 {valid_pe_n} 只）= **{agg.get('sum_mktcap_valid')}**",
+            f"- Σ净利润（= Σ 市值_i/PE_i）= **{agg.get('sum_earnings_implied')}**",
+            f"- 指数 PE = {agg.get('sum_mktcap_valid')} ÷ {agg.get('sum_earnings_implied')}"
+            f" = **{agg.get('pe_aggregate')}**",
+            "",
+        ]
+    lines += ["## 5. 新闻（仅标题）", ""]
+    nh, nb = parse_md_table(raw["news"])
+    if nh and nb:
+        ti = nh.index("title") if "title" in nh else -1
+        for r in nb:
+            if 0 <= ti < len(r):
+                lines.append(f"- {r[ti]}")
+    else:
+        lines.append("（无）")
+    lines += [
+        "",
+        "## 6. 资金流",
+        "",
+        f"⚠️ **判定：{'可用' if fund_usable else '不可用'}** —— 原始输出如下：",
+        "",
+        "```",
+        raw["fund_flow"].strip()[:800],
+        "```",
+        "",
+        "## 7. 附录：原始输出（供人工复核）",
+        "",
+    ]
+    for name in ("quote", "kline", "constituent", "constituent_quotes"):
+        lines += [f"### {name}", "", "```", raw[name].strip()[:2500], "```", ""]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="采集港股指数证据（westock）")
     ap.add_argument("--index", default="hkHSTECH", help="指数代码，默认 hkHSTECH")
@@ -91,173 +272,47 @@ def main(argv: list[str] | None = None) -> int:
         ok = ok_of(raw[name])
         print(f"  {'✓' if ok else '✗'} {name:12} {len(raw[name])} 字符")
 
-    # --- 指数行情 ---
     h, b = parse_md_table(raw["quote"])
     quote = dict(zip(h, b[0])) if h and b else {}
 
-    # --- 成分股 ---
-    codes = re.findall(r"hk\d{5}", raw["constituent"])
-    codes = list(dict.fromkeys(codes))  # 去重保序
+    codes = list(dict.fromkeys(re.findall(r"hk\d{5}", raw["constituent"])))
     cons_raw = run_westock(["quote", ",".join(codes)]) if codes else ""
-    raw["constituent_quotes"] = cons_raw  # ★ 必须落盘：否则成分股级字段（如 chg_ytd）不可复算
+    raw["constituent_quotes"] = cons_raw
     ch, cb = parse_md_table(cons_raw)
     cons = [dict(zip(ch, r)) for r in cb]
 
-    # --- 指数级估值聚合（★ 铁律 11）---
-    def f(x: str) -> float | None:
-        try:
-            return float(x)
-        except (TypeError, ValueError):
-            return None
+    rows = parse_component_rows(cons)
+    agg = aggregate_hk_valuation(rows)
+    fund_usable = is_fund_flow_usable(raw["fund_flow"])
+    md_text = render_hk_index_markdown(idx, date, quote, rows, agg, fund_usable, raw)
 
-    rows: list[dict] = []
-    for c in cons:
-        pe, pb, mv = f(c.get("pe_ratio", "")), f(c.get("pb_ratio", "")), f(c.get("total_market_cap", ""))
-        rows.append({"code": c.get("code"), "name": c.get("name"), "price": f(c.get("price", "")),
-                     "pe": pe, "pb": pb, "mktcap": mv, "chg_pct": c.get("change_percent"),
-                     "chg_ytd": f(c.get("chg_ytd", "")), "chg_5d": f(c.get("chg_5d", "")),
-                     "chg_20d": f(c.get("chg_20d", ""))})
-
-    valid_pe = [r for r in rows if r["pe"] and r["pe"] > 0 and r["mktcap"]]
-    dropped = [r for r in rows if r not in valid_pe]
-    total_mv = sum(r["mktcap"] for r in rows if r["mktcap"])
-    # Σ市值 / Σ(市值/PE) —— 等价于 Σ市值 / Σ净利润
-    agg = {}
-    if valid_pe:
-        sum_mv = sum(r["mktcap"] for r in valid_pe)
-        sum_earn = sum(r["mktcap"] / r["pe"] for r in valid_pe)
-        agg["pe_aggregate"] = round(sum_mv / sum_earn, 2) if sum_earn > 0 else None
-        agg["sum_mktcap_valid"] = round(sum_mv, 2)
-        agg["sum_earnings_implied"] = round(sum_earn, 2)
-    valid_pb = [r for r in rows if r["pb"] and r["pb"] > 0 and r["mktcap"]]
-    if valid_pb:
-        agg["pb_aggregate"] = round(
-            sum(r["mktcap"] for r in valid_pb) / sum(r["mktcap"] / r["pb"] for r in valid_pb), 2)
-        agg["pb_valid_count"] = len(valid_pb)
-    agg["components_total"] = len(rows)
-    agg["components_with_positive_pe"] = len(valid_pe)
-    agg["dropped"] = [{"code": r["code"], "name": r["name"], "pe": r["pe"],
-                       "mktcap": r["mktcap"]} for r in dropped]
-    if total_mv:
-        agg["dropped_mktcap_share_pct"] = round(
-            sum(r["mktcap"] for r in dropped if r["mktcap"]) / total_mv * 100, 3)
-
-    # --- 资金流是否真的可用（★ 纪律 3）---
-    fh, fb = parse_md_table(raw["fund_flow"])
-    fund_usable = False
-    if fh and fb:
-        fund_usable = any(f(v) not in (None, 0) for v in fb[0])
-
-    # --- 渲染 ---
-    L: list[str] = []
-    L.append(f"# 证据包：{idx}（港股指数）· 基准日 {date}")
-    L.append("")
-    L.append(f"- 采集时刻：{_clock.now(_clock.CN_TZ).strftime('%Y-%m-%d %H:%M')}（北京时间）")
-    L.append("- 数据源：**westock CLI**（腾讯自选股接口），逐通道原始取数")
-    L.append(f"- 指数名称：{quote.get('name', '?')}")
-    L.append("")
-    L.append("## 0. ★★ 三条口径纪律（先读）")
-    L.append("")
-    L.append("**① 指数本身无 PE/PB**：`quote` 的 `pe_ratio`/`pb_ratio` 恒为 0 ⇒ 估值必须**从成分股聚合**。")
-    L.append("   聚合式（铁律 11）：`指数PE = Σ市值 / Σ净利润`（净利_i = 市值_i / PE_i），**不可算术平均**。")
-    L.append("")
-    L.append("**② 负 PE / 亏损成分股必须剔除**：本表已过滤 `PE > 0`，被剔除者**单独列出**。")
-    L.append(f"   ⇒ 本次剔除 **{len(dropped)} 只**，占成分总市值 **{agg.get('dropped_mktcap_share_pct', '?')}%**。")
-    L.append("")
-    L.append(f"**③ `fund flow` 对港股指数**：本次判定 **{'可用' if fund_usable else '★ 不可用（全 0，属静默失败）'}**。")
-    L.append("")
-    L.append("## 1. 指数行情")
-    L.append("")
-    if quote:
-        for k in ("code", "name", "price", "prev_close", "open", "high", "low",
-                  "change", "change_percent", "low_52week", "high_52week",
-                  "chg_5d", "chg_10d", "chg_20d", "chg_60d", "chg_ytd", "time"):
-            if k in quote:
-                L.append(f"- {k}: **{quote[k]}**")
-    else:
-        L.append("（解析失败，见附录原始输出）")
-    L.append("")
-    if quote.get("price") and quote.get("low_52week") and quote.get("high_52week"):
-        p_, lo, hi = f(quote["price"]), f(quote["low_52week"]), f(quote["high_52week"])
-        if p_ and lo and hi:
-            L.append(f"**区间位置**：距 52 周低 {lo} 为 **{(p_/lo-1)*100:+.2f}%**；"
-                     f"距 52 周高 {hi} 为 **{(p_/hi-1)*100:+.2f}%**")
-            L.append("")
-    L.append("## 2. 技术指标（原始）")
-    L.append("")
-    L.append("```")
-    L.append(raw["technical"].strip()[:1200])
-    L.append("```")
-    L.append("")
-    L.append("## 3. 成分股（原始行情）")
-    L.append("")
-    L.append(f"- 成分股只数：**{len(rows)}**")
-    L.append("")
-    L.append("| 代码 | 名称 | 价格 | PE | PB | 市值(亿) | 当日涨跌% | **YTD%** | 5日% | 20日% |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|")
-    for r in rows:
-        L.append(f"| {r['code']} | {r['name']} | {r['price']} | {r['pe']} | {r['pb']} | "
-                 f"{r['mktcap']} | {r['chg_pct']} | **{r.get('chg_ytd')}** | "
-                 f"{r.get('chg_5d')} | {r.get('chg_20d')} |")
-    L.append("")
-    L.append("## 4. ★ 指数级估值聚合（可复算）")
-    L.append("")
-    for k, v in agg.items():
-        if k == "dropped":
-            continue
-        L.append(f"- `{k}` = **{v}**")
-    L.append("")
-    if valid_pe:
-        L.append("**剔除明细**（PE ≤ 0 或市值缺失）：")
-        for d in agg.get("dropped", []):
-            L.append(f"  - {d['code']} {d['name']}：PE={d['pe']}，市值={d['mktcap']}")
-        L.append("")
-        L.append("**聚合算式**：")
-        L.append(f"- Σ市值（有效 {len(valid_pe)} 只）= **{agg.get('sum_mktcap_valid')}**")
-        L.append(f"- Σ净利润（= Σ 市值_i/PE_i）= **{agg.get('sum_earnings_implied')}**")
-        L.append(f"- 指数 PE = {agg.get('sum_mktcap_valid')} ÷ {agg.get('sum_earnings_implied')}"
-                 f" = **{agg.get('pe_aggregate')}**")
-        L.append("")
-    L.append("## 5. 新闻（仅标题）")
-    L.append("")
-    nh, nb = parse_md_table(raw["news"])
-    if nh and nb:
-        ti = nh.index("title") if "title" in nh else -1
-        for r in nb:
-            if 0 <= ti < len(r):
-                L.append(f"- {r[ti]}")
-    else:
-        L.append("（无）")
-    L.append("")
-    L.append("## 6. 资金流")
-    L.append("")
-    L.append(f"⚠️ **判定：{'可用' if fund_usable else '不可用'}** —— 原始输出如下：")
-    L.append("")
-    L.append("```")
-    L.append(raw["fund_flow"].strip()[:800])
-    L.append("```")
-    L.append("")
-    L.append("## 7. 附录：原始输出（供人工复核）")
-    L.append("")
-    for name in ("quote", "kline", "constituent", "constituent_quotes"):
-        L.append(f"### {name}")
-        L.append("")
-        L.append("```")
-        L.append(raw[name].strip()[:2500])
-        L.append("```")
-        L.append("")
-
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
     out_md = OUT_DIR / f"{idx.upper()}_{date}.md"
     out_js = OUT_DIR / f"{idx.upper()}_{date}.json"
-    out_md.write_text("\n".join(L) + "\n", encoding="utf-8", newline="\n")
-    write_manifest(out_md)   # 只读清单：防角色回改证据包（AGENT_PROTOCOL §6）
-    out_js.write_text(json.dumps(
-        {"index": idx, "date": date, "quote": quote, "components": rows,
-         "aggregate": agg, "fund_flow_usable": fund_usable, "raw": raw},
-        ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    out_md.write_text(md_text, encoding="utf-8", newline="\n")
+    write_manifest(out_md)
+    out_js.write_text(
+        json.dumps(
+            {
+                "index": idx,
+                "date": date,
+                "quote": quote,
+                "components": rows,
+                "aggregate": agg,
+                "fund_flow_usable": fund_usable,
+                "raw": raw,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
     print(f"\n[输出] {out_md}")
-    print(f"[聚合] 指数PE={agg.get('pe_aggregate')}  剔除 {len(dropped)} 只"
-          f"（占市值 {agg.get('dropped_mktcap_share_pct')}%）")
+    print(
+        f"[聚合] 指数PE={agg.get('pe_aggregate')}  剔除 {len(agg.get('dropped') or [])} 只"
+        f"（占市值 {agg.get('dropped_mktcap_share_pct')}%）"
+    )
     return 0
 
 
