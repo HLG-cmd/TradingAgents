@@ -700,7 +700,12 @@ BASELINE_K = "not DeepSeekLive"
 #     异常收窄与 `log_gap` 留痕及 `requirements.lock.txt` 契约）；
 #   · `tests/test_wb_{derive_stock,derive_etf,collect_a_etf,collect_a_stock}_pure.py` +45
 #     （4 个超长核心函数拆出的纯函数离线夹具单测）。
-BASELINE_PASSED = 1853
+# 2026-12-23（第十七笔）：1853 → 1883（核心门禁/台账/收益质量/渲染四大信任边界专项，+30 项）：
+#   · `tests/test_wb_precheck_unit.py` +12（_precheck.py 覆盖率 30% → 84%）；
+#   · `tests/test_wb_gap_ledger_unit.py` +5（修复 .edgar.json/.earnings.json 损坏副档静默假绿 → fail-closed + log_gap，39% → 70%）；
+#   · `tests/test_wb_earnings_quality_unit.py` +8（_verify_earnings_quality.py 19% → 86%）；
+#   · `tests/test_wb_assemble_unit.py` +5（assemble.py 48% → 91%）。
+BASELINE_PASSED = 1883
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
@@ -1019,7 +1024,10 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 22  # 2026-12-23：拆出 4 个核心超长函数纯逻辑（_derive_stock::report 409→23、
+LONG_FUNC_BUDGET = 16  # 2026-12-23（第二笔）：拆解核心门禁/台账/收益质量/渲染 6 个超长函数
+                       #   （_precheck::main/intraday_caliber_check、_gap_ledger::build、
+                       #   _verify_earnings_quality::analyze_one/main、assemble::main），预算 22 → 16。
+                       # 2026-12-23：拆出 4 个核心超长函数纯逻辑（_derive_stock::report 409→23、
                        #   _derive_a_etf::build 241→81、collect_a_stock::collect_a_stock 357→115、
                        #   collect_a_etf::main 406→97），预算 26 → 22。
                        # 2026-12-02：load_ohlcv 拆出 _read_ohlcv_cache/_write_ohlcv_cache_atomic，预算 27 -> 26。
