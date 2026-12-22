@@ -714,7 +714,10 @@ BASELINE_K = "not DeepSeekLive"
 #   · `tests/test_wb_index_val_and_audit_gaps_unit.py` +6（拆解 aggregate_valuation 与 audit_options，55%→99% / 39%→94%）；
 #   · `tests/test_wb_collect_index_unit.py` +6（collect_index.py 补 log_gap 与全链路离线单测，29% → 94%）；
 #   · `tests/quant/test_quant_pipeline_unit.py` +6（修复 fundamental_backtest 分组价差列名 bug、清零 quant/ 全部 4 个超长函数，11%~71% → 84%~88%）。
-BASELINE_PASSED = 1933
+# 2026-12-23（第二十笔）：1933 → 1941（清零 wb_analysis 剩余 3 个长函数 + A/H 采集与索引/记分卡/SEC/ADR 离线测试，+8 项）：
+#   · `tests/test_wb_cn_hk_collectors_unit.py` +4（collect_a_stock 19%→94% 修复 CRLF、collect_a_etf 57%→85%、collect_hk_stock 21%→92%）；
+#   · `tests/test_wb_index_scorecard_sec_adr_unit.py` +4（_reports_index 32%→88%、_scorecard 53%→87%、_sec_filings 51%→90%、_verify_adr_fundamentals 27%→83%）。
+BASELINE_PASSED = 1941
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。
@@ -1033,7 +1036,9 @@ def chk_scorecard() -> tuple[str, str]:
 #   减少 → WARN（提醒下调基线，别让预算变成摆设）；新增 → FAIL（新代码不该再堆长函数）。
 # 口径：≥120 行的函数；排除 `.venv/.git/.cache/__pycache__` 与 `_oneoff`（后者不入库）。
 LONG_FUNC_LINES = 120
-LONG_FUNC_BUDGET = 8   # 2026-12-23（第四笔）：拆解 index_valuation::aggregate_valuation、_audit_gaps::audit_options
+LONG_FUNC_BUDGET = 5   # 2026-12-23（第五笔）：清零 wb_analysis/ 剩余 3 个超长函数
+                       #   （_derive_ndx::_derive_body、collect_a_etf::_render_strategy、collect_treasury::main），预算 8 → 5。
+                       # 2026-12-23（第四笔）：拆解 index_valuation::aggregate_valuation、_audit_gaps::audit_options
                        #   及 quant/ 全部 4 个超长函数（smart_screener::main、fundamental_backtest::main、
                        #   factor_backtest::watch_report、screener_engine::run_quant_screening），预算 14 → 8。
                        # 2026-12-23（第三笔）：拆解 collect_hk_index::main（196 行）与 _verify_report::main（149 行），
