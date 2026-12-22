@@ -302,14 +302,14 @@ def _merge_oneoff_into_archive(
     return 0
 
 
-def _handle_existing_archive(
-    ticker: str, date: str, tree: Path, d: Path, groups: dict, apply: bool, code: dict | None
-) -> int:
-    with zipfile.ZipFile(tree / "_source.zip") as z:
+def _diff_archive_against_groups(zp: Path, groups: dict) -> tuple[int, int, int, list[str], list[str], list[Path]]:
+    """逐字节对比 `_source.zip` 与工作区散件，返回 (same, changed, uncovered, modified, missing, same_files)。"""
+    with zipfile.ZipFile(zp) as z:
         pack = {i.filename: i.file_size for i in z.infolist()}
         pack_sha = {n: hashlib.sha256(z.read(n)).hexdigest() for n in pack}
     same = changed = uncovered = 0
-    modified, missing = [], []
+    modified: list[str] = []
+    missing: list[str] = []
     same_files: list[Path] = []
     for kind, files in groups.items():
         for f in files:
@@ -324,6 +324,8 @@ def _handle_existing_archive(
                 from wb_analysis._log import get_logger
 
                 get_logger().warning("seal read failed %s: %s", f, exc)
+                changed += 1
+                modified.append(f"{arc} (read error)")
                 continue
             if pack[arc] == len(b) and pack_sha[arc] == hashlib.sha256(b).hexdigest():
                 same += 1
@@ -331,6 +333,15 @@ def _handle_existing_archive(
             else:
                 changed += 1
                 modified.append(arc)
+    return same, changed, uncovered, modified, missing, same_files
+
+
+def _handle_existing_archive(
+    ticker: str, date: str, tree: Path, d: Path, groups: dict, apply: bool, code: dict | None
+) -> int:
+    same, changed, uncovered, modified, missing, same_files = _diff_archive_against_groups(
+        tree / "_source.zip", groups
+    )
 
     if changed == 0 and uncovered == 0:
         print(f"  - {ticker} {date}：已有审计包，{same} 个散件与包内**逐字节一致** ⇒ 已清理冗余散件")
@@ -546,7 +557,7 @@ def orphans(apply: bool) -> int:
     # ★ 2026-10-20：回滚包固定落在 `BACKUP_DIR`（系统临时目录），**不在 ROOT 之下**，
     #   `zp.relative_to(ROOT)` 必抛 ValueError 且掩盖「已删除成功」的结果——
     #   只在 ROOT 内时用项目相对路径显示，否则回退为绝对路径。
-    disp = zp.relative_to(ROOT).as_posix() if str(zp).startswith(str(ROOT)) else zp.as_posix()
+    disp = zp.relative_to(ROOT).as_posix() if zp.is_relative_to(ROOT) else zp.as_posix()
     print(f"  ✓ 已删除 {n} 个孤儿文件；回滚包 {disp}")
     return 0
 
@@ -563,28 +574,34 @@ def unseal(ticker: str, date: str, apply: bool) -> int:
         return 1
     with zipfile.ZipFile(zp) as z:
         names = [n for n in z.namelist() if n != "SEAL.json"]
-    print(f"  从 {zp.relative_to(ROOT).as_posix()} 解出 {len(names)} 项 → evidence/ drafts/ analysis/（oneoff 解到 scripts/_oneoff/）")
-    if not apply:
-        return 0
-    for n in names:
-        if n.startswith("evidence/"):
-            dst = EVID / Path(n).name
-        elif n.startswith("analysis/"):
-            dst = ANALYSIS / Path(n).name
-        elif n.startswith("oneoff/"):
-            dst = ONEOFF / Path(n).name
-        elif n.startswith("drafts/"):
-            dst = DRAFTS / n[len("drafts/"):]
-        else:
-            continue
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(zp) as z:
+        print(f"  从 {zp.relative_to(ROOT).as_posix()} 解出 {len(names)} 项 → evidence/ drafts/ analysis/（oneoff 解到 scripts/_oneoff/）")
+        if not apply:
+            return 0
+        drafts_root = DRAFTS.resolve()
+        targets: list[tuple[str, Path]] = []
+        for n in names:
+            if n.startswith("evidence/"):
+                dst = EVID / Path(n).name
+            elif n.startswith("analysis/"):
+                dst = ANALYSIS / Path(n).name
+            elif n.startswith("oneoff/"):
+                dst = ONEOFF / Path(n).name
+            elif n.startswith("drafts/"):
+                dst = (DRAFTS / n[len("drafts/"):]).resolve()
+                if not dst.is_relative_to(drafts_root):
+                    print(f"✗ 拒绝解包非法路径（疑似路径穿越）：{n}")
+                    return 1
+            else:
+                continue
+            targets.append((n, dst))
+        for n, dst in targets:
+            dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(z.read(n))
     print("  ✓ 已还原")
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", nargs=2, metavar=("TICKER", "DATE"))
     ap.add_argument("--all", action="store_true")
@@ -595,7 +612,7 @@ def main() -> int:
     ap.add_argument("--rebuild", action="store_true",
                     help="重建审计包（当散件内容与包内不一致时用；旧包先备份到系统临时目录）")
     ap.add_argument("--apply", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     print("=" * 96)
     print("一次运行的**产物封存**：报告树 + 树内 _source.zip（审计包），工作目录转为瞬态")
@@ -634,24 +651,15 @@ def main() -> int:
         sealed = (tree / "_source.zip").exists()
         manifest_only = (not sealed) and (tree / "SOURCE_MANIFEST.json").exists()
         if n and sealed:
-            with zipfile.ZipFile(tree / "_source.zip") as _z:
-                _pk = {i.filename: i.file_size for i in _z.infolist()}
-                _sh = {k: hashlib.sha256(_z.read(k)).hexdigest() for k in _pk}
-            _chg = _unc = 0
-            for _kd, _fs in g.items():
-                for _f in _fs:
-                    _a = _arcname(_kd, _f)
-                    if _a not in _pk:
-                        _unc += 1
-                    else:
-                        _b = _f.read_bytes()
-                        if _pk[_a] != len(_b) or _sh[_a] != hashlib.sha256(_b).hexdigest():
-                            _chg += 1
-            if _chg or _unc:
-                status = (f"✗ **审计包过期**（{_chg} 项已改 / {_unc} 项未入包）"
-                          f" ⇒ 跑 `--run {tk} {dt} --rebuild --apply`")
-            else:
-                status = f"已封存（另有 {n} 个同内容散件待清）"
+            try:
+                _same, _chg, _unc, _, _, _ = _diff_archive_against_groups(tree / "_source.zip", g)
+                if _chg or _unc:
+                    status = (f"✗ **审计包过期**（{_chg} 项已改 / {_unc} 项未入包）"
+                              f" ⇒ 跑 `--run {tk} {dt} --rebuild --apply`")
+                else:
+                    status = f"已封存（另有 {n} 个同内容散件待清）"
+            except (zipfile.BadZipFile, OSError) as exc:
+                status = f"✗ **审计包损坏**（{type(exc).__name__}） ⇒ 跑 `--run {tk} {dt} --rebuild --apply`"
         else:
             status = "✓ 已封存" if sealed else (
                 "✓ 已封存（轻量清单态）" if (manifest_only and n == 0) else (
