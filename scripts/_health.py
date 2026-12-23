@@ -717,7 +717,11 @@ BASELINE_K = "not DeepSeekLive"
 # 2026-12-23（第二十笔）：1933 → 1941（清零 wb_analysis 剩余 3 个长函数 + A/H 采集与索引/记分卡/SEC/ADR 离线测试，+8 项）：
 #   · `tests/test_wb_cn_hk_collectors_unit.py` +4（collect_a_stock 19%→94% 修复 CRLF、collect_a_etf 57%→85%、collect_hk_stock 21%→92%）；
 #   · `tests/test_wb_index_scorecard_sec_adr_unit.py` +4（_reports_index 32%→88%、_scorecard 53%→87%、_sec_filings 51%→90%、_verify_adr_fundamentals 27%→83%）。
-BASELINE_PASSED = 1941
+# 2026-12-23（第二十一笔）：1941 → 1957（R1 牛熊切片提示词 + StockTwits TLS 降级 + HN 别名扩展，+16 项）：
+#   · `tests/test_stocktwits_resilience.py` +3（URLError/SSLError 即刻切换 curl_cffi(verify=True) 回归锁）；
+#   · `tests/test_hackernews_block.py` +11（扩展 HN 别名表/歧义词表与 `_resolve_hn_query_and_pattern` 离线单测）；
+#   · `tests/test_wb_seal_lint_role_pure.py` +2（`_role_prompt.R1_SLICE_GUIDANCE` 注入与无评级词泄露校验）。
+BASELINE_PASSED = 1957
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

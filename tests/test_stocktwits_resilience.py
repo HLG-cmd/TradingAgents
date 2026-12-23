@@ -8,8 +8,11 @@ transport error must degrade to a placeholder rather than raise.
 from __future__ import annotations
 
 import http.client
+import ssl
+import sys
+from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -50,6 +53,67 @@ class TestStockTwitsResilience:
             out = stocktwits.fetch_stocktwits_messages("NVDA")
         assert "unavailable" in out.lower()
         assert out.startswith("<stocktwits unavailable")
+
+    def test_tls_error_skips_urllib_retries_and_falls_back_with_verify_true(self, monkeypatch):
+        """URLError(SSLCertVerificationError) skips urllib retries and uses curl_cffi(verify=True)."""
+        urlopen_calls = []
+        sleeps = []
+        cffi_kwargs = {}
+
+        def fake_urlopen(req, timeout=None):
+            urlopen_calls.append(req.full_url)
+            raise URLError(ssl.SSLCertVerificationError(1, "Hostname mismatch"))
+
+        class _FakeResp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "messages": [
+                        {
+                            "created_at": "2026-12-22T20:00:00Z",
+                            "user": {"username": "qqq_bull"},
+                            "entities": {"sentiment": {"basic": "Bullish"}},
+                            "body": "QQQ holding support",
+                        }
+                    ]
+                }
+
+        def fake_get(url, **kwargs):
+            cffi_kwargs.update(kwargs)
+            return _FakeResp()
+
+        monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+        fake_curl_cffi = SimpleNamespace(requests=SimpleNamespace(get=fake_get))
+        with (
+            patch.object(stocktwits, "urlopen", side_effect=fake_urlopen),
+            patch.dict(sys.modules, {"curl_cffi": fake_curl_cffi}),
+        ):
+            out = stocktwits.fetch_stocktwits_messages("QQQ")
+
+        assert len(urlopen_calls) == 1
+        assert sleeps == []
+        assert cffi_kwargs.get("verify") is True
+        assert cffi_kwargs.get("impersonate") == "chrome"
+        assert "Bullish: 1" in out
+
+    def test_tls_error_when_fallback_also_fails_returns_placeholder(self):
+        def fake_urlopen(req, timeout=None):
+            raise URLError(ssl.SSLError("handshake failed"))
+
+        with (
+            patch.object(stocktwits, "urlopen", side_effect=fake_urlopen),
+            patch.object(stocktwits, "_fetch_via_curl_cffi", return_value=None),
+        ):
+            out = stocktwits.fetch_stocktwits_messages("QQQ")
+        assert out == "<stocktwits unavailable: URLError>"
+
+    def test_is_tls_error_classification(self):
+        assert stocktwits._is_tls_error(ssl.SSLCertVerificationError(1, "mismatch")) is True
+        assert stocktwits._is_tls_error(URLError(ssl.SSLError("tls fail"))) is True
+        assert stocktwits._is_tls_error(TimeoutError("slow")) is False
+        assert stocktwits._is_tls_error(HTTPError("u", 503, "down", {}, None)) is False
+        assert stocktwits._is_tls_error(None) is False
 
 
 @pytest.mark.unit

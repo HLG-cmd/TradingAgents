@@ -260,3 +260,46 @@ class TestSocialSectionUsesHackerNews:
     def test_skipped_state_lists_hackernews(self):
         health, _ = collect._collect_social_section("NVDA", "2026-11-20", with_social=False)
         assert health == {"social:StockTwits": "skipped", "social:HackerNews": "skipped"}
+
+
+@pytest.mark.unit
+class TestHackerNewsExpandedAliases:
+    """扩展别名表与检索词映射契约（2026-12-23）。"""
+
+    @pytest.mark.parametrize(
+        ("sym", "expected_query"),
+        [
+            ("TSM", "TSMC"),
+            ("WDC", "Western Digital"),
+            ("SNDK", "SanDisk"),
+            ("SKHY", "SK Hynix"),
+            ("SPX", "S&P 500"),
+            ("BTC-USD", "Bitcoin"),
+            ("COIN", "Coinbase"),
+            ("NET", "Cloudflare"),
+            ("NVDA", "NVDA"),
+        ],
+    )
+    def test_resolve_query_term_uses_alias_only_when_needed(self, sym, expected_query):
+        q, _ = collect._resolve_hn_query_and_pattern(sym)
+        assert q == expected_query
+
+    def test_new_ambiguous_symbols_filter_common_word_noise(self, monkeypatch):
+        stories = [
+            {"title": "Flip a coin to decide your cloud provider",
+             "points": 50, "num_comments": 20, "created_at": "2026-12-20T10:00:00Z"},
+            {"title": "Coinbase launches institutional custody upgrade",
+             "points": 80, "num_comments": 35, "created_at": "2026-12-21T10:00:00Z"},
+            {"title": "$COIN surges after volume beat",
+             "points": 15, "num_comments": 4, "created_at": "2026-12-21T12:00:00Z"},
+        ]
+        monkeypatch.setattr("urllib.request.urlopen", _feed(stories, []))
+        out = _hackernews_block("COIN", "2026-12-15", "2026-12-22")
+        assert "Flip a coin" not in out
+        assert "Stories mentioning COIN: 2" in out
+        assert "Coinbase" in out
+        assert "$COIN surges" in out
+
+    def test_all_special_sets_have_declared_aliases(self):
+        for sym in collect._HN_AMBIGUOUS_SYMBOLS | collect._HN_QUERY_BY_ALIAS:
+            assert collect._HN_NAME_ALIASES.get(sym), f"{sym} 缺少 _HN_NAME_ALIASES 定义"

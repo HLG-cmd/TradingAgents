@@ -1517,9 +1517,52 @@ _HN_NAME_ALIASES: dict[str, tuple[str, ...]] = {
     "ORCL": ("Oracle",),
     "QQQ": ("Nasdaq", "Nasdaq 100", "Invesco"),
     "NDX": ("Nasdaq", "Nasdaq 100"),
+    "SPX": ("S&P 500",),
     "PDD": ("PDD Holdings", "Pinduoduo", "Temu"),
     "SPY": ("S&P 500", "SPDR", "S&P 500 ETF"),
     "ANT": ("Anthropic", "Claude"),
+    "TSM": ("TSMC", "Taiwan Semiconductor"),
+    "WDC": ("Western Digital",),
+    "SNDK": ("SanDisk",),
+    "SKHY": ("SK Hynix", "Hynix"),
+    "SPCX": ("SpaceX",),
+    "SOXX": ("iShares Semiconductor", "PHLX Semiconductor"),
+    "GLD": ("SPDR Gold", "Gold ETF"),
+    "BTC-USD": ("Bitcoin", "BTC"),
+    "ETH-USD": ("Ethereum", "ETH"),
+    "SOL-USD": ("Solana",),
+    "BRK-B": ("Berkshire Hathaway", "Berkshire"),
+    "BRK-A": ("Berkshire Hathaway", "Berkshire"),
+    "PLTR": ("Palantir",),
+    "QCOM": ("Qualcomm",),
+    "TXN": ("Texas Instruments",),
+    "CRM": ("Salesforce",),
+    "ADBE": ("Adobe",),
+    "PYPL": ("PayPal",),
+    "COIN": ("Coinbase",),
+    "SHOP": ("Shopify",),
+    "APP": ("AppLovin",),
+    "NET": ("Cloudflare",),
+    "SNOW": ("Snowflake",),
+    "COST": ("Costco",),
+    "WMT": ("Walmart",),
+    "DIS": ("Disney",),
+    "JPM": ("JPMorgan", "JP Morgan"),
+    "GS": ("Goldman Sachs",),
+    "CRWD": ("CrowdStrike",),
+    "PANW": ("Palo Alto Networks",),
+    "DDOG": ("Datadog",),
+    "MDB": ("MongoDB",),
+    "SMCI": ("Supermicro", "Super Micro"),
+    "MRVL": ("Marvell",),
+    "LRCX": ("Lam Research",),
+    "AMAT": ("Applied Materials",),
+    "KLAC": ("KLA Corp",),
+    "NVO": ("Novo Nordisk",),
+    "LLY": ("Eli Lilly",),
+    "BABA": ("Alibaba",),
+    "JD": ("JD.com",),
+    "BIDU": ("Baidu",),
 }
 
 #: 裸代码本身在 HN 上**歧义过大**的标的：代码同时是常见英文单词或技术缩写，
@@ -1531,7 +1574,38 @@ _HN_NAME_ALIASES: dict[str, tuple[str, ...]] = {
 #:   （2026-12-01 Anthropic 轮，漏掉 30 条真实 Anthropic/Claude 热帖）。
 #: 这些标的只认 `$CODE` 或公司名/指数名别名，**不认裸代码**——宁可判「无讨论」，
 #: 也不把噪声当情绪。
-_HN_AMBIGUOUS_SYMBOLS: frozenset[str] = frozenset({"PDD", "SPY", "ANT"})
+_HN_AMBIGUOUS_SYMBOLS: frozenset[str] = frozenset({
+    "PDD", "SPY", "ANT", "COIN", "SHOP", "APP", "NET", "SNOW", "COST",
+})
+
+#: HN 讨论几乎只用公司名/指数名/币名而极少直接写证券代码的标的：
+#: 检索词改用主别名（`aliases[0]`），避免 Algolia 按代码召回 0 命中。
+_HN_QUERY_BY_ALIAS: frozenset[str] = frozenset({
+    "QQQ", "NDX", "SPX", "SOXX", "GLD",
+    "BTC-USD", "ETH-USD", "SOL-USD", "BRK-B", "BRK-A",
+    "TSM", "WDC", "SNDK", "SKHY", "SPCX",
+})
+
+
+def _resolve_hn_query_and_pattern(sym: str) -> tuple[str, re.Pattern[str]]:
+    """纯函数：根据规范化大写标的代码返回 `(Algolia 检索词, 标题/评论命中正则)`。"""
+    aliases = _HN_NAME_ALIASES.get(sym, ())
+    query_term = sym
+    if aliases and (sym in _HN_AMBIGUOUS_SYMBOLS or sym in _HN_QUERY_BY_ALIAS):
+        query_term = aliases[0]
+
+    if sym in _HN_AMBIGUOUS_SYMBOLS:
+        # 歧义标的：只认 `$CODE` 或公司名别名（见 `_HN_AMBIGUOUS_SYMBOLS` 注释）。
+        alias_alts = "|".join(re.escape(t) for t in aliases)
+        parts = [rf"(?<![A-Za-z0-9])\${re.escape(sym)}(?![A-Za-z0-9])"]
+        if alias_alts:
+            parts.append(rf"(?<![A-Za-z0-9])(?:{alias_alts})(?![A-Za-z0-9])")
+        pat = re.compile("|".join(parts), re.IGNORECASE)
+    else:
+        terms = (sym,) + aliases
+        alts = "|".join(re.escape(t) for t in terms)
+        pat = re.compile(rf"(?<![A-Za-z0-9])\$?(?:{alts})(?![A-Za-z0-9])", re.IGNORECASE)
+    return query_term, pat
 
 
 def _hackernews_block(ticker: str, start: str, end: str) -> str:
@@ -1551,11 +1625,7 @@ def _hackernews_block(ticker: str, start: str, end: str) -> str:
     from urllib.request import Request, urlopen
 
     sym = ticker.strip().upper()
-    aliases = _HN_NAME_ALIASES.get(sym, ())
-    query_term = sym
-    # 歧义代码与指数代码：检索词改用别名，否则 Algolia 先召回大量噪声，再被正则过滤成空集
-    if aliases and (sym in _HN_AMBIGUOUS_SYMBOLS or sym in ("QQQ", "NDX")):
-        query_term = aliases[0]
+    query_term, pat = _resolve_hn_query_and_pattern(sym)
     # 近端窗口以 end 为右界、start 为左界（含端点日），转 UTC epoch 供 API 过滤。
     try:
         d0 = dt.datetime.fromisoformat(start).replace(tzinfo=dt.timezone.utc)
@@ -1600,21 +1670,6 @@ def _hackernews_block(ticker: str, start: str, end: str) -> str:
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"hackernews fetch failed: {type(exc).__name__}: {exc}") from exc
 
-    # ticker 与公司名别名都算命中（HN 标题多用 "Nvidia" 而非 "NVDA"）。
-    # 用独立 token 边界避免 "Intel" 误伤 "Intelligence"、"AMD" 误伤子串。
-    import re as _re
-
-    _terms = (sym,) + _HN_NAME_ALIASES.get(sym, ())
-    _alts = "|".join(_re.escape(t) for t in _terms)
-    if sym in _HN_AMBIGUOUS_SYMBOLS:
-        # 歧义标的：只认 `$CODE` 或公司名别名（见 `_HN_AMBIGUOUS_SYMBOLS` 注释）。
-        _alias_alts = "|".join(_re.escape(t) for t in _HN_NAME_ALIASES.get(sym, ()))
-        _parts = [rf"(?<![A-Za-z0-9])\${_re.escape(sym)}(?![A-Za-z0-9])"]
-        if _alias_alts:
-            _parts.append(rf"(?<![A-Za-z0-9])(?:{_alias_alts})(?![A-Za-z0-9])")
-        pat = _re.compile("|".join(_parts), _re.IGNORECASE)
-    else:
-        pat = _re.compile(rf"(?<![A-Za-z0-9])\$?(?:{_alts})(?![A-Za-z0-9])", _re.IGNORECASE)
     story_hits = [h for h in stories if pat.search(_clean(h.get("title") or ""))]
     comment_hits = [h for h in comments if pat.search(_clean(h.get("comment_text") or ""))]
 

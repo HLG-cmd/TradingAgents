@@ -168,3 +168,31 @@ class TestRoleWhitelistPriorRound:
 
     def test_prior_round_keys_are_valid_roles(self):
         assert set(_role_prompt.PRIOR_ROUND) <= set(_role_prompt.ROLE_FILES)
+
+
+@pytest.mark.unit
+class TestRolePromptBullBearSliceGuidance:
+    """R1 牛/熊差异化证据切片引导（防 _precheck 35% 数值重合返工）。"""
+
+    def test_bull_and_bear_prompts_inject_distinct_r1_slice_guidance(self, monkeypatch, tmp_path):
+        run_dir = tmp_path / "QQQ_2026-12-22"
+        run_dir.mkdir(parents=True)
+        (run_dir / "0_brief.md").write_text("# 简报\n", encoding="utf-8")
+        monkeypatch.setattr(_role_prompt, "DRAFTS", tmp_path)
+
+        rc_b, bull_txt = _role_prompt.build("QQQ", "2026-12-22", "bull")
+        rc_r, bear_txt = _role_prompt.build("QQQ", "2026-12-22", "bear")
+        rc_m, mkt_txt = _role_prompt.build("QQQ", "2026-12-22", "market")
+
+        assert rc_b == 0 and rc_r == 0 and rc_m == 0
+        assert "R1 独立证据切片" in bull_txt and "35%" in bull_txt
+        assert "R1 独立证据切片" in bear_txt and "35%" in bear_txt
+        assert "Call 墙" in bull_txt and "Put 墙" not in bull_txt
+        assert "Put 墙" in bear_txt and "Call 墙" not in bear_txt
+        assert "R1 独立证据切片" not in mkt_txt
+
+    def test_r1_slice_guidance_contains_no_bare_english_rating_words(self):
+        from wb_analysis import _contract
+
+        for role, text in _role_prompt.R1_SLICE_GUIDANCE.items():
+            assert _contract.FIVE_RE.findall(text) == [], f"{role} 引导泄露裸英文评级词"

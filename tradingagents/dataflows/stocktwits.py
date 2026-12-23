@@ -18,6 +18,7 @@ import contextlib
 import http.client
 import json
 import logging
+import ssl
 from datetime import datetime
 from urllib.request import Request, urlopen
 
@@ -80,6 +81,49 @@ def _stocktwits_symbol(ticker: str) -> str:
     return f"{base}.X" if base else ticker.strip().upper()
 
 
+def _is_tls_error(exc: BaseException | None) -> bool:
+    """Return True if *exc* (or its URLError.reason / cause chain) is an ssl.SSLError.
+
+    On Windows behind a local HTTP proxy or Cloudflare edge TLS negotiation,
+    stdlib ``urllib`` can deterministically fail with ``URLError(SSLCertVerificationError)``
+    while ``curl_cffi`` (with strict ``verify=True``) negotiates a valid Chrome
+    TLS 1.3 handshake and returns HTTP 200.
+    """
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLError):
+            return True
+        reason = getattr(cur, "reason", None)
+        if isinstance(reason, BaseException):
+            cur = reason
+            continue
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _fetch_via_curl_cffi(url: str, timeout: float) -> dict | None:
+    """Retry StockTwits via curl_cffi browser TLS stack with strict certificate verification."""
+    with contextlib.suppress(Exception):
+        from curl_cffi import requests as creq
+
+        resp = creq.get(
+            url,
+            headers={
+                "User-Agent": _UA,
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+            impersonate="chrome",
+            verify=True,
+            timeout=timeout,
+        )
+        if resp.status_code == 200:
+            return resp.json()
+    return None
+
+
 def fetch_stocktwits_messages(
     ticker: str,
     limit: int = 30,
@@ -118,31 +162,16 @@ def fetch_stocktwits_messages(
         except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             last_exc = exc
             code = getattr(exc, "code", None)
-            # Non-retryable 4xx (notably Cloudflare WAF 403) should not burn 3s
-            # retrying stdlib urllib; fall straight through to curl_cffi fallback.
-            if isinstance(code, int) and 400 <= code < 500 and code != 429:
+            # Non-retryable 4xx (notably Cloudflare WAF 403) and deterministic
+            # stdlib TLS handshake mismatches should not burn 3s retrying urllib;
+            # fall straight through to the curl_cffi fallback (verify=True).
+            if (isinstance(code, int) and 400 <= code < 500 and code != 429) or _is_tls_error(exc):
                 break
             if attempt < 2:
                 import time
                 time.sleep(1.0 * (attempt + 1))
-    if data is None and getattr(last_exc, "code", None) == 403:
-        # Cloudflare WAF on api.stocktwits.com intermittently blocks stdlib
-        # urllib TLS fingerprints with HTTP 403; retry via curl_cffi browser TLS.
-        with contextlib.suppress(Exception):
-            from curl_cffi import requests as creq
-
-            resp = creq.get(
-                url,
-                headers={
-                    "User-Agent": _UA,
-                    "Accept": "application/json, text/plain, */*",
-                    "Accept-Language": "en-US,en;q=0.9",
-                },
-                impersonate="chrome",
-                timeout=timeout,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
+    if data is None and (getattr(last_exc, "code", None) == 403 or _is_tls_error(last_exc)):
+        data = _fetch_via_curl_cffi(url, timeout)
     if data is None:
         # OSError covers URLError/TimeoutError/connection resets; HTTPException
         # covers chunked-transfer errors (IncompleteRead/BadStatusLine, #1024).
