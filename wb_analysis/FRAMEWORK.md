@@ -134,10 +134,11 @@ Mildly Bearish ≈ 3.5–4.4，Bearish ≈ 0–3.4。
 Hacker News 讨论帖（原「社媒分析师」的职责已并入此处）。
 证据包中这两类通道若缺失（`hackernews` / `stocktwits`），
 **必须显式声明缺失并据此下调 `Confidence`，不得臆测**。
-> ★ 2026-11-20：社媒第二源由 **Reddit 换成 Hacker News**。Reddit 官方 RSS/JSON/
-> 公共镜像已是对本机出口 IP 的**结构性源站封锁**（详见 `docs/RULES.md` 与
-> `wb_analysis/collect.py::_hackernews_block` 文档），HN 为替代源，口径为技术/投资
-> 社区讨论，**与 StockTwits 散户 cashtag 情绪不可混算**，只作独立第二来源参考。
+> ★ 2026-11-20 / 2026-12-25：美股社媒第二源由 **Reddit 换成 Hacker News**（Reddit 官方 RSS/JSON/
+> 公共镜像已是对本机出口 IP 的**结构性源站封锁**，详见 `docs/RULES.md` 与
+> `wb_analysis/collect.py::_hackernews_block` 文档；HN 口径为技术/投资社区讨论，
+> **与 StockTwits 散户 cashtag 情绪不可混算**）。A 股标的若存在同花顺补充包 `.ths.md`，
+> 可引用其中的全市场涨停封板率/连板梯队、龙虎榜机构净额与同花顺近 14 日人气排名走势作为本土情绪量化证据（须注明口径，仍不可与海外社媒混算）。
 **输出契约**（对应 `SentimentReport`）：
 ```
 **Overall Sentiment:** **<档位>** (Score: <n.n>/10)
@@ -204,8 +205,11 @@ FINAL TRANSACTION PROPOSAL: **<BUY|HOLD|SELL>**
 **Rating**: <五档之一>
 **Executive Summary**: <2–4 句行动方案：入场策略、仓位、关键风险位、时间跨度>
 **Investment Thesis**: <锚定分析师辩论中具体证据的详细论证>
-**Price Target**: <可选，报价货币绝对价格>
-**Time Horizon**: <可选，如 3-6 months>
+**Price Target**: <以绝对价格数字开头，报价货币>
+**Time Horizon**: <如 1–3 个月 / 3–6 months>
+**Entry Price**: <以绝对价格数字开头；维持现有仓位不动时写现价并注明条件触发价>
+**Stop Loss**: <以绝对价格数字开头>
+**Position Sizing**: <以数字开头，写清档数或百分比上限>
 ```
 
 ---

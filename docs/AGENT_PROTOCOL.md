@@ -48,9 +48,9 @@
 
 **R1 必须并行/互不可见**：两个提示词里都**不出现对方的存在**，否则会「预判对方」而趋同。
 
-**白名单由代码注入，不靠人工记**：`_role_prompt.PRIOR_ROUND` 按上表把前置稿写进各角色的「可读文件」清单（manager ← bull+bear；trader ← 4 分析师 + manager；三风控 ← market + 对应一派 + manager + trader；组合经理 ← 全部前置稿）。
+**白名单由代码注入，不靠人工记**：`_role_prompt.PRIOR_ROUND` 按上表把前置稿写进各角色的「可读文件」清单（manager ← bull+bear；trader ← 4 分析师 + manager；三风控 ← market + 对应一派 + manager + trader；组合经理 ← 全部前置稿）；同目录存在的补充证据副档（`.supplement.md` / `.hk.md` / `.ths.md` / `.derived.md`）也会由 `_role_prompt._readable()`、`_lint_drafts` 与 `_precheck` 自动纳入合法来源，无需人工逐个拼接路径。
 ⚠️ **2026-10-23 前的实现是错的**：`_readable()` 对所有角色返回同一份固定清单，于是 R2/R3 的提示词写着「评判辩论」却读不到辩论稿，只能靠人工在子代理指令里补文件清单。现已按本表注入，并有单测锁定（`tests/test_wb_seal_lint_role_pure.py::TestRoleWhitelistPriorRound`）。
-★ **仍刻意不给 bull/bear 分析师稿**：R1 要求两派只从证据出发、互不预判。
+★ **仍刻意不给 bull/bear 分析师稿**：R1 要求两派只从证据出发、互不预判；`_role_prompt.R1_SLICE_GUIDANCE` 同时内置了牛/熊差异化证据切片引导，防止两个隔离上下文机械复抄同一份公共指标表而触发 35% 重合率告警。
 
 ## 4. 拆分是否真的成功（可判定）
 

@@ -7,6 +7,9 @@
 | 文件 | 作用 |
 |---|---|
 | `collect.py` / `collect_index.py` / `collect_a_etf.py` / `collect_a_stock.py` / `collect_hk_index.py` | 采集器：美股个股 / 指数 / A 股 ETF / A 股个股 / 港股指数（精确通道数以证据包末尾健康度汇总为准） |
+| `collect_a_hithink.py` / `_hithink.py` | **同花顺公开 REST 补充与灾备**：基于 [`Hithink-Tech-Org/Financial-API`](https://github.com/Hithink-Tech-Org/Financial-API) 产 `.ths.md`（ETF 净值核验/QDII 额度/持有人回撤/宽基期权 PCR；A 股个股涨停/龙虎榜机构/热榜走势/竞价异动/公告），并在 `westock` 核心通道失败时自动灾备（需本地 `.env` 配 `HITHINK_FINANCE_API_KEY`，未配自动跳过） |
+| `collect_hk_stock.py` | **港股个股补充采集器**：基于 westock CLI 产 `.hk.md`（补港股新闻、南下、卖空、回购与披露日历） |
+| `_sec_form4.py` | **SEC EDGAR Form 4 兜底**：当 yfinance `insider_transactions` 返回空表时直读 SEC 原始 XML 补全美股 §8 内部人交易 |
 | `_caliber_gate.py` | **口径闸门**：统一处理「盘中采集 ⇒ 指标基准日回退」；两个 A 股采集器共用（美股走「剔除未收盘 bar」的另一条路径） |
 | `_option_source.py` | **期权数据源适配器**：CBOE 官方延迟报价 → yfinance 同形接口。**盘前/盘后自动启用**（拿的是「上一时段收盘快照」，非实时报价；**仅美股个股与主要 ETF 有效**） |
 | `_option_levels.py` | **期权 OI 墙 / Max Pain 机算模块**：零额外请求计算 Call/Put 持仓墙、Max Pain 磁吸中枢与峰值 Gamma 位（供 `index_options` / `collect` / `_derive_stock` 共用） |

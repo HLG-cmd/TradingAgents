@@ -81,12 +81,16 @@
 
 | 子目录/文件 | 是什么 | 生命周期 |
 |---|---|---|
-| `collect.py` | **采集器**：美股个股 / ETF 多通道免费数据（精确通道数以证据包末尾健康度汇总为准） | 代码，长期 |
+| `collect.py` | **采集器**：美股个股 / ETF 多通道免费数据（精确通道数以证据包末尾健康度汇总为准；§8 内部人空表时自动走 `_sec_form4.py` 兜底） | 代码，长期 |
 | `collect_index.py` | **采集器**：美股指数（`NDX` / `SPX`） | 代码，长期 |
-| `collect_a_etf.py` | **采集器**：A 股 ETF（`--mode industry\|strategy\|commodity`，走 westock CLI） | 代码，长期 |
-| `collect_a_stock.py` | **采集器**：A 股个股（`--ticker 601899.SS`，走 westock CLI） | 代码，长期 |
+| `collect_a_etf.py` | **采集器**：A 股 / 跨境 ETF（`--mode industry\|strategy\|commodity`，westock 主源 + 可选同花顺 `.ths.md` 补充/灾备） | 代码，长期 |
+| `collect_a_stock.py` | **采集器**：A 股个股（`--ticker 601899.SS`，westock 主源 + 可选同花顺 `.ths.md` 补充/灾备） | 代码，长期 |
+| `collect_a_hithink.py` | **A 股补充采集器**：基于同花顺官方公开 REST（[`Hithink-Tech-Org/Financial-API`](https://github.com/Hithink-Tech-Org/Financial-API)）产 `<标的>_<日期>.ths.md`（ETF 净值核验/QDII 额度/持有人回撤/宽基期权 PCR；个股涨停/龙虎榜机构/热榜走势/竞价异动/公告；含 `--check-auth`） | 代码，长期 |
+| `collect_hk_stock.py` | **港股补充采集器**：基于 westock CLI 产 `<标的>_<日期>.hk.md`（补港股新闻、南下、卖空、回购与披露日历） | 代码，长期 |
 | `collect_hk_index.py` | **采集器**：港股指数（走 westock CLI） | 代码，长期 |
 | `collect_treasury.py` | **采集器**：美债专题（宏观曲线，不服务单一标的） | 代码，长期 |
+| `_hithink.py` | **同花顺公开 REST 接入层与灾备库**：零额外依赖直调 `fuyao.aicubes.cn` 公开端点（`HITHINK_FINANCE_API_KEY`），严守 `as-of` 与限流/日额熔断，并在 `westock` 核心通道失败时提供 A 股灾备 | 代码，长期 |
+| `_sec_form4.py` | **SEC EDGAR Form 4 兜底库**：当 yfinance `insider_transactions` 返回空表时直读 SEC 原始 XML 补全 §8 内部人交易 | 代码，长期 |
 | `_option_source.py` | **期权数据源适配器**：把 CBOE 官方延迟报价适配成 yfinance 同形接口。**盘前/盘后自动启用**（见下方 §3.1） | 代码，长期 |
 | `_option_levels.py` | **期权 OI 墙 / Max Pain 机算**：零额外请求计算活跃带 Call/Put 持仓墙、Max Pain 与 Gamma 磁吸位 | 代码，长期 |
 | `_bull_gate.py` | **多头评级硬前置门控（铁律 62）**：机算趋势/RS/防追高/HV20 四项门控，供派生脚本与 `_lint_drafts` 共用 | 代码，长期 |
@@ -184,7 +188,7 @@ reports/
 ## 5. 跑一次会动到哪些地方
 
 ```
-① 采集   → wb_analysis/evidence/<标的>_<日期>.{md,json}          （瞬态）
+① 采集   → wb_analysis/evidence/<标的>_<日期>.{md,json}          （瞬态；配同花顺 Key 或跑港股时同步产 `.ths.md`/`.hk.md` 补充包）
 ② 派生   → wb_analysis/evidence/<标的>_<日期>.derived.md          （瞬态）
 ③ 简报   → wb_analysis/drafts/<标的>_<日期>/0_brief.md            （瞬态）
 ④ 12 角色→ wb_analysis/drafts/<标的>_<日期>/{1_analysts..4_risk}/  （瞬态）
@@ -213,8 +217,8 @@ reports/
 |---|---|---|
 | **美股个股 / ETF** | `wb_analysis/collect.py <TICKER>` | `_gen_derived_stock.py <TICKER> <日期>` |
 | **美股指数**（NDX/SPX） | `wb_analysis/collect_index.py --index NDX` | `_gen_derived_ndx.py <IDX> <日期>` |
-| **A 股 ETF** | `wb_analysis/collect_a_etf.py --ticker <代码>` | `_derive_a_etf.py <TICKER> <日期>`（自落盘） |
-| **A 股个股** | `wb_analysis/collect_a_stock.py --ticker <代码>` | `_gen_derived_stock.py <TICKER> <日期>` |
+| **A 股 ETF** | `wb_analysis/collect_a_etf.py --ticker <代码>`（配 `HITHINK_FINANCE_API_KEY` 自动附 `.ths.md` 与灾备） | `_derive_a_etf.py <TICKER> <日期>`（自落盘） |
+| **A 股个股** | `wb_analysis/collect_a_stock.py --ticker <代码>`（配 `HITHINK_FINANCE_API_KEY` 自动附 `.ths.md` 与灾备） | `_gen_derived_stock.py <TICKER> <日期>` |
 | **港股指数** | `wb_analysis/collect_hk_index.py --index <指数> --date <日期>` | 无专属派生（采集器内部聚合估值） |
 
 ```bash

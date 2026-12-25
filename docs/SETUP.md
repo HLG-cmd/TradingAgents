@@ -14,7 +14,7 @@
 |---|---|---|
 | Python | **≥ 3.10** | CI 实测 3.10 / 3.11 / 3.12 / 3.13 全绿；本机开发用 3.13 |
 | 操作系统 | Windows / macOS / Linux | CI 在 Ubuntu 验证；`scripts/*.ps1` 只在 Windows 下用，**非必需** |
-| 网络 | 需访问外部数据源 | Yahoo（yfinance）、FRED、SEC、Alpha Vantage、westock 服务端；公司代理环境需自行放行 |
+| 网络 | 需访问外部数据源 | Yahoo（yfinance）、FRED、SEC、Alpha Vantage、westock 服务端、同花顺公开 API（`fuyao.aicubes.cn`，可选）；公司代理环境需自行放行 |
 | 磁盘 | 每轮报告约 100–200 KB | `reports/` 会持续增长，`_health` 有「堆积预算」门禁盯着 |
 
 ```bash
@@ -59,11 +59,12 @@ copy .env.example .env         # Windows
 
 ## 3. 仓库里没有、但跑起来必需的三样
 
-### 3.1 `westock` 可执行文件（A 股 / 港股 / A 股 ETF 的唯一数据源）
+### 3.1 `westock` 可执行文件（A 股 / 港股 / A 股 ETF 的主数据源）
 
 **仓库里只有 `wb_analysis/_westock.py`（调用方），没有二进制。** 缺了它，`collect_a_stock.py` /
-`collect_a_etf.py` / `collect_hk_*.py` 会明确报「未找到 westock」，**A 股与港股全部跑不了**；
+`collect_a_etf.py` / `collect_hk_*.py` 会明确报「未找到 westock」，**A 股与港股主包无法采集**；
 美股 / 美股指数不受影响。
+> 注：若在 `.env` 配置了可选的 `HITHINK_FINANCE_API_KEY`（同花顺公开金融数据 API），A 股个股与 A 股/跨境 ETF 会自动生成 `.ths.md` 补充包（净值核验、QDII 额度、持有人回撤、宽基期权 PCR、涨停/龙虎榜/热榜/竞价/公告），并在 `westock` 核心通道异常时自动灾备补齐；单独运行 `wb_analysis/collect_a_hithink.py` 亦不依赖 `westock`。
 
 查找顺序（`_westock.resolve_westock()`，只解析一次）：
 
