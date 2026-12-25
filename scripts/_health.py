@@ -721,7 +721,9 @@ BASELINE_K = "not DeepSeekLive"
 #   · `tests/test_stocktwits_resilience.py` +3（URLError/SSLError 即刻切换 curl_cffi(verify=True) 回归锁）；
 #   · `tests/test_hackernews_block.py` +11（扩展 HN 别名表/歧义词表与 `_resolve_hn_query_and_pattern` 离线单测）；
 #   · `tests/test_wb_seal_lint_role_pure.py` +2（`_role_prompt.R1_SLICE_GUIDANCE` 注入与无评级词泄露校验）。
-BASELINE_PASSED = 1957
+# 2026-12-25（第二十二笔）：1967 → 1996（同花顺公开 REST 接入层 `_hithink` + A 股/ETF 补充包 `collect_a_hithink` + 门禁联锁，+29 项）：
+#   · `tests/test_wb_hithink_unit.py` +29（代码映射/as-of 截断/限流与日额熔断/westock 灾备/ETF+个股+宽基期权 SSE/SZSE 解析/门禁 `.ths.md` 联锁）。
+BASELINE_PASSED = 1996
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

@@ -199,6 +199,7 @@ def _readable(ticker: str, date: str, draft: Path, role: str = "") -> list[Path]
         EVID / f"{ticker}_{date}.md",
         EVID / f"{ticker}_{date}.supplement.md",
         EVID / f"{ticker}_{date}.hk.md",
+        EVID / f"{ticker}_{date}.ths.md",
         EVID / f"{ticker}_{date}.derived.md",
         ROOT / "wb_analysis" / "FRAMEWORK.md",
     ]

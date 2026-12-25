@@ -49,6 +49,7 @@ copy .env.example .env         # Windows
 | `SEC_USER_AGENT` | **必需** | EDGAR 原值核验返回 **403**（SEC 要求可联系的标识，格式 `你的名字 你的邮箱`） |
 | `FRED_API_KEY` | 用宏观/利率通道时必需 | 该通道报错；免费申请 |
 | `ALPHA_VANTAGE_API_KEY` | 只用 AV 通道时必需 | 该通道报错；免费额度 25 次/天 |
+| `HITHINK_FINANCE_API_KEY` | 可选（A 股 / ETF 增强） | 缺省自动跳过 `.ths.md` 补充包与 `westock` 灾备；免费申请见 [fuyao.aicubes.cn/admin/](https://fuyao.aicubes.cn/admin/)（基于 [`Hithink-Tech-Org/Financial-API`](https://github.com/Hithink-Tech-Org/Financial-API)） |
 | `WESTOCK_BIN` | 跑 A 股 / 港股时必需 | 见第 3 节 |
 | `GOOGLE_API_KEY` / `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` … | **不需要** | 本项目 12 角色**不调任何 LLM API**（见第 4 节）；只有跑上游 `cli/` 才要 |
 

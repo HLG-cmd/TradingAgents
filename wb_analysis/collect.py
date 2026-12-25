@@ -728,6 +728,18 @@ def _fetch_us_live_extended_quote(ticker: str, now_et: dt.datetime, closes: dict
     }
 
 
+def _empty_extended_hours_message(has_1m: bool) -> str:
+    """区分「1m 取数为空（上游失败/限流）」与「有 1m 数据但确实无扩展时段成交」。
+
+    ★ 2026-12-25：ANT 轮实测把空 DataFrame 误报成「窗口内无盘前/盘后/夜盘成交」，
+    稍后重查同标的即可拿到 4,346 根（含盘前 1,645 / 盘后 959）⇒ 空取数不能伪装成
+    无成交的事实判断。抛出让 `_retry` 重试，重试耗尽由调用方记 fail。
+    """
+    if not has_1m:
+        raise RuntimeError("1m prepost history 返回空（上游取数失败/限流），无法确认窗口内是否有扩展时段成交")
+    return "(不可用: 窗口内无盘前/盘后/夜盘成交)"
+
+
 def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
     """盘前 / 盘后 / 隔夜夜盘（扩展时段）汇总 —— 覆盖 20:00–09:30 与 16:00–20:00 ET。
 
@@ -812,7 +824,7 @@ def _extended_hours_block(ticker: str, as_of: str) -> tuple[str, dict]:
             rows.insert(0, live_ext)
 
     if not rows:
-        return ("(不可用: 窗口内无盘前/盘后/夜盘成交)", {"sessions": 0})
+        return _empty_extended_hours_message(has_1m), {"sessions": 0}
 
     lines = [
         f"- 采集时点：{now_et:%Y-%m-%d %H:%M} 美东"
@@ -970,15 +982,22 @@ def _format_realtime_close_md(
         f"- 采集时点：{now_ny:%Y-%m-%d %H:%M} 美东（{'常规交易时段内' if in_reg else '非交易时段'}）",
         f"- **日线序列最后一根有效 bar**：{daily_last}　收盘 **{daily_close}**（§1 与 §2 的价格/指标口径**止于此日**）",
     ]
+    prev_close_txt = "不可用" if prev_close is None else prev_close
+    if stats.get("info_error"):
+        lines.append(
+            f"- ⚠️ 实时快照接口本次异常：`{stats['info_error']}` ⇒ "
+            "`regularMarketPreviousClose` / 日高日低 / 实时成交量不可用；"
+            "价格改用 1 分钟 bar 末根降级（若可用），非官方实时字段。"
+        )
     if sess_date:
         lines.append(
             f"- 实时字段所属常规交易时段：**{sess_date}**　"
-            f"{rt_price_src} = **{rt_price_eff}**　`regularMarketPreviousClose` = {prev_close}"
+            f"{rt_price_src} = **{rt_price_eff}**　`regularMarketPreviousClose` = {prev_close_txt}"
         )
     else:
         lines.append(
             f"- 实时字段（`regularMarketPrice` / 所属交易时段）：**不可用**"
-            f"（本次取数失败）　`regularMarketPreviousClose` = {prev_close}"
+            f"（本次取数失败）　`regularMarketPreviousClose` = {prev_close_txt}"
         )
     if newer:
         tail = (
@@ -1054,13 +1073,20 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
     stats: dict = {}
     try:
         t = yf.Ticker(ticker)
-        info = t.info or {}
     except Exception as exc:  # noqa: BLE001
         return f"(不可用: {type(exc).__name__}: {exc})", stats
+    info: dict = {}
+    info_err: str | None = None
+    try:
+        info = t.info or {}
+    except Exception as exc:  # noqa: BLE001 — info 失败不再整节放弃：继续走 1m bar 降级
+        info_err = f"{type(exc).__name__}: {exc}"
+        stats["info_error"] = info_err
+        log_gap("collect.realtime_close_info", exc)
 
     ny = _clock.MARKET_TZ
     now_ny = _clock.now()
-    sess_date = _resolve_rt_session_date(info, ticker, ny)
+    sess_date = _resolve_rt_session_date(info, ticker, ny) if info else None
     daily_last, daily_close, daily_index, vol_ratio = _fetch_daily_and_vol_ratio(t, ticker, as_of)
     intraday = _fetch_intraday_1m(t, ny)
 
@@ -1092,6 +1118,8 @@ def _realtime_close_block(ticker: str, as_of: str) -> tuple[str, dict]:
         "intraday": intraday,
         "realtime_vol_ratio_pct": vol_ratio,
     })
+    if rt_price_eff is None and info_err:
+        return f"(不可用: {info_err})", stats
     md = _format_realtime_close_md(
         now_ny=now_ny,
         ticker=ticker,
@@ -1347,6 +1375,40 @@ def _safe_call(name: str, fn, *args, retries: int = _NET_RETRIES) -> tuple[str, 
             elif not is_retryable(exc):
                 break
     return last
+
+
+_INSIDER_MISSING_MARKERS = (
+    "insider_data_missing",
+    "no insider transactions reported",
+    "error retrieving insider transactions",
+)
+
+
+def _insider_needs_sec_fallback(status: str, text: str) -> bool:
+    """yfinance 内部人通道为空/报错/标缺失时，才值得走 SEC Form 4 兜底。"""
+    if status != "ok":
+        return True
+    low = (text or "").lower()
+    if not low.strip():
+        return True
+    return any(marker in low for marker in _INSIDER_MISSING_MARKERS)
+
+
+def _collect_insider_section(route, ticker: str, as_of: str) -> tuple[str, str]:
+    """§8 内部人：yfinance 空表时回退 SEC EDGAR Form 4（实测 ANT 有 5 份 Form 4）。"""
+    st, text = _safe_call("get_insider_transactions", route, "get_insider_transactions", ticker)
+    if not _insider_needs_sec_fallback(st, text):
+        return st, text
+    try:
+        from wb_analysis._sec_form4 import fetch_form4_csv
+
+        fb_st, fb_text = fetch_form4_csv(ticker, as_of=as_of)
+    except Exception as exc:  # noqa: BLE001 — 兜底失败必须保留原 vendor 文本
+        log_gap("collect.sec_form4_fallback", exc)
+        return st, text
+    if fb_st == "ok":
+        return "ok", fb_text
+    return st, text
 
 
 def _yahoo_rss_news(ticker: str, limit: int = 15) -> str:
@@ -2255,7 +2317,7 @@ def collect_one(
         f_stmt = ex.submit(_run_statements)
         f_news = ex.submit(_collect_news_sections, route, ticker, start, as_of, with_news)
         f_soc = ex.submit(_collect_social_section, ticker, as_of, with_social)
-        f_ins = ex.submit(_safe_call, "get_insider_transactions", route, "get_insider_transactions", ticker)
+        f_ins = ex.submit(_collect_insider_section, route, ticker, as_of)
         f_pred = ex.submit(_collect_prediction_section, route)
         f_macro = ex.submit(_collect_macro_section, route, as_of)
         f_opt = ex.submit(_collect_options_and_vol_sections, ticker, as_of, stats.get("latest_close"), with_options)

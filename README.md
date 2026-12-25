@@ -91,8 +91,8 @@ A 股/港股取该市场交易日。盘中采集会拿到半日快照，采集�
 |---|---|---|
 | **美股个股 / ETF**（`NVDA`、`AVGO`…） | `wb_analysis/collect.py <TICKER>`（多通道免费数据） | `_gen_derived_stock.py <TICKER> <日期>` |
 | **美股指数**（`NDX` / `SPX`） | `wb_analysis/collect_index.py --index NDX` | `_gen_derived_ndx.py <IDX> <日期>` |
-| **A 股 ETF**（`512400.SS`、`515100`…） | `wb_analysis/collect_a_etf.py --ticker <代码>`（westock CLI） | `_derive_a_etf.py <TICKER> <日期>`（**自行落盘**） |
-| **A 股个股**（`601899.SS` 紫金矿业…） | `wb_analysis/collect_a_stock.py --ticker <代码>`（westock CLI） | `_gen_derived_stock.py <TICKER> <日期>` |
+| **A 股 ETF**（`512400.SS`、`515100`、`513180`…） | `wb_analysis/collect_a_etf.py --ticker <代码>`（westock CLI + 可选同花顺公开 REST 补充/灾备） | `_derive_a_etf.py <TICKER> <日期>`（**自行落盘**） |
+| **A 股个股**（`601899.SS` 紫金矿业…） | `wb_analysis/collect_a_stock.py --ticker <代码>`（westock CLI + 可选同花顺公开 REST 补充/灾备） | `_gen_derived_stock.py <TICKER> <日期>` |
 | **港股指数**（`hkHSTECH`…） | `wb_analysis/collect_hk_index.py --index hkHSTECH --date <日期>` | **无专属派生脚本**（估值由采集器内部聚合） |
 
 ```bash
@@ -117,6 +117,23 @@ A 股/港股取该市场交易日。盘中采集会拿到半日快照，采集�
 # ── 链路 E：港股指数 ──
 ./.venv/Scripts/python.exe wb_analysis/collect_hk_index.py --index hkHSTECH --date <港股交易日>
 ```
+
+#### 可选增强：同花顺官方公开金融数据 API（`Hithink-Tech-Org/Financial-API`）
+
+本项目 A 股 / A 股 ETF 链路已原生接入同花顺官方开源金融数据服务 [`Hithink-Tech-Org/Financial-API`](https://github.com/Hithink-Tech-Org/Financial-API)（仅调用其公开 REST 端点，零额外第三方依赖，严守 `as-of` 防前视偏差与限流/日额熔断）：
+
+- **A 股 / 跨境 ETF 补盲**：净值交叉核验（复算折溢价与真实日变动）、QDII 申购限购额度、持有人结构与同类排名/最大回撤、A 股宽基 ETF 期权（`510300O`/`510050O` 等）近月 Call/Put 成交与持仓 PCR 环境定量代理；
+- **A 股个股补盲**：全市场涨停封板率与连板梯队温度计、龙虎榜与个股机构席位买卖明细、同花顺近 14 日人气热榜排名走势、当日集合竞价与异动解读、公告列表；
+- **`westock` 灾备第二源**：当 `westock` 的 `quote`/`kline`/`etf_nav` 通道失败时自动切同花顺公开 REST 补齐，并写明异源口径；
+- **如何开启与密钥安全**：
+  1. 在同花顺官方管理页 [`https://fuyao.aicubes.cn/admin/`](https://fuyao.aicubes.cn/admin/) 申请免费 API Key；
+  2. 将 `HITHINK_FINANCE_API_KEY=<你的Key>` 写入**本地 `.env`**（`.env` 已被 `.gitignore` 忽略、**绝不提交入库**，仓库同时启用全历史 `gitleaks` 密钥扫描；如需在 GitHub Actions 中使用，请配置在仓库 `Settings → Secrets and variables → Actions` 中）；
+  3. 验证连通性与单独采集：
+     ```bash
+     ./.venv/Scripts/python.exe wb_analysis/collect_a_hithink.py --check-auth
+     ./.venv/Scripts/python.exe wb_analysis/collect_a_hithink.py 513180 <A股交易日>
+     ```
+  4. 配置好 Key 后，运行 `collect_a_etf.py` / `collect_a_stock.py` 会自动附带生成 `<TICKER>_<日期>.ths.md` 补充包（自动纳入 `_role_prompt` / `_lint_drafts` / `_precheck` / `_seal_run` 全链路；未配置 Key 时静默跳过，不影响离线回归测试与门禁，单次可用 `--no-hithink` 关闭）。
 
 **⚠️ 日期口径各不相同，别混用**：
 - 美股链路的 `--date` ＝ **美东当日**（不是本机日期、也不是末根 bar 日期）；
@@ -168,6 +185,9 @@ A 股/港股取该市场交易日。盘中采集会拿到半日快照，采集�
   · ★ **`_option_source.py`** —— 期权数据源适配器（CBOE 官方延迟报价）：**盘前/盘后自动启用**，
     拿的是「上一时段收盘快照」而非实时报价；**仅美股个股与主要 ETF 有效**，指数符号与 A 股 ETF
     不覆盖（详见 [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md) §3.1）。
+  · ★ **`_hithink.py` / `collect_a_hithink.py`** —— 同花顺官方公开 REST API（[`Hithink-Tech-Org/Financial-API`](https://github.com/Hithink-Tech-Org/Financial-API)）
+    可选接入层：为 A 股个股与 A 股/跨境 ETF 生成 `.ths.md` 补充包并提供 `westock` 核心通道灾备；
+    凭据仅走本地 `.env` 的 `HITHINK_FINANCE_API_KEY`（未配自动跳过）。
 - `reports/` —— 渲染产出的报告树，按 `reports/<TICKER>/<TICKER>_<时间戳>/` 组织。
 - `quant/` —— 量化引擎（选股漏斗 / 因子回测 / 财报取数 / 价格历史），详见 `docs/SCREENER.md`。
 - `tradingagents/` —— 上游原始 LLM agent 框架包。本项目已弃用其自动分析链路，仅作依赖 / 参考保留。

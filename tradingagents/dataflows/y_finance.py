@@ -298,6 +298,17 @@ def get_stockstats_indicator(
     return str(indicator_value)
 
 
+#: yfinance ``Ticker.info`` 偶发只返回**部分字段**（实测 2026-12-24 NVDA：同一个
+#: 端点当时缺 `EPS (TTM)` / `Forward EPS`，其余字段正常；稍后重查即完整）。
+#: 这些字段一旦缺项，`_verify_ttm` 会把 EPS 当作 0.0，并把可核验的 Forward PE 误判
+#: 为 `unverified_forward_divergence`。⇒ 缺核心字段时新建 Ticker 重取并合并补全。
+_CORE_SNAPSHOT_INFO_KEYS = ("marketCap", "trailingPE", "forwardPE", "trailingEps", "forwardEps")
+
+
+def _missing_core_snapshot_fields(info: dict) -> list[str]:
+    return [k for k in _CORE_SNAPSHOT_INFO_KEYS if info.get(k) is None]
+
+
 def get_fundamentals(
     ticker: Annotated[str, "ticker symbol of the company"],
     curr_date: Annotated[str, "analysis date in YYYY-MM-DD format"] = None
@@ -322,6 +333,32 @@ def get_fundamentals(
 
         if not info:
             raise NoMarketDataError(ticker, canonical, "no fundamentals returned")
+
+        # 部分响应补全：空壳（全部字段 None）仍交给下面统一判 NoMarketData。
+        # 不在重试期间 sleep —— yfinance info 的部分字段缺失常来自单次 crumb/端点
+        # 降级，新建 Ticker 重取通常即可拿到完整字段；若仍缺，按缺失如实输出。
+        for _ in range(2):
+            missing = _missing_core_snapshot_fields(info)
+            if not missing:
+                break
+            try:
+                refreshed = yf_retry(lambda: yf.Ticker(canonical).info)
+            except Exception as exc:  # noqa: BLE001 — 补取失败退化为原快照
+                logger.warning("fundamentals refetch failed for %s: %s", canonical, exc)
+                break
+            if not refreshed:
+                break
+            merged = dict(info)
+            for key, value in refreshed.items():
+                if value is not None:
+                    merged[key] = value
+            info = merged
+        leftover = _missing_core_snapshot_fields(info)
+        if leftover:
+            logger.warning(
+                "fundamentals partial snapshot for %s: missing core fields %s",
+                canonical, ",".join(leftover),
+            )
 
         fields = [
             ("Name", info.get("longName")),

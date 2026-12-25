@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-12-02 08:58
+- 生成时间：2026-12-25 09:57
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -47,6 +47,7 @@
 | `wb_analysis/_gen_derived_stock.py` | 把 _derive_stock.py 的 stdout 落成证据包同级文件（避免 shell 重定向写中文）。 | ./.venv/Scripts/python.exe wb_analysis/_gen_derived_stock.py |
 | `wb_analysis/_gen_meta.py` | 为草稿目录生成 `meta.json`（`assemble.py --from-dir` 的**必备**输入）。 | ./.venv/Scripts/python.exe wb_analysis/_gen_meta.py GOOG_2026-10-01 [NDX_2026-10-01 ...] |
 | `wb_analysis/_gen_supplement.py` | 生成 `<TICKER>_<date>.supplement.md`：证据包 §3 被上游扣留时的**一等替代证据源**。 | ./.venv/Scripts/python.exe wb_analysis/_gen_supplement.py <TICKER> <YYYY-MM-DD> |
+| `wb_analysis/_hithink.py` | 同花顺官方金融数据（Hithink Financial-API / Fuyao）轻量 REST 接入层与 A 股灾备工具。 | from wb_analysis._hithink import HithinkClient, to_thscode, is_configured   （库；不单独运行） |
 | `wb_analysis/_insider_agg.py` | 从证据包 §8 内部人交易 CSV 段落聚合买卖统计（回原始样本重数，不依赖任何摘要）。 | ./.venv/Scripts/python.exe wb_analysis/_insider_agg.py |
 | `wb_analysis/_integrity.py` | 证据包**只读性**校验：采集时落一份 sha256 清单，交付门禁时比对。 | from wb_analysis._integrity import write_manifest, verify   （库；不单独运行） |
 | `wb_analysis/_length.py` | 角色稿篇幅门禁的**唯一定义源**。 | from wb_analysis._length import MIN_CHARS_ANALYST, MIN_CHARS_DECISION, MAX_CHARS   （库；不单独运行） |
@@ -65,6 +66,7 @@
 | `wb_analysis/_screen_pool.py` | 任意股票池的四维量化筛选 + 「高成长 x 低估值」交叉筛选。 | ./.venv/Scripts/python.exe wb_analysis/_screen_pool.py |
 | `wb_analysis/_screen_sp500_full.py` | SP500 全量（503）四维量化筛选 + 「高成长 x 低估值」交叉筛选。 | ./.venv/Scripts/python.exe wb_analysis/_screen_sp500_full.py |
 | `wb_analysis/_sec_filings.py` | SEC EDGAR 最新官方财报与业绩公告抓取器（`8-K Item 2.02` / `10-Q` / `10-K` / `8-K It | ./.venv/Scripts/python.exe wb_analysis/_sec_filings.py NVDA 2026-11-17 |
+| `wb_analysis/_sec_form4.py` | SEC EDGAR Form 4 内部人交易兜底读取（yfinance `insider_transactions` 返回空时）。 | from wb_analysis._sec_form4 import fetch_form4_csv, parse_form4_xml |
 | `wb_analysis/_selfcalc_valuation.py` | 自算 point-in-time 估值 —— 独立于 vendor 实时快照的第二条估值通道。 | from wb_analysis import _selfcalc_valuation as sv; sv.selfcalc("AVGO", "2026-09-25") |
 | `wb_analysis/_strip_stray_ratings.py` | 渲染前的契约清扫：把 manager.md 正文里的裸五档英文词改成中文表述。 | ./.venv/Scripts/python.exe wb_analysis/_strip_stray_ratings.py |
 | `wb_analysis/_thresholds.py` | 跨工具共用的**判据常量**（数值阈值、市场时钟）—— 定义一次，多处引用。 | from wb_analysis._thresholds import MAX_QUOTE_AGE_DAYS   （库；被采集器/审计器/探针 import，不单独运行） |
@@ -82,6 +84,7 @@
 | `wb_analysis/assemble.py` | 报告树组装器 —— 把分析层产出的 JSON 渲染成与上游同构的报告树。 | ./.venv/Scripts/python.exe wb_analysis/assemble.py |
 | `wb_analysis/collect.py` | 免费证据采集器 —— 全程不调用任何 LLM。 | ./.venv/Scripts/python.exe wb_analysis/collect.py |
 | `wb_analysis/collect_a_etf.py` | A股 ETF 证据采集器（westock CLI） | #   行业 ETF： ./.venv/Scripts/python.exe wb_analysis/collect_a_etf.py --ticker 512400.SS --date 2026-09-30 |
+| `wb_analysis/collect_a_hithink.py` | A 股个股 / A 股 ETF 同花顺公开 REST API 补充采集器（产 `<TICKER>_<DATE>.ths.md`）。 | ./.venv/Scripts/python.exe wb_analysis/collect_a_hithink.py 513180 2026-12-23 [--kind auto|etf|stock] [--no-options] |
 | `wb_analysis/collect_a_stock.py` | A股个股证据采集器 —— 整合 westock CLI (腾讯官方接口) 与 TradingAgents 内置层。 | ./.venv/Scripts/python.exe wb_analysis/collect_a_stock.py --ticker 601899.SS --date 2026-10-16 |
 | `wb_analysis/collect_hk_index.py` | 采集**港股指数**证据（westock CLI）—— 项目首个港股链路。 | ./.venv/Scripts/python.exe wb_analysis/collect_hk_index.py --index hkHSTECH |
 | `wb_analysis/collect_hk_stock.py` | 港股个股**补充**采集器（westock CLI）—— 补主包的三类结构性缺口。 | ./.venv/Scripts/python.exe wb_analysis/collect_hk_stock.py 0700.HK 2026-10-16 |

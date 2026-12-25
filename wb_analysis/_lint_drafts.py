@@ -224,12 +224,13 @@ def _collect_sources(draft_dir: Path, positional: list[str]) -> list[Path]:
         if p.exists() and p not in sources:
             sources.append(p)
 
-    # ★ 2026-10-15：自动将传入证据包同目录的 `.derived.md` 与 `.supplement.md` 纳入合法来源，
-    #   消除 `_precheck.py` 只传 `--evidence <T>_<date>.md` 时把机算派生值/补充快照值误报为未溯源数字的断层。
+    # ★ 2026-10-15 / 2026-12-25：自动将传入证据包同目录的 `.derived.md` / `.supplement.md` /
+    #   `.hk.md` / `.ths.md` 纳入合法来源，消除只传主包时把补充包合法数字误报为未溯源的断层。
+    _sidecars = (".derived.md", ".supplement.md", ".hk.md", ".ths.md")
     for s in list(sources):
-        if s.name.endswith(".md") and not s.name.endswith((".derived.md", ".supplement.md")):
+        if s.name.endswith(".md") and not s.name.endswith(_sidecars):
             stem = s.name[:-3]
-            for suf in (".derived.md", ".supplement.md"):
+            for suf in _sidecars:
                 cand = s.parent / f"{stem}{suf}"
                 if cand.exists() and cand not in sources:
                     sources.append(cand)

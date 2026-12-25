@@ -682,7 +682,34 @@ def _write_stock_evidence_md(dec, ticker: str, ctx: dict, intraday_snapshot: str
     print(f"  ✓ 证据包已写入: {ev_md_path}")
 
 
-def collect_a_stock(ticker: str, date: str) -> int:
+def _write_stock_meta_files(
+    ticker: str, dec, date: str, stock_name: str, wcode: str,
+    quote: dict, technical: dict, chip: dict, fund_flow: dict,
+    all_channels: dict, n_ok: int, n_total: int, price_stats: dict,
+    *, no_hithink: bool = False,
+) -> None:
+    """落盘 A 股个股证据 JSON、缺口台账，并按需触发同花顺 `.ths.md` 补充包。"""
+    ev_json_data = build_stock_evidence_json(
+        ticker=ticker, date=date, stock_name=stock_name, wcode=wcode,
+        quote=quote, technical=technical, chip=chip, fund_flow=fund_flow,
+        all_channels=all_channels, n_ok=n_ok, n_total=n_total,
+        price_stats=price_stats,
+    )
+    ev_json_path = EVID_DIR / f"{ticker}_{dec.requested_date}.json"
+    ev_json_path.write_text(json.dumps(ev_json_data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    print(f"  ✓ 证据 JSON 已写入: {ev_json_path}")
+
+    gaps_record = build_stock_gaps_record(ticker, date, gap_entries())
+    gaps_path = EVID_DIR / f"{ticker}_{dec.requested_date}.gaps.json"
+    gaps_path.write_text(json.dumps(gaps_record, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    print(f"  ✓ 缺口台账已写入: {gaps_path}")
+
+    if not no_hithink:
+        from wb_analysis.collect_a_hithink import maybe_collect_supplement
+        maybe_collect_supplement(ticker, date, requested_date=dec.requested_date, kind="stock", evid_dir=EVID_DIR)
+
+
+def collect_a_stock(ticker: str, date: str, *, no_hithink: bool = False) -> int:
     wcode = map_wcode(ticker)
 
     # ★ 2026-10-26：**盘中闸门**（与 collect_a_etf.py 共用 `_caliber_gate`）。
@@ -702,12 +729,17 @@ def collect_a_stock(ticker: str, date: str) -> int:
         print(f"  ✗ westock 不存在: {WESTOCK}")
         return 1
 
-    # 1. 采集 westock 原始数据
+    # 1. 采集 westock 原始数据（核心通道失败且已配同花顺 Key 时自动灾备补齐）
     raw_westock: dict[str, str] = {}
     for name, cmd in _westock_tasks(wcode, date):
         raw_westock[name] = run_westock(cmd)
         status = "✓" if ok_of(raw_westock[name]) else "✗"
         print(f"  {status} westock:{name:18} {len(raw_westock[name])} 字符")
+    if not no_hithink:
+        from wb_analysis._hithink import apply_hithink_fallback
+        rec = apply_hithink_fallback(raw_westock, ticker, date, kind="stock")
+        if rec:
+            print(f"  ↻ 同花顺灾备补齐通道: {', '.join(rec)}")
 
     # 2. 采集 TradingAgents 核心通道 (yfinance)
     raw_vendor, tech_series, commodity_data = _collect_vendor_channels(ticker, date)
@@ -766,36 +798,18 @@ def collect_a_stock(ticker: str, date: str) -> int:
         "commodity_data": commodity_data,
     }, intraday_snapshot)
 
-    # 6. 生成证据包 JSON
-    ev_json_data = build_stock_evidence_json(
-        ticker=ticker, date=date, stock_name=stock_name, wcode=wcode,
-        quote=quote, technical=technical, chip=chip, fund_flow=fund_flow,
-        all_channels=all_channels, n_ok=n_ok, n_total=n_total,
-        price_stats={
-            "latest_close": latest_close,
-            "bars": bars_count,
-            "ret_5d": ret_5d,
-            "ret_10d": ret_10d,
-            "ret_20d": ret_20d,
-            "ret_60d": ret_60d,
-            "high_52w": high_52w,
-            "low_52w": low_52w,
-            "avg_vol_20d": avg_vol_20d,
+    # 6–7. 落盘证据 JSON、缺口台账与可选同花顺补充包
+    _write_stock_meta_files(
+        ticker, dec, date, stock_name, wcode,
+        quote, technical, chip, fund_flow,
+        all_channels, n_ok, n_total,
+        {
+            "latest_close": latest_close, "bars": bars_count,
+            "ret_5d": ret_5d, "ret_10d": ret_10d, "ret_20d": ret_20d, "ret_60d": ret_60d,
+            "high_52w": high_52w, "low_52w": low_52w, "avg_vol_20d": avg_vol_20d,
         },
+        no_hithink=no_hithink,
     )
-    ev_json_path = EVID_DIR / f"{ticker}_{dec.requested_date}.json"
-    ev_json_path.write_text(json.dumps(ev_json_data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
-    print(f"  ✓ 证据 JSON 已写入: {ev_json_path}")
-
-    # 7. 生成数据缺口台账 gaps.json
-    # 结构性属性（个股期权与海外社媒）作为口径说明，非决定性缺口（decisive=False）；
-    # 同时把本次运行期降级（log_gap 记录）并入台账，供下游 _gen_meta / _scorecard 消费。
-    gaps_record = build_stock_gaps_record(ticker, date, gap_entries())
-
-    gaps_path = EVID_DIR / f"{ticker}_{dec.requested_date}.gaps.json"
-    gaps_path.write_text(json.dumps(gaps_record, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
-    print(f"  ✓ 缺口台账已写入: {gaps_path}")
-
     return 0
 
 
@@ -803,9 +817,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="采集 A 股个股证据包（westock + TradingAgents）")
     ap.add_argument("--ticker", default="601899.SS", help="A 股个股代码（如 601899.SS / sh601899）")
     ap.add_argument("--date", default=None, help="数据基准日 YYYY-MM-DD（默认取北京时间当日）")
+    ap.add_argument("--no-hithink", action="store_true",
+                    help="跳过同花顺公开 REST 灾备与 .ths.md 补充包（即使已配置 HITHINK_FINANCE_API_KEY）")
     args = ap.parse_args(argv)
 
-    return collect_a_stock(args.ticker, _clock.as_of_date(args.date, _clock.CN_TZ))
+    return collect_a_stock(args.ticker, _clock.as_of_date(args.date, _clock.CN_TZ), no_hithink=args.no_hithink)
 
 
 if __name__ == "__main__":

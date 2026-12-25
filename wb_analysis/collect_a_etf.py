@@ -89,6 +89,21 @@ KNOWN: dict[str, dict] = {
                   "track_index": "sz399989", "track_name": "中证医疗"},
     "sh512170": {"wcode": "sh512170", "name": "医疗ETF华宝", "mode": "strategy",
                  "track_index": "sz399989", "track_name": "中证医疗"},
+    # ★ 2026-12-25 新增：跨境 QDII ETF，跟踪 hkHSTECH 恒生科技指数（港股成分，非申万行业）。
+    #   与 513180（华夏）、513130（华泰柏瑞）**不是同一只**：三者跟踪同一指数、
+    #   管理人/费率/规模不同，勿混。⚠️ 同一指数下的 ETF 之间不可互用净值/规模数字。
+    "513010": {"wcode": "sh513010", "name": "恒生科技ETF易方达", "mode": "strategy",
+               "track_index": "hkHSTECH", "track_name": "恒生科技指数"},
+    "513010.SS": {"wcode": "sh513010", "name": "恒生科技ETF易方达", "mode": "strategy",
+                  "track_index": "hkHSTECH", "track_name": "恒生科技指数"},
+    "sh513010": {"wcode": "sh513010", "name": "恒生科技ETF易方达", "mode": "strategy",
+                 "track_index": "hkHSTECH", "track_name": "恒生科技指数"},
+    "513180": {"wcode": "sh513180", "name": "恒生科技ETF华夏", "mode": "strategy",
+               "track_index": "hkHSTECH", "track_name": "恒生科技指数"},
+    "513180.SS": {"wcode": "sh513180", "name": "恒生科技ETF华夏", "mode": "strategy",
+                  "track_index": "hkHSTECH", "track_name": "恒生科技指数"},
+    "sh513180": {"wcode": "sh513180", "name": "恒生科技ETF华夏", "mode": "strategy",
+                 "track_index": "hkHSTECH", "track_name": "恒生科技指数"},
 }
 UNKNOWN_NAME = "[未登记标的]"
 
@@ -406,6 +421,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                     help="策略模式的跟踪指数代码（如 cs930955）")
     ap.add_argument("--sector", default=None,
                     help="行业模式的申万板块代码（如 pt01801050）")
+    ap.add_argument("--no-hithink", action="store_true",
+                    help="跳过同花顺公开 REST 灾备与 .ths.md 补充包（即使已配置 HITHINK_FINANCE_API_KEY）")
     return ap
 
 
@@ -789,11 +806,16 @@ def main(argv: list[str] | None = None) -> int:
             mode = "commodity"
             print(f"  · 载体预判定：**商品型 ETF**（信号：{_nm}）")
 
-    # 1. 采集原始数据
+    # 1. 采集原始数据（westock 主源；若核心通道失败且已配同花顺 Key 则自动灾备补齐）
     raw: dict[str, str] = {}
     for name, cmd in build_tasks(mode, wcode, track_index, sector_code, date):
         raw[name] = run_westock(cmd)
         print(f"  {'✓' if ok_of(raw[name]) else '✗'} {name:18} {len(raw[name])} 字符")
+    if not getattr(args, "no_hithink", False):
+        from wb_analysis._hithink import apply_hithink_fallback
+        rec = apply_hithink_fallback(raw, ticker, date, kind="etf")
+        if rec:
+            print(f"  ↻ 同花顺灾备补齐通道: {', '.join(rec)}")
 
     _ph, _pb = parse_md_table(raw.get("etf_profile", ""))
     _prof0 = dict(zip(_ph, _pb[0])) if _ph and _pb else {}
@@ -845,6 +867,9 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"  ✓ 证据包生成完毕: {out_md.relative_to(ROOT).as_posix()} ({len(content_md)} 字符)")
     print(f"  ✓ JSON 元数据生成完毕: {out_json.relative_to(ROOT).as_posix()}")
+    if not getattr(args, "no_hithink", False):
+        from wb_analysis.collect_a_hithink import maybe_collect_supplement
+        maybe_collect_supplement(ticker, date, requested_date=dec.requested_date, kind="etf", evid_dir=EVID_DIR)
     return 0
 
 

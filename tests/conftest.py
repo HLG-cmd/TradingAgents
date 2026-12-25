@@ -30,11 +30,15 @@ _API_KEY_ENV_VARS = (
 
 
 @pytest.fixture(autouse=True)
-def _dummy_api_keys(monkeypatch):
+def _dummy_api_keys(monkeypatch, tmp_path):
     for env_var in _API_KEY_ENV_VARS:
         # `or` not a .get default: an env var present but empty (e.g. a key left
         # blank in a .env copied from .env.example) must still get the placeholder.
         monkeypatch.setenv(env_var, os.environ.get(env_var) or "placeholder")
+    # 隔离本地真实 .env 中的同花顺 Key，避免离线单测误触公开网络或消耗日额度
+    monkeypatch.delenv("HITHINK_FINANCE_API_KEY", raising=False)
+    from wb_analysis import _hithink
+    monkeypatch.setattr(_hithink, "DOTENV_PATH", tmp_path / ".env.absent")
 
 
 @pytest.fixture(autouse=True)

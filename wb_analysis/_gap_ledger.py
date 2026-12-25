@@ -222,8 +222,12 @@ RULES: dict[str, dict] = {
                           "fallback": "以最新可得值替代，口径注明「滞后 N 天」"},
     "etf_nav_unupdated": {"kw": ["etf_nav_unupdated", "净值未更新", "NAV"], "cls": "B", "decisive": False,
                           "blocks": "当日单位净值疑似未更新 ⇒ 由 NAV 与收盘价反算的折溢价不可直接采信",
-                          "remedy": "当日净值通常 T+1 公布；改用 `etf overview` 的 `etfDisc` 字段（IOPV 口径）",
-                          "fallback": "`etfDisc`（交易所 IOPV 口径，与 NAV 口径不同，须分别声明）"},
+                          "remedy": "当日净值通常 T+1 公布；改用 `etf overview` 的 `etfDisc`（IOPV）或 `.ths.md` 同花顺净值快照交叉核验",
+                          "fallback": "`etfDisc`（IOPV 口径）或 `<T>_<date>.ths.md` 同花顺净值快照（口径不同，须分别声明）"},
+    "westock_hithink_fallback": {"kw": ["westock_hithink_fallback", "同花顺灾备", "异源"], "cls": "B", "decisive": False,
+                                 "blocks": "westock 部分核心通道失败，已自动切换同花顺公开 REST API 灾备补齐 ⇒ 复权/成交量单位口径须与主源对照说明",
+                                 "remedy": "待 westock 恢复后重采比对；当前灾备数据合法可用，引用时注明来自同花顺灾备口径",
+                                 "fallback": "同花顺公开 REST API（前复权日线 / 单位净值）"},
     # ⚠️ 2026-10-13 新增（512400.SS 有色金属轮实测）。**这条不是「取不到」，而是「取到了但不可信」**：
     #    `sector finance pt01801050` 回传 `stockCnt=1`（申万一级有色金属实际成分股远大于 1），
     #    且行业级 TTM 毛利率 **−9.22%**、净利率 **−56.74%**、ROE **−103.27%**、

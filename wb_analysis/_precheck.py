@@ -119,7 +119,7 @@ _CALIBER_FIELDS: dict[str, tuple[str, ...]] = {
 #: 证据目录里的**衍生件**标记：简报 / 补充包 / 港股补充 / 派生 / 台账。
 #: 它们不是证据包本身，没有 kline 表，若被当作证据解析会把正文日期误读成「日线末根」
 #: （实测 AVGO_2026-09-25.brief.md 因此被误判 FAIL）。
-EVIDENCE_SKIP_MARKS = (".brief.", ".supplement.", ".hk.", ".derived.", ".gaps.")
+EVIDENCE_SKIP_MARKS = (".brief.", ".supplement.", ".hk.", ".ths.", ".derived.", ".gaps.")
 
 #: 各市场收盘时刻（时:分）。时区词取自证据包自身声明，不猜市场。
 #: ★ 2026-11-12：数值一律取自 `session_calendar`（唯一事实源）。
@@ -594,10 +594,11 @@ def _check_intraday_caliber(evidence: list[Path]) -> tuple[str, str, str] | None
 
 def _expand_evidence_paths(evidence: list[Path]) -> list[Path]:
     expanded = list(evidence)
+    _sidecars = (".derived.md", ".supplement.md", ".hk.md", ".ths.md")
     for ev_p in evidence:
-        if ev_p.name.endswith(".md") and not ev_p.name.endswith((".derived.md", ".supplement.md")):
+        if ev_p.name.endswith(".md") and not ev_p.name.endswith(_sidecars):
             stem = ev_p.name[:-3]
-            for suf in (".derived.md", ".supplement.md"):
+            for suf in _sidecars:
                 cand = ev_p.parent / f"{stem}{suf}"
                 if cand.exists() and cand not in expanded:
                     expanded.append(cand)
