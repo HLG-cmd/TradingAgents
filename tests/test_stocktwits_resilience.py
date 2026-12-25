@@ -108,6 +108,60 @@ class TestStockTwitsResilience:
             out = stocktwits.fetch_stocktwits_messages("QQQ")
         assert out == "<stocktwits unavailable: URLError>"
 
+    def test_429_retries_then_falls_back_to_curl_cffi_with_verify_true(self, monkeypatch):
+        """HTTP 429 retries urllib with backoff, then falls back to curl_cffi(verify=True)."""
+        urlopen_calls = []
+        sleeps = []
+        cffi_kwargs = {}
+
+        def fake_urlopen(req, timeout=None):
+            urlopen_calls.append(req.full_url)
+            raise HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
+
+        class _FakeResp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "messages": [
+                        {
+                            "created_at": "2026-12-25T15:00:00Z",
+                            "user": {"username": "nvda_bull"},
+                            "entities": {"sentiment": {"basic": "Bullish"}},
+                            "body": "NVDA strong demand",
+                        }
+                    ]
+                }
+
+        def fake_get(url, **kwargs):
+            cffi_kwargs.update(kwargs)
+            return _FakeResp()
+
+        monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+        fake_curl_cffi = SimpleNamespace(requests=SimpleNamespace(get=fake_get))
+        with (
+            patch.object(stocktwits, "urlopen", side_effect=fake_urlopen),
+            patch.dict(sys.modules, {"curl_cffi": fake_curl_cffi}),
+        ):
+            out = stocktwits.fetch_stocktwits_messages("NVDA")
+
+        assert len(urlopen_calls) == 3
+        assert sleeps == [1.0, 2.0]
+        assert cffi_kwargs.get("verify") is True
+        assert cffi_kwargs.get("impersonate") == "chrome"
+        assert "Bullish: 1" in out
+
+    def test_429_when_fallback_also_fails_returns_placeholder(self):
+        def fake_urlopen(req, timeout=None):
+            raise HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
+
+        with (
+            patch.object(stocktwits, "urlopen", side_effect=fake_urlopen),
+            patch.object(stocktwits, "_fetch_via_curl_cffi", return_value=None),
+        ):
+            out = stocktwits.fetch_stocktwits_messages("NVDA")
+        assert out == "<stocktwits unavailable: HTTPError>"
+
     def test_is_tls_error_classification(self):
         assert stocktwits._is_tls_error(ssl.SSLCertVerificationError(1, "mismatch")) is True
         assert stocktwits._is_tls_error(URLError(ssl.SSLError("tls fail"))) is True

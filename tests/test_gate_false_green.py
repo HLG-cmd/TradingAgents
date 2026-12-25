@@ -51,8 +51,8 @@ def _run(args: list[str]) -> tuple[int, str]:
 class TestChkQuantCredentialNotFalseGreen:
     """凭证缺失时必须 FAIL，不得因「源码回显含 OK」而 PASS。"""
 
-    def test_missing_credentials_fails(self, monkeypatch):
-        """★ 第 8 例回归锁：凭证缺失 ⇒ 必须 FAIL。
+    def test_missing_credentials_fails(self, monkeypatch, tmp_path):
+        """★ 第 8 例回归锁：凭证缺失 ⇒ 必须 FAIL（且严禁改写仓库真实 `.env`）。
 
         未修时实测（**干净解释器**）：断言失败（rc=1）但输出里因 traceback 回显源码而含 "OK"
         ⇒ 判据命中 ⇒ 返回 `PASS：自建包可导入，且 .env 凭证读取正常`（假绿）。
@@ -60,22 +60,27 @@ class TestChkQuantCredentialNotFalseGreen:
         ⚠️ **只清空 `.env` 不够**：`chk_quant` 起子进程时用 `env=dict(os.environ, ...)`
         ⇒ **继承父进程环境变量**；而 pytest 会话里某个项目模块在导入时调了 `load_dotenv()`
         ⇒ 凭证已进 `os.environ` ⇒ 清空 `.env` 对它无效（此时报 PASS 是**正确的**）。
-        ⇒ 因此必须**同时删掉环境变量**，才能真模拟「凭证缺失」。
-           （这是测试缺陷，不是产品 bug —— 已在 `_diag_chk_quant_in_pytest.py` 证实。）
+        ⇒ 因此必须**同时删掉环境变量**，并通过 `TRADINGAGENTS_DOTENV_PATH` 指向临时空文件，
+           绝不覆盖仓库根真实 `.env`（防止并发 `collect.py` 读到空 `.env` 丢掉 `FRED_API_KEY`，
+           也避免 pytest 中途被杀时永久损坏 `.env`）。
         """
         health = _load_health()
-        env = ROOT / ".env"
-        if not env.exists():
-            pytest.skip("项目无 .env，无法构造凭证缺失场景")
-        orig = env.read_text(encoding="utf-8")
+        real_env = ROOT / ".env"
+        before = (
+            (real_env.stat().st_mtime_ns, real_env.read_bytes())
+            if real_env.exists()
+            else None
+        )
+        empty_env = tmp_path / ".env"
+        empty_env.write_text("# cleared by test\n", encoding="utf-8", newline="\n")
+        monkeypatch.setenv("TRADINGAGENTS_DOTENV_PATH", str(empty_env))
         monkeypatch.delenv("SEC_USER_AGENT", raising=False)
-        try:
-            env.write_text("# cleared by test\n", encoding="utf-8", newline="\n")
-            status, msg = health.chk_quant()
-            assert status != "PASS", f"凭证缺失却报 PASS（假绿复现）：{msg}"
-        finally:
-            env.write_text(orig, encoding="utf-8", newline="\n")
-            assert env.read_text(encoding="utf-8") == orig, "还原失败"
+
+        status, msg = health.chk_quant()
+        assert status != "PASS", f"凭证缺失却报 PASS（假绿复现）：{msg}"
+        if before is not None:
+            after = (real_env.stat().st_mtime_ns, real_env.read_bytes())
+            assert after == before, "测试不得修改仓库真实 .env"
 
     def test_normal_state_passes(self, monkeypatch):
         """正常配置下仍须 PASS（防「改严了就误报」）。

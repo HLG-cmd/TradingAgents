@@ -85,7 +85,11 @@ FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 # 请设成：SEC_USER_AGENT=你的名字 your@qq.com
 try:
     from dotenv import load_dotenv as _load_dotenv
-    _load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+    _env_path = Path(
+        os.getenv("TRADINGAGENTS_DOTENV_PATH")
+        or (Path(__file__).resolve().parents[1] / ".env")
+    )
+    _load_dotenv(_env_path)
 except (ImportError, OSError) as exc:
     _LOG.debug("跳过 .env 加载（使用现有环境变量）: %s", exc)
 

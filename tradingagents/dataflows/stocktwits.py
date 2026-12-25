@@ -170,7 +170,7 @@ def fetch_stocktwits_messages(
             if attempt < 2:
                 import time
                 time.sleep(1.0 * (attempt + 1))
-    if data is None and (getattr(last_exc, "code", None) == 403 or _is_tls_error(last_exc)):
+    if data is None and (getattr(last_exc, "code", None) in (403, 429) or _is_tls_error(last_exc)):
         data = _fetch_via_curl_cffi(url, timeout)
     if data is None:
         # OSError covers URLError/TimeoutError/connection resets; HTTPException
