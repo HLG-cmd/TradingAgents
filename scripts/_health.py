@@ -730,7 +730,10 @@ BASELINE_K = "not DeepSeekLive"
 #   新增 `TestDateCorrectnessRegressions`（52 周切片方向、20 日均量取前 20 根、两融窗口随基准日、
 #   §5.1 标题日期、vendor 取数窗口、§8 10Y 按 EndDate 取最新行、§2.3 筹码被套比例动态计算与
 #   turnover_rate/volume_ratio/bars_count 零硬编码兜底），彻底清零 A 股个股采集器历史硬编码缺陷。
-BASELINE_PASSED = 2006
+# 2026-12-26（第二十五笔）：2006 → 2026（A股+美股双引擎·双轨优质低估排雷选股雷达，+20 项）：
+#   · `tests/quant/test_value_radar.py` +20（四层排雷漏斗/假便宜与周期顶点拦截/铁律62右侧门控/
+#     westock+同花顺+EDGAR+收益质量适配器/系统代理同步与空缓存保护/交互HTML与UTF-8-SIG CSV导出）。
+BASELINE_PASSED = 2026
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

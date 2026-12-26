@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-12-25 09:57
+- 生成时间：2026-12-26 08:32
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -25,6 +25,10 @@
 | `quant/smart_screener.py` | Smart Screener v2.0 —— 多因子 GARP 量化选股雷达 + TradingAgents 多智能体对抗终审。 | ./.venv/Scripts/python.exe quant/smart_screener.py |
 | `quant/stats_utils.py` | 量化因子回测统计函数的**唯一定义源**（IC / ICIR / t-stat / 胜率 / 五分位收益差）。 | from quant.stats_utils import spearman, summarize, quintile_spread   （库；被回测脚本 import，不单独运行） |
 | `quant/stock_pools.py` | 美股核心股票池定义与动态获取模块。 | ./.venv/Scripts/python.exe quant/stock_pools.py |
+| `quant/value_radar.py` | A股 + 美股双引擎 · 双轨「优质被低估」排雷选股雷达 CLI。 | ./.venv/Scripts/python.exe quant/value_radar.py --market both |
+| `quant/value_radar_core.py` | 双市场·双轨「优质被低估」四层排雷核心引擎（纯函数，零网络 IO）。 | from quant.value_radar_core import StockMetrics, run_radar_funnel   （库；由 quant/value_radar.py 调用） |
+| `quant/value_radar_data.py` | 双引擎选股数据适配器（美股 yfinance+EDGAR+收益质量 ｜ A股 westock+同花顺）。 | from quant.value_radar_data import fetch_us_metrics, fetch_cn_metrics   （库；由 quant/value_radar.py 调用） |
+| `quant/value_radar_html.py` | 双市场·双轨「优质被低估」选股看板：自包含单页交互 HTML + UTF-8-SIG CSV 导出器。 | from quant.value_radar_html import render_radar_html, export_radar_csvs   （库；由 quant/value_radar.py 调用） |
 | `quant/wb_deep_dive.py` | 零成本深度投研流水线 —— 一站式自动化入口。 | ./.venv/Scripts/python.exe quant/wb_deep_dive.py |
 | `scripts/_settlement.py` | 历史决策回溯结算工具（吸收上游 TauricResearch v0.6.0 settlement 思想） | ./.venv/Scripts/python.exe scripts/_settlement.py |
 | `scripts/_verify_pack_tree.py` | 验证「交付树」与「审计包 _source.zip」**逐项内容一致**（通用版）。 | 任意标的 / 任意轮次 |
