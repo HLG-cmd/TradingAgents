@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import pathlib
 import sys
@@ -170,12 +171,15 @@ def _md_price_tech(ctx: dict) -> list[str]:
     out.append(f"- high_52w: {high_52w}")
     out.append(f"- low_52w: {low_52w}")
     out.append(f"- avg_vol_20d: {avg_vol_20d if avg_vol_20d is not None else '（未取到）'}")
-    out.append(f"- turnover_rate: {fnum(quote.get('turnover_rate'), 0.90)}%")
-    out.append(f"- volume_ratio: {fnum(quote.get('volume_ratio'), 1.12)}")
+    tr = fnum(quote.get("turnover_rate"), None)
+    vr = fnum(quote.get("volume_ratio"), None)
+    out.append(f"- turnover_rate: {f'{tr}%' if tr is not None else '（未取到）'}")
+    out.append(f"- volume_ratio: {vr if vr is not None else '（未取到）'}")
     out.append(f"- total_market_cap: {ystr(fnum(quote.get('total_market_cap')))}")
     out.append(f"- circulating_market_cap: {ystr(fnum(quote.get('circulating_market_cap')))}")
     out.append("")
-    out.append("### 日K线序列（最近 20 根 K 线，完整序列共 260 根覆盖年线）：")
+    shown_n = min(20, len(bars_lines))
+    out.append(f"### 日K线序列（最近 {shown_n} 根 K 线，完整序列共 {bars_count} 根）：")
     out.append("```")
     out.append("Date       Open    High    Low     Close   Volume")
     for b_line in bars_lines[-20:]:
@@ -208,7 +212,13 @@ def _md_price_tech(ctx: dict) -> list[str]:
     out.append("")
     out.append("### 2.3 筹码成本分布（A股特色）")
     out.append(f"- **平均筹码成本 (chipAvgCost)**: {chip.get('chipAvgCost', '（未取到）')} 元")
-    out.append(f"- **获利盘比例 (chipProfitRate)**: {chip.get('chipProfitRate', '（未取到）')}%（约 71.06% 筹码处于被套或微亏状态）")
+    profit_rate = fnum(chip.get("chipProfitRate"), None)
+    if profit_rate is not None:
+        trapped = max(0.0, 100.0 - profit_rate)
+        profit_line = f"{profit_rate:g}%（约 {trapped:.2f}% 筹码处于被套或微亏状态）"
+    else:
+        profit_line = "（未取到）"
+    out.append(f"- **获利盘比例 (chipProfitRate)**: {profit_line}")
     out.append(f"- **70% 筹码集中度**: {chip.get('chipConcentration70', '（未取到）')}%")
     out.append(f"- **90% 筹码集中度**: {chip.get('chipConcentration90', '（未取到）')}%")
     out.append("")
@@ -307,7 +317,7 @@ def _md_flow_news(ctx: dict) -> list[str]:
     commodity_data = ctx["commodity_data"]
     out.append("## 5. 资金动向、机构持仓与量化评分")
     out.append("")
-    out.append("### 5.1 资金流向（2026-10-16 当日及近阶段）")
+    out.append(f"### 5.1 资金流向（{date} 当日及近阶段）")
     out.append(f"- **超大单净流入 (JumboNetFlow)**: {ystr(fnum(fund_flow.get('JumboNetFlow')), sign=True)}")
     out.append(f"- **大单净流入 (BlockNetFlow)**: {ystr(fnum(fund_flow.get('BlockNetFlow')), sign=True)}")
     out.append(f"- **中单净流入 (MidNetFlow)**: {ystr(fnum(fund_flow.get('MidNetFlow')), sign=True)}")
@@ -398,9 +408,26 @@ def _md_macro_health(ctx: dict) -> list[str]:
     bad_str = ctx["bad_str"]
     raw_westock = ctx["raw_westock"]
     out.append("## 8. 中国宏观与利率流动性环境")
-    out.append(f"- **中国 10Y-1Y 国债期限利差**: {raw_westock.get('macro_term_spread', '').strip() or '约 78 bps（收益率曲线正常陡峭化）'}")
-    out.append(f"- **中国股债风险溢价率 (ERP)**: {raw_westock.get('macro_premium', '').strip() or '约 4.85%（处于历史后 20% 分位，权益资产风险溢价高）'}")
-    out.append("- **无风险基准利率**: 10年期国债收益率约 2.12%，央行处于稳健宽松周期。")
+    term_raw = raw_westock.get("macro_term_spread", "").strip()
+    out.append(f"- **中国 10Y-1Y 国债期限利差**: {term_raw or '（该项数据缺失）'}")
+    out.append(f"- **中国股债风险溢价率 (ERP)**: {raw_westock.get('macro_premium', '').strip() or '（该项数据缺失）'}")
+    # ★ 2026-12-26 修复：原为硬编码「10年期国债收益率约 2.12%」（陈旧且与上方
+    #   `Yield10Y` 实际读数矛盾，如 2026-12-24 为 1.5236%）。改为从期限利差表读取
+    #   `Yield10Y` 最新行；取不到就显式写缺失（不再给出无出处的默认值）。
+    y10: float | None = None
+    if term_raw:
+        _h, _rows = parse_md_table(term_raw)
+        if _h and _rows and "Yield10Y" in _h:
+            if "EndDate" in _h:
+                d_idx = _h.index("EndDate")
+                latest_row = max(_rows, key=lambda r: str(r[d_idx]) if d_idx < len(r) else "")
+            else:
+                latest_row = _rows[-1]
+            y10 = fnum(latest_row[_h.index("Yield10Y")], None)
+    if y10 is not None:
+        out.append(f"- **无风险基准利率**: 10 年期国债收益率约 {y10:g}%（取自上方期限利差表 `Yield10Y` 最新行）")
+    else:
+        out.append("- **无风险基准利率**: 该项数据缺失")
     out.append("")
     out.append("---")
     out.append("")
@@ -413,14 +440,19 @@ def _md_macro_health(ctx: dict) -> list[str]:
 
 
 def _westock_tasks(wcode: str, date: str) -> list[tuple[str, list[str]]]:
-    """westock 采集任务表（纯函数）。"""
+    """westock 采集任务表（纯函数）。
+
+    `fund_margin` 的起点按基准日动态回推 80 天（覆盖约 55 个交易日）；此前写死
+    `2026-10-08`，历史复盘时窗口会整体错位甚至为空。
+    """
+    margin_start = (dt.date.fromisoformat(date) - dt.timedelta(days=80)).isoformat()
     return [
         ("quote", ["quote", wcode, "--date", date]),
         ("kline", ["kline", wcode, "--period", "day", "--end", date, "--limit", "260"]),
         ("technical", ["technical", wcode, "--date", date]),
         ("chip", ["chip", wcode, "--date", date]),
         ("fund_flow", ["fund", "flow", wcode, "--date", date]),
-        ("fund_margin", ["fund", "margin", wcode, "--start", "2026-10-08", "--end", date]),
+        ("fund_margin", ["fund", "margin", wcode, "--start", margin_start, "--end", date]),
         ("fund_north", ["fund", "north-holding", wcode]),
         ("profile", ["profile", wcode]),
         ("finance", ["finance", wcode]),
@@ -474,7 +506,11 @@ def _resolve_52w_extrema(quote: dict, kb: list) -> tuple[float | None, float | N
     note: str | None = None
     if (high_52w is None or low_52w is None) and kb:
         # 次新股（如 688836）K 线不足 250 根 ⇒ 按实际根数取窗口并声明"上市以来"。
-        win = kb[-250:]
+        # ★ 2026-12-26 修复：`kb` 为**新→旧**（最新交易日在前），取「最近 250 根」
+        #   必须用 `kb[:250]`。此前误写 `[-250:]`，取到的是**最旧 250 根**，把最新
+        #   约 10 个交易日排除在窗口外（600519 2026-12-25 实测：旧切片高 1524.40
+        #   低于 12-23 收盘 1535.84；实际近 250 根最高 1539.75 = 12-23 盘中高）。
+        win = kb[:250]
         try:
             # 次新股 K 线里存在 open/high/low = 0 的占位行，若不过滤会把低点算成 0。
             highs = [float(r[3]) for r in win if float(r[3] or 0) > 0]
@@ -491,14 +527,42 @@ def _resolve_52w_extrema(quote: dict, kb: list) -> tuple[float | None, float | N
     return high_52w, low_52w, note
 
 
+def _avg_vol_20d_from_kline(kb: list) -> int | None:
+    """近 20 个交易日平均成交量（手）：取 `kb`（新→旧）前 20 根；无有效值返回 None。
+
+    ★ 2026-12-26 修复：此前把 quote 的**当日** `volume` 直接写进 `avg_vol_20d`
+      （口径错位 ⇒ 派生指标永远显示「最新日量占 20 日均量 100.0%」的假恒等）。
+      westock K 线 volume 单位为「手」，与 quote.volume 同单位。
+    """
+    vols: list[float] = []
+    for r in kb[:20]:
+        try:
+            v = float(r[5])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if v > 0:
+            vols.append(v)
+    if not vols:
+        return None
+    return int(round(sum(vols) / len(vols)))
+
+
 def _collect_vendor_channels(ticker: str, date: str) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
-    """采集 TradingAgents 内置层通道（网络IO；返回 raw_vendor / tech_series / commodity）。"""
+    """采集 TradingAgents 内置层通道（网络IO；返回 raw_vendor / tech_series / commodity）。
+
+    ★ 2026-12-26 修复：`get_stock_data` 与商品通道原先写死 `2025-10-16~2026-10-17`
+    / `2026-10-01~2026-10-17`（采集器首版遗留），换基准日即取到陈旧窗口。现按
+    `date` 现算：个股取基准日前 366 天至基准日；商品取基准日前 30 天至基准日。
+    """
     raw_vendor: dict[str, str] = {}
     tech_series: dict[str, str] = {}
+    end_d = dt.date.fromisoformat(date)
+    stock_start = (end_d - dt.timedelta(days=366)).isoformat()
+    commodity_start = (end_d - dt.timedelta(days=30)).isoformat()
 
     try:
         raw_vendor["get_stock_data"] = route_to_vendor(
-            "get_stock_data", symbol=ticker, start_date="2025-10-16", end_date="2026-10-17"
+            "get_stock_data", symbol=ticker, start_date=stock_start, end_date=date
         )
         print(f"  ✓ vendor:get_stock_data    {len(str(raw_vendor['get_stock_data']))} 字符")
     except Exception as e:  # noqa: BLE001
@@ -542,7 +606,7 @@ def _collect_vendor_channels(ticker: str, date: str) -> tuple[dict[str, str], di
     for c_sym, c_name in (("GC=F", "COMEX黄金期货主力"), ("HG=F", "COMEX铜期货主力")):
         try:
             commodity_data[c_sym] = route_to_vendor(
-                "get_stock_data", symbol=c_sym, start_date="2026-10-01", end_date="2026-10-17"
+                "get_stock_data", symbol=c_sym, start_date=commodity_start, end_date=date
             )
             print(f"  ✓ commodity:{c_sym} ({c_name})")
         except Exception as e:  # noqa: BLE001
@@ -585,7 +649,7 @@ def build_stock_evidence_json(ticker: str, date: str, stock_name: str, wcode: st
         "wcode": wcode,
         "price_stats": {
             **price_stats,
-            "turnover_rate": fnum(quote.get("turnover_rate"), 0.90),
+            "turnover_rate": fnum(quote.get("turnover_rate"), None),
             "total_market_cap": fnum(quote.get("total_market_cap"), None),
             "circulating_market_cap": fnum(quote.get("circulating_market_cap"), None),
         },
@@ -748,7 +812,7 @@ def collect_a_stock(ticker: str, date: str, *, no_hithink: bool = False) -> int:
     quote, technical, chip, fund_flow, kb, bars_lines = _parse_core_tables(raw_westock)
 
     latest_close = fnum(quote.get("price"), None)
-    bars_count = len(kb) if kb else 260
+    bars_count = len(kb)
     ret_5d = fnum(quote.get("chg_5d"), None)
     ret_10d = fnum(quote.get("chg_10d"), None)
     ret_20d = fnum(quote.get("chg_20d"), None)
@@ -758,8 +822,8 @@ def collect_a_stock(ticker: str, date: str, *, no_hithink: bool = False) -> int:
         print(w52_note)
     stock_name = (quote.get("name") or "").strip() or ticker
     # 缺失时留 None（不再 `or 0` 伪装成 0 股）——JSON 写 null、Markdown 显式「（未取到）」。
-    v20 = fnum(quote.get("volume"), None)
-    avg_vol_20d = int(v20) if v20 is not None else None
+    # 近 20 日均量由 K 线末 20 根复算（2026-12-26：此前误把当日 volume 当归一化基准）。
+    avg_vol_20d = _avg_vol_20d_from_kline(kb)
 
     # 4. 通道健康度评估
     all_channels, n_ok, n_total, bad_str = _compute_channel_health(raw_westock, raw_vendor)

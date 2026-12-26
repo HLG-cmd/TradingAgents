@@ -726,7 +726,11 @@ BASELINE_K = "not DeepSeekLive"
 # 2026-12-26（第二十三笔）：1996 → 1998（根除 `.env` 测试竞态 + StockTwits 429 降级，+2 项）：
 #   · `test_gate_false_green.py::test_missing_credentials_fails` 改走 `TRADINGAGENTS_DOTENV_PATH` 临时文件并断言真实 `.env` 零修改；
 #   · `tests/test_stocktwits_resilience.py` +2（HTTP 429 退避重试后切 `curl_cffi(verify=True)` 及双失败占位降级）。
-BASELINE_PASSED = 1998
+# 2026-12-26（第二十四笔）：1998 → 2006。依据＝实测「2006 passed」。增量 8 项：`test_wb_collect_a_stock_pure.py`
+#   新增 `TestDateCorrectnessRegressions`（52 周切片方向、20 日均量取前 20 根、两融窗口随基准日、
+#   §5.1 标题日期、vendor 取数窗口、§8 10Y 按 EndDate 取最新行、§2.3 筹码被套比例动态计算与
+#   turnover_rate/volume_ratio/bars_count 零硬编码兜底），彻底清零 A 股个股采集器历史硬编码缺陷。
+BASELINE_PASSED = 2006
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

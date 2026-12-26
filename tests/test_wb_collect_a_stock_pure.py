@@ -115,7 +115,7 @@ class TestChannelHealthAndJson:
         assert data["type"] == "A_SHARE_STOCK"
         assert data["name"] == "测试股份"
         assert data["price_stats"]["latest_close"] == 1.5
-        assert data["price_stats"]["turnover_rate"] == 0.9  # 缺失时默认 0.90
+        assert data["price_stats"]["turnover_rate"] is None  # 缺失时留 None，不再伪造 0.90
         assert data["price_stats"]["high_52w"] == 2.0
         assert data["technicals"]["close"] == 1.5
         assert data["technicals"]["ma_5"] == 1.48
@@ -138,3 +138,109 @@ class TestChannelHealthAndJson:
         assert record["gaps"][-1]["label"] == "vendor.get_stock_data"
         assert record["total_gaps"] == 3
         assert record["decisive_count"] == 0
+
+
+@pytest.mark.unit
+class TestDateCorrectnessRegressions:
+    """2026-12-26 修复回归：52 周窗口方向 / 20 日均量 / 硬编码日期。"""
+
+    def test_52w_extrema_takes_newest_250_bars(self):
+        # kb 为「新→旧」：最新一根的高点 10.0 必须进入窗口（旧实现 kb[-250:] 会漏掉）。
+        kb = [["2026-12-25", "1", "9.0", "10.0", "2.0", "10"]]
+        kb += [["2026-01-01", "1", "2.0", "3.0", "1.0", "10"] for _ in range(259)]
+        high, low, note = cs._resolve_52w_extrema({}, kb)
+        assert (high, low) == (10.0, 1.0)
+        assert "有效 250 行 / 共 250 行" in note
+
+    def test_avg_vol_20d_from_kline_uses_first_20_rows(self):
+        kb = [["d", "1", "1", "1", "1", "100"] for _ in range(20)]
+        kb += [["old", "1", "1", "1", "1", "999"] for _ in range(5)]
+        assert cs._avg_vol_20d_from_kline(kb) == 100
+        assert cs._avg_vol_20d_from_kline([]) is None
+        assert cs._avg_vol_20d_from_kline([["d", "1", "1", "1", "1", "0"]]) is None
+
+    def test_fund_margin_window_is_relative_to_date(self):
+        tasks = dict(cs._westock_tasks("sh600519", "2026-12-25"))
+        args = tasks["fund_margin"]
+        start = args[args.index("--start") + 1]
+        end = args[args.index("--end") + 1]
+        assert end == "2026-12-25"
+        assert start != "2026-10-08"
+        from datetime import date as _date
+        assert (_date.fromisoformat(end) - _date.fromisoformat(start)).days == 80
+
+    def test_md_flow_news_header_uses_benchmark_date(self):
+        ctx = {"date": "2026-12-25", "stock_name": "贵州茅台",
+               "raw_westock": {}, "fund_flow": {}, "commodity_data": {}}
+        text = "\n".join(cs._md_flow_news(ctx))
+        assert "### 5.1 资金流向（2026-12-25 当日及近阶段）" in text
+        assert "2026-10-16" not in text
+
+    def test_vendor_channel_dates_follow_benchmark(self, monkeypatch):
+        calls = []
+
+        def fake_route(key, *args, **kwargs):
+            calls.append((key, kwargs))
+            return f"{key}-ok"
+
+        monkeypatch.setattr(cs, "route_to_vendor", fake_route)
+        cs._collect_vendor_channels("600519.SS", "2026-12-25")
+        from datetime import date as _date
+        stock = [kw for key, kw in calls
+                 if key == "get_stock_data" and kw.get("symbol") == "600519.SS"]
+        assert len(stock) == 1
+        assert stock[0]["end_date"] == "2026-12-25"
+        assert (_date.fromisoformat(stock[0]["end_date"])
+                - _date.fromisoformat(stock[0]["start_date"])).days == 366
+        com = [kw for key, kw in calls
+               if key == "get_stock_data" and kw.get("symbol") in ("GC=F", "HG=F")]
+        assert len(com) == 2
+        for kw in com:
+            assert kw["end_date"] == "2026-12-25"
+            assert (_date.fromisoformat(kw["end_date"])
+                    - _date.fromisoformat(kw["start_date"])).days == 30
+        assert all(kw.get("end_date") != "2026-10-17" for _, kw in calls)
+
+    def test_macro_health_reads_yield10y_and_marks_missing(self):
+        table = _table(["EndDate", "TermSpread", "Yield10Y", "Yield2Y"],
+                       [["20261224", "40.6", "1.5236", "1.1176"],
+                        ["20261220", "42.0", "1.6100", "1.1900"]])
+        ctx = {"n_ok": 23, "n_total": 23, "bad_str": "无",
+               "raw_westock": {"macro_term_spread": table, "macro_premium": ""}}
+        text = "\n".join(cs._md_macro_health(ctx))
+        assert "2.12" not in text
+        assert "收益率约 1.5236%" in text
+        assert "收益率约 1.61" not in text  # 多行新→旧时必须按 EndDate 取最新行
+        assert "该项数据缺失" in text
+        ctx_empty = {"n_ok": 0, "n_total": 0, "bad_str": "无", "raw_westock": {}}
+        text2 = "\n".join(cs._md_macro_health(ctx_empty))
+        assert "**无风险基准利率**: 该项数据缺失" in text2
+
+    def test_price_tech_no_hardcoded_chip_trapped_or_fake_defaults(self):
+        ctx = {
+            "bars_lines": ["2026-12-25 10.00 10.50 9.80 10.20 1000"],
+            "latest_close": 10.20, "bars_count": 1,
+            "ret_5d": 1.0, "ret_10d": 2.0, "ret_20d": 3.0, "ret_60d": 4.0,
+            "high_52w": 10.50, "low_52w": 9.80, "avg_vol_20d": 1000,
+            "tech_series": {}, "technical": {},
+            "chip": {"chipProfitRate": "99.85", "chipAvgCost": "9.50"},
+            "quote": {},  # turnover_rate / volume_ratio 均缺失
+        }
+        text = "\n".join(cs._md_price_tech(ctx))
+        assert "71.06" not in text
+        assert "99.85%（约 0.15% 筹码处于被套或微亏状态）" in text
+        assert "- turnover_rate: （未取到）" in text
+        assert "- volume_ratio: （未取到）" in text
+        assert "完整序列共 1 根" in text
+        assert "共 260 根" not in text
+
+    def test_price_tech_missing_chip_profit_rate_omits_trapped_note(self):
+        ctx = {
+            "bars_lines": [], "latest_close": None, "bars_count": 0,
+            "ret_5d": None, "ret_10d": None, "ret_20d": None, "ret_60d": None,
+            "high_52w": None, "low_52w": None, "avg_vol_20d": None,
+            "tech_series": {}, "technical": {}, "chip": {}, "quote": {},
+        }
+        text = "\n".join(cs._md_price_tech(ctx))
+        assert "- **获利盘比例 (chipProfitRate)**: （未取到）" in text
+        assert "被套" not in text
