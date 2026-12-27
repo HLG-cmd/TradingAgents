@@ -535,7 +535,7 @@ def _bucket_max_pe(bucket: str) -> float | None:
 
 def _needs_us_deep_audit(m: StockMetrics) -> bool:
     """数学无损初筛：仅跳过必败于 Layer-1 或双轨硬上限的标的，确保零漏选且深检提速。"""
-    bucket = classify_sector_bucket(m.sector, m.industry, m.name)
+    bucket = classify_sector_bucket(m.sector, m.industry, m.name, m.ticker)
     if m.market_cap is not None and m.market_cap < MIN_CAP_US_USD:
         return False
     if (m.pb is not None and m.pb <= 0) or (m.debt_equity_pct is not None and m.debt_equity_pct < 0):
@@ -1449,7 +1449,7 @@ def _needs_cn_deep_audit(m: StockMetrics) -> bool:
         return False
     if m.pb is not None and m.pb <= 0:
         return False
-    bucket = classify_sector_bucket(m.sector, m.industry, m.name)
+    bucket = classify_sector_bucket(m.sector, m.industry, m.name, m.ticker)
     if bucket == "reit":
         return (m.div_yield_pct or 0.0) >= REIT_MIN_DIV_PCT
     max_pe = _bucket_max_pe(bucket)
@@ -1467,7 +1467,7 @@ def _select_cn_deep_subset(fast_items: list[StockMetrics], deep_limit: int) -> l
         return eligible
     half = deep_limit // 2
     garp_cand = sorted(
-        [m for m in eligible if classify_sector_bucket(m.sector, m.industry, m.name) == "core"],
+        [m for m in eligible if classify_sector_bucket(m.sector, m.industry, m.name, m.ticker) == "core"],
         key=lambda x: abs((x.pe_ttm or 25.0) - 18.0),
     )
     val_cand = sorted(

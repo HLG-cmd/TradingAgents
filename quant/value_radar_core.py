@@ -83,7 +83,8 @@ _REIT_KEYS = (
 _CYCLICAL_KEYS = (
     "energy", "oil", "gas", "coal", "mining", "metal", "steel", "chemical",
     "shipping", "marine", "real estate", "basic materials", "commodity",
-    "shipbuilding", "heavy machinery",
+    "shipbuilding", "heavy machinery", "airlines", "residential construction",
+    "homebuilding", "solar", "data storage", "semiconductor memory",
     "石油", "石化", "煤炭", "有色", "钢铁", "化工", "基础化工", "航运",
     "港口", "船舶", "造船", "海工", "工程机械", "重工", "房地产",
     "建筑材料", "水泥", "农林牧渔", "养殖",
@@ -220,11 +221,22 @@ class RadarOutput:
     notes: list[str] = field(default_factory=list)
 
 
-_CYCLICAL_NAME_KEYS = ("船舶", "造船", "海工", "重工", "航运", "铝业", "煤业", "矿业", "钢铁")
+_CYCLICAL_TICKERS = frozenset({
+    "SNDK", "MU", "WDC", "STX", "UAL", "DAL", "AAL", "LUV",
+    "600295.SS", "601919.SS",
+})
+_CYCLICAL_NAME_KEYS = (
+    "船舶", "造船", "海工", "重工", "航运", "海运", "海控", "远洋",
+    "铝业", "铜业", "锡业", "锂业", "金业", "稀土", "硅业",
+    "煤业", "矿业", "钢铁", "特钢", "化肥", "石化", "航空",
+    "sandisk", "micron", "western digital", "seagate", "airlines", "airline",
+)
 
 
-def classify_sector_bucket(sector: str, industry: str, name: str = "") -> str:
-    """将中英文行业名归类为 `reit` / `financial` / `cyclical` / `core`（纯函数；`sector+industry` 优先）。"""
+def classify_sector_bucket(sector: str, industry: str, name: str = "", ticker: str = "") -> str:
+    """将中英文行业名归类为 `reit` / `financial` / `cyclical` / `core`（纯函数；代码覆写 + `sector+industry` 优先）。"""
+    if ticker and ticker.strip().upper() in _CYCLICAL_TICKERS:
+        return "cyclical"
     blob = f"{sector or ''} {industry or ''}".lower()
     if any(k in blob for k in _REIT_KEYS):
         return "reit"
@@ -232,7 +244,8 @@ def classify_sector_bucket(sector: str, industry: str, name: str = "") -> str:
         return "financial"
     if any(k in blob for k in _CYCLICAL_KEYS):
         return "cyclical"
-    if name and any(k in name for k in _CYCLICAL_NAME_KEYS):
+    name_low = (name or "").lower()
+    if name_low and any(k in name_low for k in _CYCLICAL_NAME_KEYS):
         return "cyclical"
     return "core"
 
@@ -358,6 +371,17 @@ def _check_cyclical_peak_traps(m: StockMetrics, bucket: str, pe_eff: float | Non
     ):
         fails.append(
             f"强周期盈利爆发顶(3年净利CAGR={m.ni_cagr3_pct:.1f}%≥{CYCLICAL_SURGE_CAGR_PCT:.0f}%但ROIC偏低)"
+        )
+    elif (
+        pe_eff < CYCLICAL_PEAK_LOW_PE
+        and m.roe_med_5y_pct is None
+        and m.roe_pct is not None
+        and m.roe_pct >= 50.0
+        and m.drawdown_52w_pct is not None
+        and m.drawdown_52w_pct <= -40.0
+    ):
+        fails.append(
+            f"极端单期暴利低PE陷阱(缺5年ROE中枢、PE={pe_eff:.1f}x、ROE={m.roe_pct:.1f}%且较52周高点回撤{m.drawdown_52w_pct:.1f}%)"
         )
 
 
@@ -645,7 +669,7 @@ def evaluate_candidate(
     us_rf_yield_pct: float | None = None,
 ) -> EvaluationRow:
     """对单只标的执行完整四层排雷 + 铁律 62 门控（纯函数）。"""
-    bucket = classify_sector_bucket(m.sector, m.industry, m.name)
+    bucket = classify_sector_bucket(m.sector, m.industry, m.name, m.ticker)
     sec_key = (m.market, (m.sector or m.industry or "未分类").strip() or "未分类")
     smed = sector_meds.get(sec_key, {})
     rf = cn_rf_yield_pct if m.market == "CN" else us_rf_yield_pct

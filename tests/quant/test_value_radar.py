@@ -910,3 +910,35 @@ class TestValueRadarEtfTrack:
         vdata._save_cn_finance_cache("2026-12-26", {"sz000651": rec})
         assert not old_q.exists()
         assert "sz000651" in vdata._load_cn_finance_cache("2026-12-26")
+
+    def test_memory_airlines_homebuilders_solar_classified_cyclical_and_spinoff_peak_blocked(self):
+        """存储(SNDK/MU)、航空(UAL/DAL)、美股建商(DHI)、光伏(FSLR)与航运铜业须划入强周期；分拆次新暴利顶须拦截。"""
+        assert core.classify_sector_bucket("Technology", "Computer Hardware", "Sandisk Corporation", "SNDK") == "cyclical"
+        assert core.classify_sector_bucket("", "", "United Airlines Holdings, Inc.", "UAL") == "cyclical"
+        assert core.classify_sector_bucket("Industrials", "Airlines", "Delta Air Lines", "DAL") == "cyclical"
+        assert core.classify_sector_bucket("Consumer Cyclical", "Residential Construction", "D.R. Horton", "DHI") == "cyclical"
+        assert core.classify_sector_bucket("Technology", "Solar", "First Solar", "FSLR") == "cyclical"
+        assert core.classify_sector_bucket("交通运输", "交通运输", "中远海控", "601919.SS") == "cyclical"
+        assert core.classify_sector_bucket("", "", "北方铜业", "000737.SZ") == "cyclical"
+        assert core.classify_sector_bucket("", "", "鄂尔多斯", "600295.SS") == "cyclical"
+        # 军工/芯片非存储不得误伤
+        assert core.classify_sector_bucket("Industrials", "Aerospace & Defense", "General Dynamics", "GD") == "core"
+        assert core.classify_sector_bucket("Technology", "Semiconductors", "NVIDIA Corporation", "NVDA") == "core"
+
+        # SNDK（存储周期顶：PE 9.3x / ROE 141% / 缺5Y中枢 / 回撤-70%）必须彻底拦截，不进 GARP 也不进深价值
+        sndk = _good_us_garp(
+            ticker="SNDK", name="Sandisk Corporation", sector="Technology", industry="Computer Hardware",
+            pe_ttm=5.59, pe_norm=9.30, pb=5.56, pb_pct_5y=28.6,
+            roe_pct=141.2, roe_med_5y_pct=None, roic_pct=59.7, net_margin_pct=67.0,
+            fcf_yield_pct=11.55, drawdown_52w_pct=-70.0,
+        )
+        # 任意未收录分拆次新股（缺 5Y ROE 中枢 + PE<10 + ROE>=50% + 回撤<=-40%）同样触发极端暴利顶拦截
+        spinoff = _good_us_garp(
+            ticker="NEWCO", name="New SpinCo", sector="Technology", industry="Electronic Components",
+            pe_ttm=8.0, pe_norm=8.0, roe_pct=65.0, roe_med_5y_pct=None, drawdown_52w_pct=-48.0,
+        )
+        out = core.run_radar_funnel([sndk, spinoff], as_of="2026-12-26")
+        assert not out.garp_rows and not out.value_rows
+        rej = {r.ticker: "；".join(r.garp_reasons) for r in out.rejected_rows}
+        assert "周期盈利顶点陷阱" in rej["SNDK"]
+        assert "极端单期暴利低PE陷阱" in rej["NEWCO"]
