@@ -430,3 +430,88 @@ def test_technical_returns_none_when_history_too_short():
     short = pd.DataFrame({"Date": pd.bdate_range("2026-08-01", periods=10),
                           "Close": range(10), "Volume": [1] * 10})
     assert se._technical_from_frame(short) is None
+
+
+# ── P1 #2/#3/#4 回归护栏：负权益记0 / partial weights 自动归一 / 亏损不回退 forwardPE / 失败留痕 ──
+
+@pytest.mark.unit
+def test_negative_debt_to_equity_scores_zero_while_missing_stays_neutral():
+    rows = [
+        {"Ticker": "ZERO_DEBT", "debt_to_equity": 0.0},
+        {"Ticker": "LOW_DEBT", "debt_to_equity": 20.0},
+        {"Ticker": "HIGH_DEBT", "debt_to_equity": 200.0},
+        {"Ticker": "NEG_EQ", "debt_to_equity": -50.0},
+        {"Ticker": "NA_DEBT", "debt_to_equity": None},
+    ]
+    out = se._score(_raw(rows)).set_index("Ticker")
+    assert out.loc["NEG_EQ", "lowdebt_rank"] == 0.0
+    assert out.loc["NA_DEBT", "lowdebt_rank"] == 50.0
+    assert out.loc["ZERO_DEBT", "lowdebt_rank"] == 100.0
+    assert out.loc["ZERO_DEBT", "lowdebt_rank"] > out.loc["LOW_DEBT", "lowdebt_rank"] > out.loc["HIGH_DEBT", "lowdebt_rank"]
+
+
+@pytest.mark.unit
+def test_partial_weights_override_merges_and_normalizes_without_keyerror():
+    raw = _raw([
+        {"Ticker": "A", "roe": 0.4, "margin": 0.4, "rev_growth": 0.3, "mom60": -30.0},
+        {"Ticker": "B", "roe": 0.05, "margin": 0.05, "rev_growth": 0.05, "mom60": 80.0},
+    ])
+    scored = se._score(raw, {"trend": 0.0})
+    assert not scored["综合量化分"].isna().any()
+    w = se._resolve_weights({"trend": 0.0})
+    assert w["trend"] == 0.0
+    assert sum(w.values()) == pytest.approx(1.0, abs=1e-9)
+    with pytest.raises(ValueError):
+        se._resolve_weights({"unknown_key": 0.5})
+    with pytest.raises(ValueError):
+        se._resolve_weights({"trend": -0.1})
+    with pytest.raises(ValueError):
+        se._resolve_weights({"quality": 0.0, "value": 0.0, "growth": 0.0, "trend": 0.0})
+
+
+@pytest.mark.unit
+def test_fetch_fundamental_retries_once_and_never_replaces_negative_trailing_pe(monkeypatch):
+    calls = {"n": 0}
+
+    class _FlakyTicker:
+        def __init__(self, tk):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("transient 429")
+            self.info = {
+                "trailingPE": -12.5,
+                "forwardPE": 18.0,
+                "returnOnEquity": 0.15,
+                "profitMargins": 0.10,
+                "revenueGrowth": 0.20,
+                "debtToEquity": 40.0,
+            }
+
+    monkeypatch.setattr(se.yf, "Ticker", _FlakyTicker)
+    monkeypatch.setattr(se.time, "sleep", lambda _: None)
+    _tk, data, err = se._fetch_fundamental("LOSSCO")
+    assert calls["n"] == 2
+    assert err is None
+    assert data["pe"] == -12.5
+    assert data["fwd_pe"] == 18.0
+
+
+@pytest.mark.unit
+def test_fundamental_failure_recorded_and_empty_return_details_is_dict(tmp_path, monkeypatch):
+    monkeypatch.setattr(se, "_maybe_cache_path", lambda *a, **k: tmp_path / "c.json")
+    # 1) 空列表 + return_details=True 必须返回 dict，不得崩溃
+    empty_res = se.run_quant_screening([], return_details=True)
+    assert isinstance(empty_res, dict) and empty_res["full_df"].empty
+
+    # 2) 行情成功但基本面失败 ⇒ 标的保留在榜单，但必须记入 failed_records 与 metadata.fundamentals_failed
+    bars = pd.DataFrame({
+        "Date": pd.bdate_range("2025-01-01", periods=220),
+        "Close": [100.0 + i * 0.1 for i in range(220)],
+        "Volume": [1_000_000] * 220,
+    })
+    monkeypatch.setattr(se, "_fetch_price", lambda tk, d: (tk, bars, None))
+    monkeypatch.setattr(se, "_fetch_fundamental", lambda tk: (tk, {}, "基本面取数失败 RuntimeError: boom"))
+    res = se.run_quant_screening(["AAA"], pool_name="t", force_refresh=True, return_details=True)
+    assert len(res["full_df"]) == 1
+    assert res["metadata"]["fundamentals_failed"] == 1
+    assert any(r["ticker"] == "AAA" and r.get("stage") == "fundamentals" for r in res["failed_records"])

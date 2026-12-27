@@ -95,7 +95,7 @@ def _stage_one(pool_key: str | None, tickers: list[str], top: int):
             f"{str(row.get('PE', 'N/A')):>8}{str(row.get('ROE%', 'N/A')):>8}{row['60日涨幅%']:>8.1f}%"
         )
 
-    failed = getattr(df, "failed_records", [])
+    failed = df.attrs.get("failed_records", [])
     if failed:
         print(f"\n⚠️ 共有 {len(failed)} 只标的因数据缺失/退市被安全剔除 (如 {', '.join([f['ticker'] for f in failed[:5]])})")
 

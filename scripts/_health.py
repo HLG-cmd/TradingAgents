@@ -733,7 +733,14 @@ BASELINE_K = "not DeepSeekLive"
 # 2026-12-26（第二十五笔）：2006 → 2026（A股+美股双引擎·双轨优质低估排雷选股雷达，+20 项）：
 #   · `tests/quant/test_value_radar.py` +20（四层排雷漏斗/假便宜与周期顶点拦截/铁律62右侧门控/
 #     westock+同花顺+EDGAR+收益质量适配器/系统代理同步与空缓存保护/交互HTML与UTF-8-SIG CSV导出）。
-BASELINE_PASSED = 2026
+# 2026-12-26（第二十六笔）：2026 → 2050（选股子系统 P0/P1/P2 + 16 项金融/工程缺陷全面修复 + 中美 ETF 雷达与大池全量深检，+24 项）：
+#   · `tests/quant/test_value_radar.py` +20（美股 ST 零误杀/未深检分流 pending 与格力高股息优先/高 ROIC 零误杀/
+#     US 缓存键含 deep_limit/高失败率拒固化缓存/pe_norm 不混 forwardPE/EDGAR 5Y_PB+5Y_ROE+3Y净利CAGR+ROIC/
+#     A股 5Y_ROE 中枢+船舶爆发顶拦截+finance 批量重试/EQ 真实 FCF+OCF 覆写/净利下滑禁假 PEG/REIT 豁免 GAAP PE/
+#     金融禁 FCF 与展示置空/未分类与不足 3 家不贴行业折价/中美 ETF 排雷漏斗+QDII 高溢价拦截+美股宽基债基REIT+HTML/CSV）；
+#   · `tests/quant/test_screener_engine.py` +4（负权益 D/E 记 0/局部 weights 自动归一与非法校验/
+#     .info 重试与亏损不退 forwardPE/基本面失败入 failed_records 与空池 return_details 返回 dict）。
+BASELINE_PASSED = 2051
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

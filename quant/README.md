@@ -7,11 +7,16 @@
 
 | 文件 | 作用 | 角色 |
 |---|---|---|
-| `screener_engine.py` | 多因子打分与量化筛选引擎 | **库**（被上层入口与测试 import） |
+| `value_radar.py` | **主线入口**：A股+美股双引擎·双轨「优质被低估」四层排雷雷达（产交互 HTML + CSV） | 直接运行 |
+| `value_radar_core.py` | 双轨四层排雷纯函数核心（行业中性化、假便宜/周期顶点/无风险利差拦截、铁律 62 门控） | **库**（被 `value_radar.py` 与测试 import） |
+| `value_radar_data.py` | 双市场个股数据适配器（美股 yfinance+EDGAR时点5Y_PB+收益质量 ｜ A股 westock全池快照+同花顺） | **库**（被 `value_radar.py` 与测试 import） |
+| `value_radar_etf.py` | 中美 ETF 排雷核心与双源适配器（A股/跨境 westock+同花顺净值复核 ｜ 美股宽基/行业/红利/债基/黄金/REITs） | **库**（被 `value_radar.py` 与测试 import） |
+| `value_radar_html.py` | 零外部依赖单页交互看板 HTML 与 UTF-8-SIG CSV 导出器 | **库**（被 `value_radar.py` 与测试 import） |
+| `screener_engine.py` | 传统四维多因子打分与量化筛选引擎 | **库**（被上层入口与测试 import） |
 | `stock_pools.py` | 股票池定义与成分拉取（NDX / SP500 / SP1500） | **库**（被选股、回测与指数采集器 import） |
 | `edgar_fundamentals.py` | SEC EDGAR 财报取数（XBRL，含 point-in-time、TTM、多年 CAGR） | **库**（被基本面回测与增长复核 import） |
 | `price_history.py` | 长周期价格历史加载（回测用，可拉到 2000 年） | **库**（被因子与基本面回测 import） |
-| `smart_screener.py` | **入口**：四维 GARP 选股漏斗 + 对抗辩论 | 直接运行 |
+| `smart_screener.py` | **Legacy 入口**：传统四维 GARP 初筛 + 上游付费 LLM 对抗辩论 | 直接运行 |
 | `wb_deep_dive.py` | **入口**：单标的深度尽调 | 直接运行 |
 | `factor_backtest.py` | **入口**：因子逐年稳健性回测（`--watch` 看不重叠双样本 t 检验） | 直接运行 |
 | `fundamental_backtest.py` | **入口**：基本面因子回测（可 `--pool` 换池） | 直接运行 |

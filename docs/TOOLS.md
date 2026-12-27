@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-12-26 08:32
+- 生成时间：2026-12-26 11:46
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -22,12 +22,13 @@
 | `quant/fundamental_backtest.py` | 四因子时点回测 —— 用 SEC EDGAR 重建历史基本面，验证那 80% 的权重。 | ./.venv/Scripts/python.exe quant/fundamental_backtest.py |
 | `quant/price_history.py` | 长周期价格历史（10~20 年）—— 解开长周期回测的硬瓶颈。 | ./.venv/Scripts/python.exe quant/price_history.py |
 | `quant/screener_engine.py` | 多因子量化选股雷达引擎 (Multi-Factor GARP Screener Engine) | ./.venv/Scripts/python.exe quant/screener_engine.py |
-| `quant/smart_screener.py` | Smart Screener v2.0 —— 多因子 GARP 量化选股雷达 + TradingAgents 多智能体对抗终审。 | ./.venv/Scripts/python.exe quant/smart_screener.py |
+| `quant/smart_screener.py` | Smart Screener v2.0（Legacy）—— 多因子 GARP 初筛 + 上游 TradingAgentsGraph 付费 | ./.venv/Scripts/python.exe quant/smart_screener.py |
 | `quant/stats_utils.py` | 量化因子回测统计函数的**唯一定义源**（IC / ICIR / t-stat / 胜率 / 五分位收益差）。 | from quant.stats_utils import spearman, summarize, quintile_spread   （库；被回测脚本 import，不单独运行） |
 | `quant/stock_pools.py` | 美股核心股票池定义与动态获取模块。 | ./.venv/Scripts/python.exe quant/stock_pools.py |
 | `quant/value_radar.py` | A股 + 美股双引擎 · 双轨「优质被低估」排雷选股雷达 CLI。 | ./.venv/Scripts/python.exe quant/value_radar.py --market both |
 | `quant/value_radar_core.py` | 双市场·双轨「优质被低估」四层排雷核心引擎（纯函数，零网络 IO）。 | from quant.value_radar_core import StockMetrics, run_radar_funnel   （库；由 quant/value_radar.py 调用） |
 | `quant/value_radar_data.py` | 双引擎选股数据适配器（美股 yfinance+EDGAR+收益质量 ｜ A股 westock+同花顺）。 | from quant.value_radar_data import fetch_us_metrics, fetch_cn_metrics   （库；由 quant/value_radar.py 调用） |
+| `quant/value_radar_etf.py` | A 股与跨境 ETF 排雷与估值雷达（核心纯函数 + westock/同花顺双源适配器）。 | from quant.value_radar_etf import fetch_cn_etf_metrics, run_etf_funnel   （库；由 quant/value_radar.py 调用） |
 | `quant/value_radar_html.py` | 双市场·双轨「优质被低估」选股看板：自包含单页交互 HTML + UTF-8-SIG CSV 导出器。 | from quant.value_radar_html import render_radar_html, export_radar_csvs   （库；由 quant/value_radar.py 调用） |
 | `quant/wb_deep_dive.py` | 零成本深度投研流水线 —— 一站式自动化入口。 | ./.venv/Scripts/python.exe quant/wb_deep_dive.py |
 | `scripts/_settlement.py` | 历史决策回溯结算工具（吸收上游 TauricResearch v0.6.0 settlement 思想） | ./.venv/Scripts/python.exe scripts/_settlement.py |
@@ -68,7 +69,6 @@
 | `wb_analysis/_role_prompt.py` | 生成单个角色的**完整提示词** —— 用于跨平台、跨会话的子智能体拆分。 | ./.venv/Scripts/python.exe wb_analysis/_role_prompt.py 0700.HK 2026-10-16 bull [--out prompt.md] |
 | `wb_analysis/_rv_and_adjust_probe.py` | GOOG 已实现波动率（RV）与「复权价 vs 未调整价」诊断。 | ./.venv/Scripts/python.exe wb_analysis/_rv_and_adjust_probe.py |
 | `wb_analysis/_screen_pool.py` | 任意股票池的四维量化筛选 + 「高成长 x 低估值」交叉筛选。 | ./.venv/Scripts/python.exe wb_analysis/_screen_pool.py |
-| `wb_analysis/_screen_sp500_full.py` | SP500 全量（503）四维量化筛选 + 「高成长 x 低估值」交叉筛选。 | ./.venv/Scripts/python.exe wb_analysis/_screen_sp500_full.py |
 | `wb_analysis/_sec_filings.py` | SEC EDGAR 最新官方财报与业绩公告抓取器（`8-K Item 2.02` / `10-Q` / `10-K` / `8-K It | ./.venv/Scripts/python.exe wb_analysis/_sec_filings.py NVDA 2026-11-17 |
 | `wb_analysis/_sec_form4.py` | SEC EDGAR Form 4 内部人交易兜底读取（yfinance `insider_transactions` 返回空时）。 | from wb_analysis._sec_form4 import fetch_form4_csv, parse_form4_xml |
 | `wb_analysis/_selfcalc_valuation.py` | 自算 point-in-time 估值 —— 独立于 vendor 实时快照的第二条估值通道。 | from wb_analysis import _selfcalc_valuation as sv; sv.selfcalc("AVGO", "2026-09-25") |

@@ -1,12 +1,28 @@
 # 量化选股雷达 — 架构、局限与维护手册
 
-> 描述 `screener_engine.py` / `smart_screener.py` / `wb_deep_dive.py` /
-> `factor_backtest.py` 的设计、**能力边界**与**维护节奏**。
-> 最后更新：2026-09-16
+> 描述 `value_radar*.py`（双市场双轨排雷雷达）与 `screener_engine.py` / `smart_screener.py` / `wb_deep_dive.py` /
+> `factor_backtest.py`（传统多因子打分与回测）的设计、**分工**、**能力边界**与**维护节奏**。
+> 最后更新：2026-12-26
 
 ---
 
-## 1. 这套东西是什么
+## 0. 两条选股路线的定位与分工（先选对入口，避免榜单互搏）
+
+| 路线 | 入口 | 定位与核心机制 | 适用场景 |
+|---|---|---|---|
+| **主线：双市场·双轨排雷雷达** | `quant/value_radar.py` | **排雷漏斗（非算命打分）**：覆盖 A 股（westock 全池批量快照 + 同花顺交叉核验）与美股（yfinance + SEC EDGAR 时点 + `_verify_earnings_quality`）；行业中性化、区分 GARP（非周期）与高息深价值（全行业）、硬拦截假便宜/周期顶点/无风险倒挂，并叠加铁律 62 右侧门控输出交互 HTML + CSV | **日常找「优质被低估」候选**，随后对幸存股启动 12 角色深度投研 |
+| **传统：美股四维多因子打分** | `quant/wb_deep_dive.py` / `wb_analysis/_screen_pool.py` / `quant/smart_screener.py`（Legacy） | 美股单市场截面百分位打分（`screener_engine.py`，不做行业中性化、使用 yfinance 当前快照）；`smart_screener.py` 第二阶段仍接上游付费 `TradingAgentsGraph`（已标 Legacy，日常建议加 `--skip-agent` 仅作对照） | 历史对比、多因子截面实验、因子回测对照 |
+
+```bash
+# ★ 推荐主线：A股 + 美股双轨四层排雷，产出交互 HTML + UTF-8-SIG CSV（落盘 reports/_datasets/）
+./.venv/Scripts/python.exe quant/value_radar.py --market both
+./.venv/Scripts/python.exe quant/value_radar.py --market cn --cn-pool hs300 --deep-limit 0
+./.venv/Scripts/python.exe quant/value_radar.py --market us --us-pool nasdaq --deep-limit 0
+```
+
+---
+
+## 1. 传统多因子漏斗是什么（`screener_engine` 体系）
 
 两阶段漏斗：先用多因子把全池压成少量候选，再对候选深度分析。
 
@@ -257,9 +273,15 @@ df = run_quant_screening(tickers, weights={
 
 | 文件 | 作用 |
 |---|---|
-| `screener_engine.py` | 多因子打分 + 数据获取（`FACTOR_WEIGHTS` / `FACTOR_VALIDATION` 在此） |
-| `smart_screener.py` | 交互式/CLI 入口，可接付费 LLM 终审 |
-| `wb_deep_dive.py` | 零成本入口：初筛 + 采证 |
+| `value_radar.py` | **主线入口**：A股+美股双引擎·双轨「优质被低估」四层排雷雷达 CLI（产交互 HTML + CSV + 12 角色深研命令） |
+| `value_radar_core.py` | 双轨四层排雷纯函数核心（行业中性化、假便宜/周期顶点/无风险利差闸门、铁律 62 门控） |
+| `value_radar_data.py` | 双市场个股数据适配器（美股 yfinance+EDGAR时点5Y_PB+收益质量 ｜ A股 westock全池批量快照+同花顺复核） |
+| `value_radar_etf.py` | 中美 ETF 排雷核心与双源适配器（A股/跨境 westock+同花顺净值防溢价 + 美股宽基/行业/红利/美债/黄金/REITs） |
+| `value_radar_html.py` | 零外部依赖单页交互看板 HTML + UTF-8-SIG CSV 导出器（含个股与 ETF 分页及独立 CSV） |
+| `screener_engine.py` | 传统四维多因子打分 + 数据获取（`FACTOR_WEIGHTS` / `FACTOR_VALIDATION` 在此；支持 `weights={"trend": 0.0}` 局部覆盖自动归一） |
+| `smart_screener.py` | **Legacy** 交互式/CLI 入口，第二阶段仍接上游付费 LLM 终审（日常建议 `--skip-agent` 或改用 `value_radar.py`） |
+| `wb_deep_dive.py` | 零成本入口：传统初筛 + 美股采证 |
+| `wb_analysis/_screen_pool.py` | 美股指数全量（nasdaq / sp500 / sp1500）高成长×低估值交叉筛选与失真护栏统一入口 |
 | `factor_backtest.py` | 价格类因子回测与衰减监测（`--watch`） |
 | `fundamental_backtest.py` | 基本面类因子时点回测（EDGAR，`--watch`） |
 | `edgar_fundamentals.py` | SEC EDGAR 时点基本面（历史 PE/ROE/净利率/增速） |

@@ -1,7 +1,12 @@
 # lifecycle: reusable
 # created: 2026-09-23
 # usage: ./.venv/Scripts/python.exe quant/smart_screener.py
-"""Smart Screener v2.0 —— 多因子 GARP 量化选股雷达 + TradingAgents 多智能体对抗终审。"""
+"""Smart Screener v2.0（Legacy）—— 多因子 GARP 初筛 + 上游 TradingAgentsGraph 付费 LLM 终审。
+
+说明：本项目主线已转为「零付费 LLM API + 12 角色协同推理」；选股排雷请优先使用
+`quant/value_radar.py`（A股+美股双轨四层排雷漏斗），或使用本脚本 `--skip-agent`
+仅做传统多因子初筛对照。
+"""
 from __future__ import annotations
 
 import argparse

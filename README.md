@@ -189,7 +189,11 @@ A 股/港股取该市场交易日。盘中采集会拿到半日快照，采集�
     可选接入层：为 A 股个股与 A 股/跨境 ETF 生成 `.ths.md` 补充包并提供 `westock` 核心通道灾备；
     凭据仅走本地 `.env` 的 `HITHINK_FINANCE_API_KEY`（未配自动跳过）。
 - `reports/` —— 渲染产出的报告树，按 `reports/<TICKER>/<TICKER>_<时间戳>/` 组织。
-- `quant/` —— 量化引擎（选股漏斗 / 因子回测 / 财报取数 / 价格历史），详见 `docs/SCREENER.md`。
+- `quant/` —— 量化引擎，分为两条定位清晰的子线（详见 [`docs/SCREENER.md`](docs/SCREENER.md)）：
+  · **主线选股排雷雷达**（`value_radar.py` / `value_radar_core.py` / `value_radar_data.py` / `value_radar_etf.py` / `value_radar_html.py`）：
+    A 股（默认沪深300+四预设合并）+ 美股（默认标普500全量）全量不截断深检，覆盖 GARP + 高息深价值 + **中美 ETF** 三轨排雷漏斗，结合行业中性化估值、收益质量/扣非穿透、QDII 净值折溢价防踩踏与铁律 62 右侧门控，直接产出零依赖交互 HTML 看板、CSV 与一键 12 角色采证命令；
+  · **传统四维多因子与回测库**（`screener_engine.py` / `wb_deep_dive.py` / `factor_backtest.py` / `fundamental_backtest.py` / `edgar_fundamentals.py` / `price_history.py` / `stock_pools.py`）：
+    供美股截面因子对照、时点回测与衰减监测；`smart_screener.py` 的第二阶段仍保留上游 `TradingAgentsGraph` 付费 LLM 路径（标为 legacy，日常请走 `value_radar.py` 或 12 角色零费流水线）。
 - `tradingagents/` —— 上游原始 LLM agent 框架包。本项目已弃用其自动分析链路，仅作依赖 / 参考保留。
 - `docs/RULES.md` —— **工程铁律全文**（时点闸门、双口径计算、SEC 原值核验等；条数以文档自报为准）。
   ★ 开工前先读它，**只读索引会丢细节**。

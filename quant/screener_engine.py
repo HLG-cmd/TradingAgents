@@ -44,6 +44,7 @@ if hasattr(sys.stderr, "reconfigure"):
 import hashlib
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -60,7 +61,7 @@ CACHE_DIR = Path(os.path.expanduser("~")) / ".tradingagents" / "cache"
 # ⚠️ 缓存 schema 版本。**改动缓存 payload 的结构（增删 metadata 字段等）时必须 +1**，
 #    否则当天已存在的缓存会以旧结构被读回，下游按新结构取值就会 KeyError。
 #    读取时版本不匹配一律视为未命中并重新拉取，宁可多花一次数据成本。
-CACHE_SCHEMA_VERSION = 2
+CACHE_SCHEMA_VERSION = 3
 
 # 实测最优并发度：5 路既在 Yahoo 限流阈值内，又比单线程快 10 倍
 MAX_WORKERS = 5
@@ -202,6 +203,24 @@ FACTOR_VALIDATION = {
 }
 
 
+def _resolve_weights(weights: dict | None) -> dict[str, float]:
+    """解析并校验四维因子权重：支持局部覆盖（如 `{"trend": 0.0}`）并自动归一至和为 1。"""
+    if weights is None:
+        return dict(FACTOR_WEIGHTS)
+    unknown = set(weights) - set(FACTOR_WEIGHTS)
+    if unknown:
+        raise ValueError(f"未知因子权重键: {sorted(unknown)}")
+    merged = {**FACTOR_WEIGHTS, **{k: float(v) for k, v in weights.items()}}
+    if any(v < 0 for v in merged.values()):
+        raise ValueError(f"因子权重不得为负: {merged}")
+    total = sum(merged.values())
+    if total <= 0:
+        raise ValueError(f"因子权重总和必须大于 0: {merged}")
+    if abs(total - 1.0) > 1e-9:
+        merged = {k: v / total for k, v in merged.items()}
+    return merged
+
+
 def _is_significant(entry: dict) -> bool:
     """|t| >= 2 才算显著。缺 t 值视为不显著（宁可低估自己）。"""
     t_val = entry.get("t")
@@ -214,14 +233,14 @@ def insignificant_weight_share(weights: dict | None = None) -> float:
     为什么不是「未经验证」：四个因子现在都已回测过，区别只在于**显不显著**。
     旧的「未验证占比」会把「已验证无效」误报成「还没验证」。
     """
-    w = FACTOR_WEIGHTS if weights is None else weights
+    w = _resolve_weights(weights)
     return round(sum(v for k, v in w.items()
                      if not _is_significant(FACTOR_VALIDATION.get(k, {}))), 4)
 
 
 def validation_summary(weights: dict | None = None) -> dict:
     """给下游报告用的验证状态摘要。"""
-    w = FACTOR_WEIGHTS if weights is None else weights
+    w = _resolve_weights(weights)
     share = insignificant_weight_share(w)
     return {
         "insignificant_weight_share": share,
@@ -302,11 +321,22 @@ def _fetch_price(ticker: str, date_str: str) -> tuple[str, pd.DataFrame | None, 
 
 
 def _fetch_fundamental(ticker: str) -> tuple[str, dict, str | None]:
-    """单只标的的核心财务指标。"""
-    try:
-        info = yf.Ticker(ticker).info or {}
-    except Exception as exc:  # noqa: BLE001
-        return ticker, {}, f"基本面取数失败 {type(exc).__name__}: {str(exc)[:60]}"
+    """单只标的的核心财务指标（含 1 次 `.info` 轻量重试；不拿 forwardPE 掩盖亏损 trailingPE）。"""
+    info: dict = {}
+    last_err: str | None = None
+    for attempt in range(2):
+        try:
+            info = yf.Ticker(ticker).info or {}
+            if info:
+                last_err = None
+                break
+            last_err = "基本面快照为空(.info返回空)"
+        except Exception as exc:  # noqa: BLE001
+            last_err = f"基本面取数失败 {type(exc).__name__}: {str(exc)[:60]}"
+        if attempt == 0:
+            time.sleep(0.4)
+    if not info:
+        return ticker, {}, last_err or "基本面快照为空"
 
     def _num(key):
         v = info.get(key)
@@ -316,12 +346,8 @@ def _fetch_fundamental(ticker: str) -> tuple[str, dict, str | None]:
             return None
         return None if (fv != fv or np.isinf(fv)) else fv   # 过滤 NaN / inf
 
-    pe = _num("trailingPE")
-    if pe is None or pe <= 0:
-        pe = _num("forwardPE")
-
     return ticker, {
-        "pe": pe,
+        "pe": _num("trailingPE"),
         "roe": _num("returnOnEquity"),
         "margin": _num("profitMargins"),
         "rev_growth": _num("revenueGrowth"),
@@ -418,7 +444,7 @@ def _composite(df: pd.DataFrame, weights: dict | None = None) -> pd.Series:
     抽成独立函数是为了让「新鲜计算」与「缓存读取」两条路径共用同一套合成逻辑 ——
     否则缓存里的综合分会是用旧权重算好的，改了 ``weights`` 也读不出来。
     """
-    w = dict(FACTOR_WEIGHTS if weights is None else weights)
+    w = _resolve_weights(weights)
     return (
         df["quality_score"] * w["quality"]
         + df["val_score"] * w["value"]
@@ -439,10 +465,11 @@ def _score(raw: pd.DataFrame, weights: dict | None = None) -> pd.DataFrame:
     # 加入负债维度，降低 ROE 与净利率的共线性（实测两者秩相关 +0.725）
     roe_r = out["roe"].rank(pct=True).fillna(0.5) * 100
     mar_r = out["margin"].rank(pct=True).fillna(0.5) * 100
-    # debt_to_equity 越小越好；负值（净资产为负）视为最差
-    dte = out["debt_to_equity"].copy()
-    dte = dte.where(dte > 0)
-    dte_r = dte.rank(pct=True, ascending=False).fillna(0.5) * 100
+    # debt_to_equity 越小越好（0 负债最优）；负值（净资产为负）明确记 0 分，缺失保持中性 50 分
+    dte_raw = out["debt_to_equity"]
+    valid_dte = dte_raw.where(dte_raw >= 0)
+    dte_r = valid_dte.rank(pct=True, ascending=False).fillna(0.5) * 100
+    dte_r = dte_r.where(~(dte_raw < 0), 0.0)
     out["quality_score"] = (
         qw["roe"] * roe_r + qw["margin"] * mar_r + qw["low_debt"] * dte_r
     ).round(1)
@@ -553,14 +580,18 @@ def _assemble_screening_records(
     good: dict[str, pd.DataFrame],
     fund_res: dict[str, tuple],
     failed: dict[str, str],
-) -> list[dict]:
+) -> tuple[list[dict], dict[str, str]]:
     records: list[dict] = []
+    fund_failed: dict[str, str] = {}
     for tk in valid:
         tech = _technical_from_frame(good[tk])
         if tech is None:
             failed[tk] = f"K线不足 {MIN_BARS} 根"
             continue
-        f = fund_res.get(tk, (tk, {}, None))[1] or {}
+        _, f_raw, f_err = fund_res.get(tk, (tk, {}, None))
+        f = f_raw or {}
+        if f_err:
+            fund_failed[tk] = f_err
         records.append({
             "Ticker": tk,
             "Price": tech["Price"],
@@ -574,12 +605,14 @@ def _assemble_screening_records(
             "last_bar": tech["last_bar"],
             "bars": tech["bars"],
             "pe": f.get("pe"),
+            "fwd_pe": f.get("fwd_pe"),
             "roe": f.get("roe"),
             "margin": f.get("margin"),
             "rev_growth": f.get("rev_growth"),
             "debt_to_equity": f.get("debt_to_equity"),
+            "fund_failed": bool(f_err),
         })
-    return records
+    return records, fund_failed
 
 
 def _format_display_columns(out: pd.DataFrame) -> pd.DataFrame:
@@ -612,8 +645,11 @@ def run_quant_screening(
     tickers = [t.strip().upper() for t in tickers if t.strip()]
     if not tickers:
         empty = pd.DataFrame()
+        meta0 = {"scanned": 0, "valid": 0, "failed": 0, "fundamentals_failed": 0}
         empty.attrs["failed_records"] = []
-        empty.attrs["metadata"] = {"scanned": 0, "valid": 0, "failed": 0}
+        empty.attrs["metadata"] = meta0
+        if return_details:
+            return {"top_df": empty, "full_df": empty, "failed_records": [], "metadata": meta0}
         return empty
 
     today = _clock.iso_today()
@@ -631,24 +667,33 @@ def run_quant_screening(
     print(f"[Quant Radar] 行情就绪 {len(valid)}/{len(tickers)}，并发获取基本面...")
 
     fund_res = _concurrent_map(_fetch_fundamental, valid, MAX_WORKERS)
-    records = _assemble_screening_records(valid, good, fund_res, failed)
+    records, fund_failed = _assemble_screening_records(valid, good, fund_res, failed)
     if not records:
         print("[Quant Radar] 未取得任何有效标的！")
         empty = pd.DataFrame()
-        empty.attrs["failed_records"] = [{"ticker": k, "reason": v} for k, v in failed.items()]
-        empty.attrs["metadata"] = {"scanned": len(tickers), "valid": 0, "failed": len(failed)}
+        fail_list = [{"ticker": k, "reason": v} for k, v in sorted(failed.items())]
+        meta_e = {"scanned": len(tickers), "valid": 0, "failed": len(failed), "fundamentals_failed": len(fund_failed)}
+        empty.attrs["failed_records"] = fail_list
+        empty.attrs["metadata"] = meta_e
+        if return_details:
+            return {"top_df": empty, "full_df": empty, "failed_records": fail_list, "metadata": meta_e}
         return empty
 
     out = _format_display_columns(_score(pd.DataFrame(records), weights))
-    failed_records = [{"ticker": k, "reason": v} for k, v in sorted(failed.items())]
+    failed_records = [{"ticker": k, "reason": v, "stage": "price"} for k, v in sorted(failed.items())]
+    failed_records.extend(
+        {"ticker": k, "reason": f"基本面降级(已按中性分保底): {v}", "stage": "fundamentals"}
+        for k, v in sorted(fund_failed.items())
+    )
     meta = {
         "cached": False,
         "date": today,
         "pool": pool_name,
         "scanned": len(tickers),
         "valid": len(out),
-        "failed": len(failed_records),
-        "dropped_pct": round(len(failed_records) / len(tickers) * 100, 1),
+        "failed": len(failed),
+        "fundamentals_failed": len(fund_failed),
+        "dropped_pct": round(len(failed) / len(tickers) * 100, 1),
         "last_bar": sorted({r["last_bar"] for r in records if r["last_bar"]})[-1:],
         "validation": validation_summary(weights),
     }

@@ -38,8 +38,8 @@
 
 | 类型 | 文件 | 说明 |
 |---|---|---|
-| **库**（被别人 import） | `screener_engine.py` · `stock_pools.py` · `edgar_fundamentals.py` · `price_history.py` | 导入方式 `from quant.xxx import yyy`。⚠️ **引用次数刻意不写** —— 它会漂移且没人记得回来改（见下方 §2.5 的告诫） |
-| **入口脚本**（直接运行） | `smart_screener.py` · `wb_deep_dive.py` · `factor_backtest.py` · `fundamental_backtest.py` · `cleanup_cache.py` | `python quant/xxx.py` |
+| **库**（被别人 import） | `value_radar_core.py` · `value_radar_data.py` · `value_radar_etf.py` · `value_radar_html.py` · `screener_engine.py` · `stock_pools.py` · `edgar_fundamentals.py` · `price_history.py` | 导入方式 `from quant.xxx import yyy`。⚠️ **引用次数刻意不写** —— 它会漂移且没人记得回来改（见下方 §2.5 的告诫） |
+| **入口脚本**（直接运行） | `value_radar.py` · `wb_deep_dive.py` · `smart_screener.py`（Legacy 付费 LLM 路径） · `factor_backtest.py` · `fundamental_backtest.py` · `cleanup_cache.py` | `python quant/xxx.py` |
 
 > **项目根目录现在没有任何 `.py` 文件** —— 看到 `.py` 就知道它在某个包里，不在根目录瞎放。
 

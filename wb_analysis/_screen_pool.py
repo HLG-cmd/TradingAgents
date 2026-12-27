@@ -5,17 +5,14 @@
 
 为什么需要这个脚本
 ------------------
-CLI 的 ``--pool sp500`` 取的是 **硬编码的 ``SP_500_CORE``（99 只人工精选子集）**，
-而 ``stock_pools`` 实际能给出 **503（标普500全量）** 乃至 **1506（标普1500）**。
-两者相差极大，但导出文件名都叫 ``radar_sp500_*``，极易误读。本脚本绕开 CLI，
-直接指定真实宇宙。
+提供美股全量宇宙（`nasdaq` / `sp500` / `sp1500`）四维量化打分 +「高成长 × 低估值」
+交叉筛选 + PB/缩股 ROE 失真护栏；并支持 `--from-csv` 离线复用已有明细。
 
 标的池
 ------
-    nasdaq  -> get_latest_nasdaq_100()   101 只（大盘科技为主）
-    sp500   -> get_latest_sp500()        503 只（大盘）
-    sp1500  -> get_latest_sp1500()      1506 只（大 + 中 + 小盘）
-    custom  -> 配合 --tickers "A,B,C"
+    nasdaq  -> get_latest_nasdaq_100()   约 101 只（大盘科技为主）
+    sp500   -> get_latest_sp500()        约 503 只（大盘全量）
+    sp1500  -> get_latest_sp1500()       约 1506 只（大 + 中 + 小盘）
 
 用法
 ----
@@ -133,9 +130,12 @@ def analyze(full: pd.DataFrame, label: str, source: str) -> None:
         roe = _row_num(r, "roe")
         margin = _row_num(r, "margin")
         rg = _row_num(r, "rev_growth")
+        dte = _row_num(r, "debt_to_equity")
         why = []
         pb = pe * roe if (pe and roe) else None
-        if pb is not None and pb > 10:
+        if (dte is not None and dte < 0) or (pb is not None and pb <= 0):
+            why.append("负净资产（资不抵债/巨额回购缩权益）")
+        elif pb is not None and pb > 10:
             why.append(f"PB≈{pb:.0f}（低 PE 但极贵账面）")
         if roe and margin is not None and roe > 0 and (margin / roe) < 0.5:
             why.append(f"权益缩水（净利率/ROE={margin/roe:.2f}）")
@@ -233,6 +233,9 @@ def main() -> int:
     print(f"[screen] 宇宙 = {label}，{len(pool)} 只")
     res = run_quant_screening(pool, top_n=args.top, pool_name=label, return_details=True)
     full, meta, failed = res["full_df"], res["metadata"], res["failed_records"]
+    if full.empty:
+        print(f"[screen] 未取得有效标的（失败 {len(failed)} 只）")
+        return 1
 
     out_dir = ROOT / "reports" / "_datasets"
     out_dir.mkdir(parents=True, exist_ok=True)

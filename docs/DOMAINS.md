@@ -212,29 +212,21 @@ MU 前瞻/TTM **3.53** ｜ SNDK **3.59** ｜ 000660.KS **2.06**：
 | 列 | 高分含义 | 来源 |
 |---|---|---|
 | `quality_score` | ROE 高 + 净利率高 + 负债低（子权重 0.4/0.4/0.2）| `yf.Ticker().info` |
-| `val_score` | **便宜**（PE 越低分越高，`rank(ascending=False)`）；**亏损或 PE 缺失记 0** | `trailingPE`，缺失时退 `forwardPE` |
+| `val_score` | **便宜**（PE 越低分越高，`rank(ascending=False)`）；**亏损或 PE 缺失记 0** | `trailingPE`（亏损/缺失不再用 `forwardPE` 掩盖；`fwd_pe` 单独列存） |
 | `growth_score` | 营收增速快（`revenueGrowth` 单季同比）| `yf.Ticker().info` |
 | `trend_score` | 动量 + 均线 + RSI 落在区间 | 价格序列（**实测 IC≈0，逐年翻符号**）|
 
 ⇒ **想筛「高成长 + 被低估」不要只看综合分**，要直接对 `growth_score` 与 `val_score` 做交叉筛选
 （综合分曾因 IC≈0 的趋势档被稀释 20%，2026-10-02 起该档已降至 **5%**）。
 
-**可筛宇宙的硬边界**：`--pool` 只有 `{nasdaq, sp500}` ⇒ **只能筛指数成分股**，**不是「全美股」**
-（中概/中小盘/非成分股都不在池内）。要扩池得先解决「全市场基本面来源 + 拉取成本」。
+**可筛宇宙的硬边界**：`--pool` 只有指数成分池（`nasdaq` / `sp500` / `sp500_core`）⇒ **只能筛指数成分股**，**不是「全美股」**
+（中概/中小盘/非成分股都不在池内）。A 股与美股双市场排雷请走 `quant/value_radar.py`。
 
-⚠️⚠️ **`--pool sp500` 实际只筛 99 只，不是 503 只** —— 这是最容易踩的一个坑：
-- `quant/wb_deep_dive.py` 与 `quant/smart_screener.py` 都写死 `SP_500_CORE` =**硬编码的 99 只人工精选子集**
-  （代码注释自述「sp500 保持人工精选核心」，属**有意的设计**，不是 bug）。
-  ⚠️ **刻意不写行号** —— 原文给的是 `wb_deep_dive.py` / `smart_screener.py` 里的**具体行号**，2026-10-10 实测**均已漂移**；
-  要定位请搜符号名 `SP_500_CORE`（行号必漂移，写行号等于埋雷）；
-- 但 `stock_pools.get_latest_sp500()` 能动态同步到 **503 只**（Wikipedia + `ghfast.top` + `stockanalysis.com` 两级备用源）；
-- ⇒ **503 只里有 406 只从未被 `--pool sp500` 筛到**（算式：`503 − (99 − 2) = 406`；
-  减 2 是因为 `SP_500_CORE` 是静态列表、其中 FI / MMC 已不在当日名册内，见下条）；
-- ⇒ 而且导出文件名是 `radar_**sp500**_<date>.csv`、表格标题写「标普500核心」——
-  **名字会让人以为筛了全量**。`pool_key` 与真实池子不一致，是命名缺陷。
-- **绕法**：直接用 `get_latest_sp500()` 调 `run_quant_screening()`，
-  见 `wb_analysis/_screen_sp500_full.py`（本项目为此专门加的全量入口）。
-- 另注：`SP_500_CORE` 是**静态列表，会漂移** —— 实测其中 FI / MMC 已不在当日 503 名册内。
+**标普 500 池口径（已于 2026-10-15 统一）**：
+- `quant/wb_deep_dive.py`、`quant/smart_screener.py` 与 `quant/value_radar.py` 的 `--pool sp500`（或 `--us-pool sp500`）
+  现已统一走 `stock_pools.get_latest_sp500()` 动态同步全量成分（Wikipedia + 两级备用源）；
+- 原静态精选子集已独立命名为 `--pool sp500_core`（`SP_500_CORE` 为静态列表，可能随指数调整小幅漂移，需动态全量请用 `sp500`）；
+- 美股多池高成长×低估值交叉筛选与失真护栏统一入口为 `wb_analysis/_screen_pool.py`（支持 `--pool nasdaq|sp500|sp1500` 与 `--from-csv`；原重复脚本 `_screen_sp500_full.py` 已废弃删除）。
 
 **数据来源分层（容易搞混）**：
 - **实时筛选**（`wb_deep_dive` / `smart_screener`）→ `yf.Ticker().info` **当前快照**，**不读 EDGAR**
