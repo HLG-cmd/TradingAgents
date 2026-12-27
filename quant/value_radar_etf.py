@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +58,7 @@ MAX_ETF_PREMIUM_WARN = 1.5      # 折溢价软警示线（%+）
 MAX_ETF_FEE_WARN = 0.80         # 管理费+托管费偏高警示（%）
 OVERHEAT_PE_PCT = 85.0          # 权益类 ETF 估值过热双高线：PE 分位 >=85% 且 PB 分位 >=80%
 OVERHEAT_PB_PCT = 80.0
-MIN_ETF_ERP_PCT = 4.5           # A股股债性价比锚点：100/PE - 10Y国债 >= 4.5pp
+MIN_ETF_ERP_PCT = 5.0           # A股股债性价比锚点：100/PE - 10Y国债 >= 5.0pp
 MIN_ETF_DIV_PCT = 3.0           # A股红利锚点：股息率 >= 3.0% 且跑赢 10Y 国债 >= 1.2pp
 MIN_ETF_DIV_SPREAD_PP = 1.2
 
@@ -243,10 +243,11 @@ def _evaluate_equity_etf(
     m: EtfMetrics,
     prem: float | None,
     cn_rf: float | None,
+    regime_status: str,
     fails: list[str],
     warns: list[str],
 ) -> tuple[list[str], float, float | None, float | None]:
-    """权益类 ETF（宽基/红利/行业/跨境）估值锚点与过热拦截（纯函数）。"""
+    """权益类 ETF（宽基/红利/行业/跨境）估值锚点与过热拦截（低分位与深度回调合并计 1 锚，防纯跌势基扎堆）。"""
     tags: list[str] = []
     pe = m.pe_ttm if (m.pe_ttm is not None and m.pe_ttm > 0) else None
     pe_pct = m.pe_pct if (m.pe_pct is not None and m.pe_pct > 0) else None
@@ -261,24 +262,29 @@ def _evaluate_equity_etf(
         warns.append(f"PE历史分位偏高({pe_pct:.0f}%，注意追高风险)")
 
     anchors = 0
-    if (pe_pct is not None and pe_pct <= 40.0) or (pb_pct is not None and pb_pct <= 35.0):
-        anchors += 1
+    low_pct = (pe_pct is not None and pe_pct <= 40.0) or (pb_pct is not None and pb_pct <= 35.0)
+    deep_dd = m.drawdown_52w_pct is not None and m.drawdown_52w_pct <= -15.0 and (pe_pct is None or pe_pct <= 55.0)
+    if low_pct:
         tags.append("历史低估分位")
+    if deep_dd:
+        tags.append("深度回调低估")
+    if low_pct or deep_dd:
+        anchors += 1  # 低分位与深度回调同源，合并计 1 个估值锚，须叠加独立确认锚
     if erp is not None and erp >= MIN_ETF_ERP_PCT:
         anchors += 1
         tags.append("高股债性价比")
     if div is not None and div >= MIN_ETF_DIV_PCT and (div_spread is None or div_spread >= MIN_ETF_DIV_SPREAD_PP):
         anchors += 1
         tags.append("高息红利")
-    if m.drawdown_52w_pct is not None and m.drawdown_52w_pct <= -15.0 and (pe_pct is None or pe_pct <= 55.0):
-        anchors += 1
-        tags.append("深度回调低估")
     if prem is not None and prem <= -0.25:
         anchors += 1
         tags.append("折价筹码")
+    if regime_status == BULL_GATE_ALLOW and low_pct:
+        anchors += 1
+        tags.append("右侧低估启动")
 
     if anchors < 2:
-        fails.append(f"ETF低估/配置锚点不足({anchors}<2)")
+        fails.append(f"ETF独立配置锚点不足({anchors}<2，低分位与回调合并计1锚)")
 
     if m.max_dd_3y_pct is not None and m.max_dd_3y_pct <= -40.0:
         warns.append(f"历史3年回撤较深({m.max_dd_3y_pct:.1f}%)")
@@ -302,7 +308,7 @@ def _evaluate_us_equity_etf(
     fails: list[str],
     warns: list[str],
 ) -> tuple[list[str], float, float | None, float | None]:
-    """美股权益/REITs ETF 估值与配置锚点（纯函数；适配美债高利率与无历史PE分位口径）。"""
+    """美股权益/REITs ETF 估值与配置锚点（合并低PE与ERP正溢价为同源估值锚，须叠加独立锚）。"""
     tags: list[str] = []
     pe = m.pe_ttm if (m.pe_ttm is not None and m.pe_ttm > 0) else None
     erp = round((100.0 / pe) - us_rf, 2) if (pe and us_rf is not None) else None
@@ -327,13 +333,15 @@ def _evaluate_us_equity_etf(
         fails.append(f"美股ETF估值偏高(PE={pe:.1f}x>38x且未充分回调)")
 
     anchors = 0
-    if pe is not None and pe <= 20.0:
-        anchors += 1
+    low_pe = pe is not None and pe <= 19.0
+    pos_erp = erp is not None and erp >= 0.8
+    if low_pe:
         tags.append("低PE估值")
-    if erp is not None and erp >= 0.5:
-        anchors += 1
+    if pos_erp:
         tags.append("股债正溢价")
-    if div is not None and div >= 2.2:
+    if low_pe or pos_erp:
+        anchors += 1  # 低PE与正ERP同源，合并计 1 个估值锚
+    if div is not None and div >= 2.5:
         anchors += 1
         tags.append("高股息防御")
     if m.drawdown_52w_pct is not None and m.drawdown_52w_pct <= -10.0:
@@ -342,11 +350,11 @@ def _evaluate_us_equity_etf(
     if prem is not None and prem <= -0.15:
         anchors += 1
         tags.append("折价筹码")
-    elif m.total_fee_pct is not None and m.total_fee_pct <= 0.15 and pe is not None and pe <= 26.0 and regime_status == BULL_GATE_ALLOW:
+    if m.total_fee_pct is not None and m.total_fee_pct <= 0.15 and pe is not None and pe <= 22.0 and regime_status == BULL_GATE_ALLOW:
         anchors += 1
         tags.append("低费趋势龙头")
     if anchors < 2:
-        fails.append(f"美股ETF低估/配置锚点不足({anchors}<2)")
+        fails.append(f"美股ETF独立配置锚点不足({anchors}<2，低PE与ERP合并计1锚)")
     if m.max_dd_3y_pct is not None and m.max_dd_3y_pct <= -35.0:
         warns.append(f"历史3年回撤较深({m.max_dd_3y_pct:.1f}%)")
 
@@ -427,7 +435,7 @@ def evaluate_etf_candidate(
     elif m.market == "US":
         tags, score, erp, div_spread = _evaluate_us_equity_etf(m, prem, us_rf_yield_pct, regime_status, fails, warns)
     else:
-        tags, score, erp, div_spread = _evaluate_equity_etf(m, prem, cn_rf_yield_pct, fails, warns)
+        tags, score, erp, div_spread = _evaluate_equity_etf(m, prem, cn_rf_yield_pct, regime_status, fails, warns)
 
     cmd = (
         f"./.venv/Scripts/python.exe wb_analysis/collect.py {m.ticker}"
@@ -476,6 +484,68 @@ def evaluate_etf_candidate(
     )
 
 
+def _etf_dedup_group(r: EtfEvaluationRow) -> str | None:
+    """将同质 ETF 归入同一去重组（黄金/美债/创业板/REITs 等每组只留更优费率与流动性龙头）。"""
+    nm = (r.name or "").lower()
+    idx = (r.track_index or "").strip().lower()
+    if r.market == "CN":
+        if "黄金" in nm or "au99" in idx:
+            return "CN:gold"
+        if "创业板" in nm or "创业板" in idx:
+            return "CN:chinext"
+        if "纳斯达克" in idx or "纳指" in nm:
+            return "CN:nasdaq100"
+        if idx and idx != "—":
+            return f"CN:idx:{idx}"
+        return None
+    if r.category == "reit":
+        return "US:reit"
+    if "gold" in nm:
+        return "US:gold"
+    if "treasury" in nm or "government" in idx:
+        return "US:treasury"
+    if "aggregate bond" in nm or "tips" in nm:
+        return "US:core_bond"
+    return None
+
+
+def _deduplicate_passed_etfs(
+    passed: list[EtfEvaluationRow],
+) -> tuple[list[EtfEvaluationRow], list[EtfEvaluationRow]]:
+    """同赛道/同指数 ETF 去重：每组仅保留右侧优先 + 更低费率 + 更高分龙头，其余透明转入淘汰表。"""
+    groups: dict[str, list[EtfEvaluationRow]] = {}
+    unique_rows: list[EtfEvaluationRow] = []
+    for r in passed:
+        grp = _etf_dedup_group(r)
+        if grp is None:
+            unique_rows.append(r)
+        else:
+            groups.setdefault(grp, []).append(r)
+
+    dups: list[EtfEvaluationRow] = []
+    for rows in groups.values():
+        rows_sorted = sorted(
+            rows,
+            key=lambda x: (
+                0 if x.regime_status == BULL_GATE_ALLOW else 1,
+                x.total_fee_pct if x.total_fee_pct is not None else 0.99,
+                -x.priority,
+            ),
+        )
+        winner = rows_sorted[0]
+        unique_rows.append(winner)
+        for loser in rows_sorted[1:]:
+            dups.append(
+                replace(
+                    loser,
+                    passed=False,
+                    reasons=(*loser.reasons, f"同类ETF去重(已保留更优费率/龙头 {winner.ticker} {winner.name})"),
+                )
+            )
+    unique_rows.sort(key=lambda r: (0 if r.regime_status == BULL_GATE_ALLOW else 1, -r.priority))
+    return unique_rows, dups
+
+
 def run_etf_funnel(
     items: list[EtfMetrics],
     *,
@@ -484,17 +554,18 @@ def run_etf_funnel(
     universe_size: int | None = None,
     failed_records: list[dict[str, str]] | None = None,
 ) -> EtfRadarResult:
-    """运行中美 ETF 排雷漏斗，按右侧确认优先 + 优先分降序输出。"""
+    """运行中美 ETF 排雷漏斗（含同类低费率去重），按右侧确认优先 + 优先分降序输出。"""
     rows = [
         evaluate_etf_candidate(m, cn_rf_yield_pct=cn_rf_yield_pct, us_rf_yield_pct=us_rf_yield_pct)
         for m in items
     ]
-    passed = sorted(
+    raw_passed = sorted(
         [r for r in rows if r.passed],
         key=lambda r: (0 if r.regime_status == BULL_GATE_ALLOW else 1, -r.priority),
     )
+    passed, dup_rejected = _deduplicate_passed_etfs(raw_passed)
     rejected = sorted(
-        [r for r in rows if not r.passed],
+        [*[r for r in rows if not r.passed], *dup_rejected],
         key=lambda r: (r.market, len(r.reasons), r.ticker),
     )
     return EtfRadarResult(

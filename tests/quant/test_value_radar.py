@@ -178,7 +178,7 @@ class TestValueRadarCoreFunnel:
             _good_us_garp(ticker="MA", name="Mastercard Incorporated"),
             _good_us_garp(ticker="CSCO", name="Cisco Systems, Inc."),
             _good_us_garp(ticker="CRWD", name="CrowdStrike Holdings, Inc."),
-            _good_us_garp(ticker="MS", name="Morgan Stanley", sector="Financial Services", industry="Capital Markets", pe_ttm=9.0, pe_norm=9.0, div_yield_pct=4.8, fcf_yield_pct=6.0),
+            _good_us_garp(ticker="MS", name="Morgan Stanley", sector="Financial Services", industry="Capital Markets", pe_ttm=9.0, pe_norm=9.0, div_yield_pct=6.5, fcf_yield_pct=6.0),
         ]
         cn_st_cases = [
             _good_cn_value(ticker="600101.SS", name="ST测试"),
@@ -254,7 +254,7 @@ class TestValueRadarCoreFunnel:
         # REGN 型厚权益低杠杆（净利率 32% / ROE 15% = 2.13 > 1.8，此前公式反了被误杀）
         regn = _good_us_garp(
             ticker="REGN", sector="Healthcare", industry="Biotechnology",
-            pe_ttm=16.0, pe_norm=16.0, pb=2.8, roe_pct=15.0, roic_pct=13.0,
+            pe_ttm=16.0, pe_norm=16.0, pb=2.8, roe_pct=15.0, roic_pct=14.5,
             net_margin_pct=32.0, debt_assets_pct=18.0, debt_equity_pct=8.0,
             fcf_yield_pct=5.5, rev_cagr3_pct=12.0, ni_cagr3_pct=11.0,
         )
@@ -942,3 +942,125 @@ class TestValueRadarEtfTrack:
         rej = {r.ticker: "；".join(r.garp_reasons) for r in out.rejected_rows}
         assert "周期盈利顶点陷阱" in rej["SNDK"]
         assert "极端单期暴利低PE陷阱" in rej["NEWCO"]
+
+    def test_six_institutional_metrics_fscore_3y_fcf_sbc_shareholder_yield_interest_and_fin_cap(self):
+        """新增 6 项硬指标单测：F-Score、3Y FCF 连续性、扣 SBC FCF、防稀释、利息覆盖、防萎缩、风险溢价、股东回报与金融限额。"""
+        # 1) 非金融 Piotroski F-Score < 6/9 ⇒ 必须拦截；银行豁免 F-Score
+        weak_f = _good_us_garp(ticker="WEAKF", f_score=4, f_score_max=9)
+        ok_bank = _good_cn_value(ticker="600036.SS", f_score=3, f_score_max=7, roe_pct=13.0, div_yield_pct=4.5)
+        # 2) 近 3 年 FCF 不稳定 / 扣 SBC 真实 FCF<=0 / 股本年稀释 >3% / 利息覆盖 <4x ⇒ 全部拦截
+        bad_fcf3 = _good_us_garp(ticker="BADFCF3", fcf_pos_years_3y=1)
+        bad_sbc = _good_us_garp(ticker="BADSBC", fcf_yield_pct=4.5, fcf_ex_sbc_yield_pct=-0.5)
+        bad_dil = _good_us_garp(ticker="BADDIL", share_dilution_3y_pct=4.2)
+        bad_int = _good_us_garp(ticker="BADINT", interest_coverage=2.5)
+        # 3) 占款型高总负债龙头（总负债率 70%>65%，但利息覆盖 18x>=10x 且 D/E=55%<=80%）⇒ 不得误杀
+        supplier_king = _good_us_garp(ticker="SUPK", debt_assets_pct=70.0, debt_equity_pct=55.0, interest_coverage=18.0)
+        # 4) GARP 毛利率护城河偏薄（<22% 且净利率 <10%）⇒ 必须拦截
+        thin_moat = _good_us_garp(ticker="THIN", gross_margin_pct=15.0, net_margin_pct=6.5)
+        # 5) 深价值防萎缩：营收与净利双降被拦；仅营收微降(-3.5%)而净利正增长(+5.8%)的格力型放行
+        shrink = _good_cn_value(ticker="601919.SS", name="萎缩股", sector="消费", industry="家电", pe_ttm=10.0, pe_norm=10.0, roe_pct=15.0, net_margin_pct=12.0, ocf_ni_ratio=1.2, fcf_yield_pct=9.0, div_yield_pct=5.0, rev_cagr3_pct=-12.0, ni_cagr3_pct=-15.0)
+        gree = _good_cn_value(ticker="000651.SZ", name="格力电器", sector="家电", industry="家电", pe_ttm=9.0, pe_norm=9.0, roe_pct=20.0, net_margin_pct=16.0, ocf_ni_ratio=1.5, fcf_yield_pct=18.0, div_yield_pct=7.5, rev_cagr3_pct=-3.5, ni_cagr3_pct=5.8)
+        # 6) 美股 10Y=5.0% 时，FCF=6.0% (<7.5%) 且低息被拦；靠股东总回报(息+回购)=11% 且 FCF 覆盖放行
+        us_low_rp = _good_us_garp(ticker="LOWRP", pe_ttm=13.0, pe_norm=13.0, rev_cagr3_pct=2.0, ni_cagr3_pct=2.0, div_yield_pct=1.5, fcf_yield_pct=6.0, fcf_ex_sbc_yield_pct=6.0)
+        us_buyback = _good_us_garp(ticker="BUYBK", pe_ttm=11.0, pe_norm=11.0, rev_cagr3_pct=2.0, ni_cagr3_pct=4.0, div_yield_pct=2.0, fcf_yield_pct=10.0, fcf_ex_sbc_yield_pct=9.0, shareholder_yield_pct=11.0)
+        # 7) 金融赛道限额（6 只同行业 A 股银行仅保留前 4 龙头，其余移入淘汰审计）
+        extra_banks = [
+            _good_cn_value(ticker=f"6000{i:02d}.SS", name=f"银行{i}", roe_pct=11.5 + i * 0.4, div_yield_pct=4.2 + i * 0.2)
+            for i in range(1, 6)
+        ]
+
+        out = core.run_radar_funnel(
+            [weak_f, ok_bank, bad_fcf3, bad_sbc, bad_dil, bad_int, supplier_king, thin_moat, shrink, gree, us_low_rp, us_buyback, *extra_banks],
+            as_of="2026-12-26",
+            cn_rf_yield_pct=1.54,
+            us_rf_yield_pct=5.0,
+        )
+        garp_tks = {r.ticker for r in out.garp_rows}
+        val_tks = {r.ticker for r in out.value_rows}
+        rej_map = {r.ticker: "；".join((*r.garp_reasons, *r.value_reasons)) for r in out.rejected_rows}
+
+        assert "SUPK" in garp_tks
+        assert "000651.SZ" in val_tks
+        assert "BUYBK" in val_tks and "股东高回报(息+回购)" in next(r for r in out.value_rows if r.ticker == "BUYBK").attribution_tags
+        assert "财务趋势偏弱" in rej_map["WEAKF"]
+        assert "自由现金流不稳定" in rej_map["BADFCF3"]
+        assert "扣SBC真实自由现金流为负" in rej_map["BADSBC"]
+        assert "股本持续稀释" in rej_map["BADDIL"]
+        assert "利息覆盖不足" in rej_map["BADINT"]
+        assert "护城河偏薄" in rej_map["THIN"]
+        assert "基本面持续萎缩" in rej_map["601919.SS"]
+        assert "股东现金回报不足" in rej_map["LOWRP"]
+        # 6 只 A 股银行中最多留 4 只，其余 2 只在淘汰表标明“同金融板块已满额”
+        cn_banks_kept = [r for r in out.value_rows if r.sector == "银行"]
+        assert len(cn_banks_kept) == core.MAX_FIN_PER_SECTOR
+        assert sum(1 for r in out.rejected_rows if "同金融板块已满额" in "；".join(r.value_reasons)) == 2
+
+    def test_etf_merged_valuation_anchors_and_same_theme_deduplication(self):
+        """ETF 收紧校验：低分位+深度回调合并仅计 1 锚；同类黄金 ETF 自动去重只留费率最低龙头。"""
+        # 左侧跌势行业基（仅有低分位 + 深度回调，缺 ERP/高息/折价/右侧）⇒ 必须拦截
+        plunge = _good_cn_etf(
+            ticker="512480.SS", name="半导体ETF", category="sector", track_index="半导体",
+            pe_ttm=55.0, pe_pct=15.0, pb_pct=65.0, div_yield_pct=0.2, premium_ws_pct=0.05, premium_ht_pct=0.05,
+            drawdown_52w_pct=-45.0, closes=_bear_closes(start=1.2, step=0.01), ret_20d_pct=-5.0,
+        )
+        # 3 只同类 A 股黄金 ETF ⇒ 自动去重只留综合费率最低的 518850.SS (0.20% < 0.60%)
+        g1 = _good_cn_etf(ticker="518880.SS", name="黄金ETF华安", category="commodity_bond", track_index="Au99.99", total_fee_pct=0.60, pe_ttm=0.0, pe_pct=0.0, pb_pct=0.0, div_yield_pct=0.0)
+        g2 = _good_cn_etf(ticker="518850.SS", name="黄金ETF华夏", category="commodity_bond", track_index="Au99.99", total_fee_pct=0.20, pe_ttm=0.0, pe_pct=0.0, pb_pct=0.0, div_yield_pct=0.0)
+        g3 = _good_cn_etf(ticker="159934.SZ", name="黄金ETF易方达", category="commodity_bond", track_index="Au99.99", total_fee_pct=0.60, pe_ttm=0.0, pe_pct=0.0, pb_pct=0.0, div_yield_pct=0.0)
+
+        res = vetf.run_etf_funnel([plunge, g1, g2, g3], cn_rf_yield_pct=1.54)
+        passed = {r.ticker for r in res.passed_rows}
+        rej = {r.ticker: "；".join(r.reasons) for r in res.rejected_rows}
+        assert "512480.SS" not in passed and "ETF独立配置锚点不足" in rej["512480.SS"]
+        assert passed == {"518850.SS"}
+        assert "同类ETF去重" in rej["518880.SS"] and "同类ETF去重" in rej["159934.SZ"]
+
+    def test_compute_statement_quality_offline_piotroski_sbc_buyback_interest(self):
+        """离线验证多期三表 Piotroski F-Score、3Y FCF、扣 SBC、净回购与利息覆盖计算。"""
+        import pandas as pd
+
+        cols = ["2025-12-31", "2024-12-31", "2023-12-31", "2022-12-31"]
+        inc = pd.DataFrame(
+            {
+                c: {
+                    "Operating Revenue": r,
+                    "Gross Profit": gp,
+                    "EBIT": ebit,
+                    "Interest Expense": 100.0,
+                    "Net Income": ni,
+                }
+                for c, r, gp, ebit, ni in zip(cols, (1200, 1000, 900, 800), (660, 500, 440, 380), (300, 240, 200, 180), (220, 170, 140, 120))
+            }
+        )
+        bal = pd.DataFrame(
+            {
+                c: {
+                    "Total Assets": a,
+                    "Current Assets": ca,
+                    "Current Liabilities": 200.0,
+                    "Total Debt": d,
+                    "Ordinary Shares Number": sh,
+                }
+                for c, a, ca, d, sh in zip(cols, (1000, 1000, 950, 900), (450, 400, 360, 320), (180, 220, 240, 260), (94, 96, 98, 100))
+            }
+        )
+        cf = pd.DataFrame(
+            {
+                c: {
+                    "Operating Cash Flow": 260.0,
+                    "Free Cash Flow": 210.0,
+                    "Stock Based Compensation": 30.0,
+                    "Repurchase Of Capital Stock": -80.0,
+                    "Issuance Of Capital Stock": 10.0,
+                }
+                for c in cols
+            }
+        )
+        q = vdata.compute_statement_quality(inc, bal, cf)
+        assert q["f_score"] == 9 and q["f_score_max"] == 9
+        assert q["fcf_pos_years_3y"] == 3
+        assert q["fcf_ex_sbc_raw"] == pytest.approx(180.0)
+        assert q["net_buyback_raw"] == pytest.approx(70.0)
+        assert q["share_dilution_3y_pct"] is not None and q["share_dilution_3y_pct"] < 0
+        assert q["interest_coverage"] == pytest.approx(3.0)
+        assert q["gross_margin_pct"] == pytest.approx(55.0)

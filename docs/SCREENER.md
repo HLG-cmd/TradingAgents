@@ -2,7 +2,7 @@
 
 > 描述 `value_radar*.py`（双市场双轨排雷雷达）与 `screener_engine.py` / `smart_screener.py` / `wb_deep_dive.py` /
 > `factor_backtest.py`（传统多因子打分与回测）的设计、**分工**、**能力边界**与**维护节奏**。
-> 最后更新：2026-12-26
+> 最后更新：2026-12-27
 
 ---
 
@@ -10,7 +10,7 @@
 
 | 路线 | 入口 | 定位与核心机制 | 适用场景 |
 |---|---|---|---|
-| **主线：双市场·双轨排雷雷达** | `quant/value_radar.py` | **排雷漏斗（非算命打分）**：覆盖 A 股（westock 全池批量快照 + 同花顺交叉核验）与美股（yfinance + SEC EDGAR 时点 + `_verify_earnings_quality`）；行业中性化、区分 GARP（非周期）与高息深价值（全行业）、硬拦截假便宜/周期顶点/无风险倒挂，并叠加铁律 62 右侧门控输出交互 HTML + CSV | **日常找「优质被低估」候选**，随后对幸存股启动 12 角色深度投研 |
+| **主线：双市场·双轨排雷雷达** | `quant/value_radar.py` | **排雷漏斗（非算命打分）**：默认覆盖 A 股 `hs300_plus` + 美股标普 500 + 中美核心 ETF（带季度三表永久缓存与限频兜底）；内置 Piotroski F-Score、3 年 FCF 连续性、扣 SBC 真实现金流、股东总回报（息+回购）、利息覆盖倍数、防基本面萎缩、强周期顶拦截、金融赛道限额与同类 ETF 低费率去重，并叠加铁律 62 右侧门控输出交互 HTML + CSV | **日常找「优质被低估」核心候选**，随后对幸存股/ETF 启动 12 角色深度投研 |
 | **传统：美股四维多因子打分** | `quant/wb_deep_dive.py` / `wb_analysis/_screen_pool.py` / `quant/smart_screener.py`（Legacy） | 美股单市场截面百分位打分（`screener_engine.py`，不做行业中性化、使用 yfinance 当前快照）；`smart_screener.py` 第二阶段仍接上游付费 `TradingAgentsGraph`（已标 Legacy，日常建议加 `--skip-agent` 仅作对照） | 历史对比、多因子截面实验、因子回测对照 |
 
 ```bash

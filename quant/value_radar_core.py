@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 import statistics
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from wb_analysis._bull_gate import BULL_GATE_ALLOW, evaluate_bull_gate
@@ -50,22 +50,36 @@ CYCLICAL_PEAK_FCF_PCT = 12.0
 CYCLICAL_SURGE_CAGR_PCT = 50.0  # 强周期 3 年净利暴增 >=50% 且 ROIC 偏低（防造船/订单高峰接盘）
 
 GARP_MIN_CAGR3_PCT = 6.0      # GARP 3 年复合增速底线（%）
-GARP_MIN_ROIC_PCT = 10.0      # GARP ROIC 底线（%），高于 A/美股常规 WACC
-GARP_MIN_ROE_PCT = 12.0       # 缺 ROIC 时的 ROE 底线（%）
+GARP_MIN_ROIC_PCT = 14.0      # GARP ROIC 底线（%），锁定真正高资本回报龙头
+GARP_MIN_ROE_PCT = 16.0       # 缺 ROIC 时的 ROE 底线（%）
+GARP_MIN_GROSS_MARGIN_PCT = 22.0  # GARP 非金融护城河底线（毛利率 <22% 且净利率 <10% 剔除）
+GARP_MIN_FCF_YIELD_PCT = 2.0  # GARP 真实(扣SBC) FCF 收益率底线（%）
 GARP_MAX_PE = 28.0            # GARP 有效 PE 硬上限（准入门槛，不再自证为低估锚点）
 GARP_MAX_PEG = 1.60           # GARP PEG 上限（增速封顶 30%，防周期尖峰拉低 PEG）
 GARP_GROWTH_CAP_PCT = 30.0    # PEG 与优先分增速封顶（%）
 GARP_MAX_NI_DROP_PCT = -15.0  # 当期净利同比跌超 15% 拦截（防“增收不增利”伪错杀）
 
+MIN_F_SCORE_RATIO = 6.0 / 9.0 # Piotroski F-Score 财务趋势改善底线（至少 6/9）
+MIN_FCF_POS_YEARS_3Y = 2      # 近 3 年自由现金流至少 2 年为正（防单年脉冲现金流）
+MAX_SHARE_DILUTION_PCT = 3.0  # 近 3 年年化股本净稀释上限（%，REIT 豁免）
+MIN_INTEREST_COVERAGE = 4.0   # 非金融/非REIT 利息覆盖倍数底线（EBIT / 利息支出 >= 4x）
+
 VALUE_MIN_DIV_PCT = 3.0       # 高息深价值股息率底线（%）
-VALUE_MIN_FCF_YIELD_PCT = 5.0 # 高息深价值 FCF 收益率底线（%）（非金融）
+VALUE_MIN_FCF_YIELD_PCT = 5.0 # 高息深价值 FCF 收益率底线（%）（非金融基准，叠加无风险+2.5pp）
+VALUE_FCF_RISK_PREMIUM_PP = 2.5   # 非金融深价值 FCF 相对 10Y 无风险利率最低风险溢价（pp）
 REIT_MIN_DIV_PCT = 3.5        # REIT 现金分派底线（%）
 REIT_MIN_FCF_YIELD_PCT = 4.5  # REIT 现金流收益率底线（%；替代受折旧扭曲的 GAAP PE）
 VALUE_MAX_PE_CORE = 18.0      # 非金融深价值 PE 上限
 VALUE_MAX_PE_FIN = 10.0       # 金融深价值 PE 上限
-VALUE_MIN_ROE_PCT = 8.0       # 深价值 ROE 底线（%）
+VALUE_MIN_ROE_PCT = 10.0      # 非金融深价值 ROE 底线（%）
+FIN_MIN_ROE_PCT = 10.5        # 金融深价值 ROE 底线（%，剔除弱城商行/弱券商）
+FIN_MIN_DIV_SPREAD_PP = 2.0   # 金融深价值股息率须跑赢 10Y 无风险利率 >=2.0pp
+VALUE_MIN_NET_MARGIN_PCT = 6.0    # 非金融深价值净利率底线（%）
+VALUE_MIN_REV_CAGR3_PCT = -5.0    # 深价值防萎缩底线：3 年营收 CAGR >= -5%
+VALUE_MIN_NI_CAGR3_PCT = -3.0     # 深价值防萎缩底线：3 年净利 CAGR >= -3%
 VALUE_MAX_PAYOUT_PCT = 95.0   # 派息率可持续上限（%）（优先按 FCF 派息率判定）
 REIT_MAX_PAYOUT_PCT = 120.0   # REIT 法定分配 >=90%，放宽上限并提示人工核 AFFO
+MAX_FIN_PER_SECTOR = 4        # 单市场同金融细分行业最多保留前 4 龙头（防银行/券商刷屏）
 
 HONEST_CAVEAT = (
     "本看板为「四层排雷研究漏斗」，核心价值是排除假便宜/价值陷阱并将全市场压缩为高信噪比候选；"
@@ -140,6 +154,14 @@ class StockMetrics:
     hithink_pe_ttm: float | None = None     # 同花顺交叉核验 PE（A 股）
     hithink_pb: float | None = None         # 同花顺交叉核验 PB（A 股）
     deep_audited: bool = True               # 是否已完成深度财务/收益质量审计（轻量快照为 False）
+    f_score: int | None = None              # Piotroski F-Score 得分（0~9）
+    f_score_max: int | None = None          # F-Score 实际可计算项数（一般 6~9）
+    fcf_pos_years_3y: int | None = None     # 近 3 年自由现金流为正的年数（0~3）
+    fcf_3y_avg_yield_pct: float | None = None   # 近 3 年均 FCF / 当日市值（%）
+    fcf_ex_sbc_yield_pct: float | None = None   # 扣 SBC 真实自由现金流收益率（%）
+    shareholder_yield_pct: float | None = None  # 股东总回报率 = 股息率 + 净回购率（%）
+    share_dilution_3y_pct: float | None = None  # 近 3 年年化股本净变化率（%，负=净回购）
+    interest_coverage: float | None = None  # 利息覆盖倍数（EBIT / 利息支出）
     data_sources: tuple[str, ...] = ()
     data_note: str = ""
 
@@ -164,18 +186,26 @@ class EvaluationRow:
     roe_pct: float | None
     roic_pct: float | None
     net_margin_pct: float | None
-    ocf_ni_ratio: float | None
-    fcf_yield_pct: float | None
-    div_yield_pct: float | None
-    div_spread_pct: float | None
-    rev_cagr3_pct: float | None
-    ni_cagr3_pct: float | None
-    debt_assets_pct: float | None
-    np_to_cut_ratio: float | None
-    drawdown_52w_pct: float | None
-    vs_sector_pe_pct: float | None          # 相对同行业 PE 中位数折溢价（负=更便宜）
-    garp_passed: bool
-    value_passed: bool
+    gross_margin_pct: float | None = None
+    ocf_ni_ratio: float | None = None
+    fcf_yield_pct: float | None = None
+    fcf_ex_sbc_yield_pct: float | None = None
+    fcf_pos_years_3y: int | None = None
+    div_yield_pct: float | None = None
+    div_spread_pct: float | None = None
+    shareholder_yield_pct: float | None = None
+    share_dilution_3y_pct: float | None = None
+    rev_cagr3_pct: float | None = None
+    ni_cagr3_pct: float | None = None
+    debt_assets_pct: float | None = None
+    interest_coverage: float | None = None
+    f_score: int | None = None
+    f_score_max: int | None = None
+    np_to_cut_ratio: float | None = None
+    drawdown_52w_pct: float | None = None
+    vs_sector_pe_pct: float | None = None   # 相对同行业 PE 中位数折溢价（负=更便宜）
+    garp_passed: bool = False
+    value_passed: bool = False
     garp_reasons: tuple[str, ...] = ()
     value_reasons: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
@@ -292,10 +322,39 @@ def compute_sector_medians(items: list[StockMetrics]) -> dict[tuple[str, str], d
     return result
 
 
+def effective_fcf_yield(m: StockMetrics) -> float | None:
+    """保守自由现金流收益率：美股若存在扣 SBC 真实 FCF 收益率则优先取其较小值，杜绝期权注水。"""
+    if m.fcf_ex_sbc_yield_pct is not None and m.fcf_yield_pct is not None:
+        return round(min(m.fcf_ex_sbc_yield_pct, m.fcf_yield_pct), 2)
+    if m.fcf_ex_sbc_yield_pct is not None:
+        return round(m.fcf_ex_sbc_yield_pct, 2)
+    return round(m.fcf_yield_pct, 2) if m.fcf_yield_pct is not None else None
+
+
+def _check_statement_quality(m: StockMetrics, bucket: str, fails: list[str]) -> None:
+    """6 项新增硬指标公共校验：Piotroski F-Score、3年FCF连续性、扣SBC现金流、防稀释、利息覆盖。"""
+    if bucket != "reit" and m.share_dilution_3y_pct is not None and m.share_dilution_3y_pct > MAX_SHARE_DILUTION_PCT:
+        fails.append(f"股本持续稀释(近3年年化+{m.share_dilution_3y_pct:.1f}%>{MAX_SHARE_DILUTION_PCT:.0f}%)")
+    if bucket == "financial":
+        return
+    if bucket != "reit" and m.f_score is not None and m.f_score_max and m.f_score_max >= 5:
+        if (m.f_score / m.f_score_max) < MIN_F_SCORE_RATIO:
+            fails.append(f"财务趋势偏弱(Piotroski F-Score={m.f_score}/{m.f_score_max}<6/9)")
+    if m.fcf_pos_years_3y is not None and m.fcf_pos_years_3y < MIN_FCF_POS_YEARS_3Y:
+        fails.append(f"自由现金流不稳定(近3年仅{m.fcf_pos_years_3y}年为正<{MIN_FCF_POS_YEARS_3Y}年)")
+    if m.fcf_3y_avg_yield_pct is not None and m.fcf_3y_avg_yield_pct <= 0:
+        fails.append(f"近3年均自由现金流为负(3Y均FCF收益率={m.fcf_3y_avg_yield_pct:.1f}%)")
+    if m.fcf_ex_sbc_yield_pct is not None and m.fcf_ex_sbc_yield_pct <= 0:
+        fails.append(f"扣SBC真实自由现金流为负({m.fcf_ex_sbc_yield_pct:.1f}%，股权激励吞噬FCF)")
+    if bucket != "reit" and m.interest_coverage is not None and m.interest_coverage < MIN_INTEREST_COVERAGE:
+        fails.append(f"利息覆盖不足(EBIT/利息={m.interest_coverage:.1f}x<{MIN_INTEREST_COVERAGE:.0f}x)")
+
+
 def _check_non_financial_quality(m: StockMetrics, bucket: str, fails: list[str]) -> None:
-    """非金融/非REIT质量与杠杆排雷（含负净资产、现金流双缺与不误杀高 ROIC 的杠杆失真校验）。"""
+    """非金融/非REIT质量与杠杆排雷（含负净资产、现金流双缺、F-Score/SBC/利息覆盖与杠杆失真校验）。"""
     if (m.pb is not None and m.pb <= 0) or (m.debt_equity_pct is not None and m.debt_equity_pct < 0):
         fails.append("负净资产(资不抵债/巨额回购缩权益)")
+    _check_statement_quality(m, bucket, fails)
     if bucket == "financial":
         return
 
@@ -324,7 +383,15 @@ def _check_non_financial_quality(m: StockMetrics, bucket: str, fails: list[str])
         )
 
     if m.debt_assets_pct is not None and m.debt_assets_pct > MAX_DEBT_ASSETS_PCT:
-        fails.append(f"负债率偏高({m.debt_assets_pct:.1f}%>{MAX_DEBT_ASSETS_PCT:.0f}%)")
+        # 若有息负债极低且利息覆盖充裕（如家电占款型龙头），不误杀高总负债/总资产
+        safe_supplier_credit = (
+            m.interest_coverage is not None
+            and m.interest_coverage >= 10.0
+            and m.debt_equity_pct is not None
+            and m.debt_equity_pct <= 80.0
+        )
+        if not safe_supplier_credit:
+            fails.append(f"负债率偏高({m.debt_assets_pct:.1f}%>{MAX_DEBT_ASSETS_PCT:.0f}%)")
     elif (
         m.debt_assets_pct is None
         and m.debt_equity_pct is not None
@@ -481,6 +548,13 @@ def _garp_check(
     else:
         peg_g = None
 
+    if m.gross_margin_pct is not None and m.gross_margin_pct < GARP_MIN_GROSS_MARGIN_PCT:
+        if m.net_margin_pct is None or m.net_margin_pct < 10.0:
+            fails.append(f"护城河偏薄(毛利率={m.gross_margin_pct:.1f}%<{GARP_MIN_GROSS_MARGIN_PCT:.0f}%且净利率<10%)")
+    eff_fcf = effective_fcf_yield(m)
+    if eff_fcf is not None and eff_fcf < GARP_MIN_FCF_YIELD_PCT:
+        fails.append(f"真实FCF收益率偏低({eff_fcf:.1f}%<{GARP_MIN_FCF_YIELD_PCT:.0f}%)")
+
     pe_eff = effective_pe(m)
     sec_pe = sector_med.get("pe")
     is_peer = bool(sector_med.get("is_sector_peer"))
@@ -497,7 +571,7 @@ def _garp_check(
     if pe_eff is not None and peg_g and (pe_eff / peg_g) <= GARP_MAX_PEG:
         val_anchors += 1
         tags.append("PEG合理")
-    if m.fcf_yield_pct is not None and m.fcf_yield_pct >= 3.5:
+    if eff_fcf is not None and eff_fcf >= 3.5:
         val_anchors += 1
         tags.append("现金流充裕")
     if m.pb_pct_5y is not None and m.pb_pct_5y <= 45.0:
@@ -516,7 +590,7 @@ def _garp_check(
         g_part = min(35.0, max(0.0, (peg_g or 0.0) * 1.15))
         q_part = min(30.0, max(0.0, (m.roic_pct or m.roe_pct or 0.0) * 1.1))
         v_part = min(25.0, max(0.0, (GARP_MAX_PE - pe_eff) * 1.2))
-        c_part = min(10.0, max(0.0, min(m.fcf_yield_pct or 0.0, 10.0) * 1.0))
+        c_part = min(10.0, max(0.0, min(eff_fcf or 0.0, 10.0) * 1.0))
         score = round(g_part + q_part + v_part + c_part, 1)
     return not fails, fails, list(dict.fromkeys(tags)), score
 
@@ -542,28 +616,30 @@ def _check_payout_sustainability(
         fails.append(f"派息不可持续(派息率={m.payout_ratio_pct:.0f}%>{VALUE_MAX_PAYOUT_PCT:.0f}%)")
 
 
-def _value_check(
+def _check_value_anti_shrinkage(m: StockMetrics, bucket: str, fails: list[str]) -> None:
+    """深价值防基本面萎缩底线：不要求高成长，但禁止连续衰退的假便宜陷阱。"""
+    if bucket == "reit":
+        return
+    rev3, ni3 = m.rev_cagr3_pct, m.ni_cagr3_pct
+    if rev3 is not None and ni3 is not None and rev3 < 0 and ni3 < 0:
+        fails.append(f"基本面持续萎缩(3年营收{rev3:.1f}%且净利{ni3:.1f}%双降)")
+    elif rev3 is not None and rev3 < VALUE_MIN_REV_CAGR3_PCT:
+        fails.append(f"3年营收萎缩({rev3:.1f}%<{VALUE_MIN_REV_CAGR3_PCT:.0f}%)")
+    elif ni3 is not None and ni3 < VALUE_MIN_NI_CAGR3_PCT:
+        fails.append(f"3年净利萎缩({ni3:.1f}%<{VALUE_MIN_NI_CAGR3_PCT:.0f}%)")
+
+
+def _check_value_yield(
     m: StockMetrics,
     bucket: str,
-    sector_med: dict[str, Any],
     rf_yield_pct: float | None,
-    common_fails: list[str],
-) -> tuple[bool, list[str], list[str], list[str], float, float | None]:
-    """赛道二：高息深价值现金奶牛评估（纯函数；金融桶禁用 FCF 准入/打分并提示资产质量）。"""
-    fails = list(common_fails)
-    val_warns: list[str] = []
-    tags: list[str] = []
-    pe_eff = effective_pe(m)
-    max_pe = VALUE_MAX_PE_FIN if bucket == "financial" else VALUE_MAX_PE_CORE
-    if bucket != "reit" and pe_eff is not None and pe_eff > max_pe:
-        fails.append(f"深价值PE超限({pe_eff:.1f}x>{max_pe:.0f}x)")
-
-    if bucket != "reit" and (m.roe_pct is None or m.roe_pct < VALUE_MIN_ROE_PCT):
-        roe_s = f"{m.roe_pct:.1f}%" if m.roe_pct is not None else "缺失"
-        fails.append(f"深价值ROE偏低({roe_s}<{VALUE_MIN_ROE_PCT:.0f}%)")
-
+    fails: list[str],
+    val_warns: list[str],
+    tags: list[str],
+) -> tuple[float | None, float | None]:
+    """深价值现金回报校验：锚定 10Y 无风险利率的风险溢价 + 美股股东总回报(股息+净回购)。"""
     div = m.div_yield_pct
-    fcf = m.fcf_yield_pct
+    fcf = effective_fcf_yield(m)
     div_spread = round(div - rf_yield_pct, 2) if (div is not None and rf_yield_pct is not None) else None
     yield_ok = False
     if bucket == "reit":
@@ -574,28 +650,71 @@ def _value_check(
             val_warns.append(f"REIT股息率({div:.2f}%)低于10Y无风险利率({rf_yield_pct:.2f}%)")
         if not yield_ok:
             fails.append(f"REIT现金回报不足(需股息率≥{REIT_MIN_DIV_PCT:.1f}%且FCF收益率≥{REIT_MIN_FCF_YIELD_PCT:.1f}%)")
-    else:
-        if div is not None and div >= VALUE_MIN_DIV_PCT:
-            if div_spread is not None and div_spread <= 0:
-                val_warns.append(f"股息率({div:.2f}%)低于10Y无风险利率({rf_yield_pct:.2f}%)")
-            else:
-                yield_ok = True
-                tags.append("高息奶牛")
-        if bucket != "financial" and fcf is not None and fcf >= VALUE_MIN_FCF_YIELD_PCT:
-            yield_ok = True
-            tags.append("高FCF收益")
-        if not yield_ok:
-            if bucket == "financial":
-                fails.append("金融深价值股息率不足(需≥3%且跑赢10Y无风险利率)")
-            elif div is not None and div >= VALUE_MIN_DIV_PCT and div_spread is not None and div_spread <= 0:
-                fails.append(
-                    f"股息率({div:.2f}%)未跑赢10Y无风险利率({rf_yield_pct:.2f}%)且FCF收益率<{VALUE_MIN_FCF_YIELD_PCT:.0f}%"
-                )
-            else:
-                fails.append(
-                    f"股东现金回报不足(股息率<{VALUE_MIN_DIV_PCT:.0f}%且FCF收益率<{VALUE_MIN_FCF_YIELD_PCT:.0f}%)"
-                )
+        return div_spread, fcf
 
+    if bucket == "financial":
+        min_spread = FIN_MIN_DIV_SPREAD_PP
+        if div is not None and div >= VALUE_MIN_DIV_PCT and (div_spread is None or div_spread >= min_spread):
+            yield_ok = True
+            tags.append("高息奶牛")
+        elif div is not None and div >= VALUE_MIN_DIV_PCT and div_spread is not None:
+            val_warns.append(f"金融股息利差偏窄({div_spread:+.2f}pp<{min_spread:.1f}pp)")
+        if not yield_ok:
+            fails.append(f"金融深价值股息率不足(需≥{VALUE_MIN_DIV_PCT:.0f}%且跑赢10Y无风险利率≥{min_spread:.1f}pp)")
+        return div_spread, fcf
+
+    min_fcf = max(VALUE_MIN_FCF_YIELD_PCT, round(rf_yield_pct + VALUE_FCF_RISK_PREMIUM_PP, 2)) if rf_yield_pct is not None else VALUE_MIN_FCF_YIELD_PCT
+    if div is not None and div >= VALUE_MIN_DIV_PCT:
+        if div_spread is not None and div_spread <= 0:
+            val_warns.append(f"股息率({div:.2f}%)低于10Y无风险利率({rf_yield_pct:.2f}%)")
+        else:
+            yield_ok = True
+            tags.append("高息奶牛")
+    if fcf is not None and fcf >= min_fcf:
+        yield_ok = True
+        tags.append("高FCF收益")
+    sh_y = m.shareholder_yield_pct
+    min_sh = max(VALUE_MIN_DIV_PCT, round(rf_yield_pct + 1.0, 2)) if rf_yield_pct is not None else VALUE_MIN_DIV_PCT
+    if sh_y is not None and sh_y >= min_sh and (fcf is None or fcf >= sh_y * 0.7):
+        yield_ok = True
+        tags.append("股东高回报(息+回购)")
+    if not yield_ok:
+        if div is not None and div >= VALUE_MIN_DIV_PCT and div_spread is not None and div_spread <= 0:
+            fails.append(
+                f"股息率({div:.2f}%)未跑赢10Y无风险利率({rf_yield_pct:.2f}%)且真实FCF收益率<{min_fcf:.1f}%"
+            )
+        else:
+            fails.append(
+                f"股东现金回报不足(股息未达标且真实FCF收益率<{min_fcf:.1f}%)"
+            )
+    return div_spread, fcf
+
+
+def _value_check(
+    m: StockMetrics,
+    bucket: str,
+    sector_med: dict[str, Any],
+    rf_yield_pct: float | None,
+    common_fails: list[str],
+) -> tuple[bool, list[str], list[str], list[str], float, float | None]:
+    """赛道二：高息深价值现金奶牛评估（纯函数；防萎缩、风险溢价锚定、金融高门槛）。"""
+    fails = list(common_fails)
+    val_warns: list[str] = []
+    tags: list[str] = []
+    pe_eff = effective_pe(m)
+    max_pe = VALUE_MAX_PE_FIN if bucket == "financial" else VALUE_MAX_PE_CORE
+    if bucket != "reit" and pe_eff is not None and pe_eff > max_pe:
+        fails.append(f"深价值PE超限({pe_eff:.1f}x>{max_pe:.0f}x)")
+
+    min_roe = FIN_MIN_ROE_PCT if bucket == "financial" else VALUE_MIN_ROE_PCT
+    if bucket != "reit" and (m.roe_pct is None or m.roe_pct < min_roe):
+        roe_s = f"{m.roe_pct:.1f}%" if m.roe_pct is not None else "缺失"
+        fails.append(f"深价值ROE偏低({roe_s}<{min_roe:.1f}%)")
+    if bucket not in ("financial", "reit") and m.net_margin_pct is not None and m.net_margin_pct < VALUE_MIN_NET_MARGIN_PCT:
+        fails.append(f"盈利能力偏薄(净利率={m.net_margin_pct:.1f}%<{VALUE_MIN_NET_MARGIN_PCT:.0f}%)")
+
+    _check_value_anti_shrinkage(m, bucket, fails)
+    div_spread, fcf = _check_value_yield(m, bucket, rf_yield_pct, fails, val_warns, tags)
     _check_payout_sustainability(m, bucket, fails, val_warns)
     if bucket == "financial":
         val_warns.append("金融业需人工复核资产质量(不良率/拨备覆盖/资本充足率或险企P/EV)")
@@ -615,7 +734,7 @@ def _value_check(
 
     score = 0.0
     if not fails and pe_eff:
-        capped_div = min(div or 0.0, 8.0)
+        capped_div = min(m.div_yield_pct or 0.0, 8.0)
         if bucket == "financial":
             d_part = min(45.0, max(0.0, capped_div * 6.0))
             q_part = min(20.0, max(0.0, (m.roe_pct or 0.0) * 1.2))
@@ -627,7 +746,8 @@ def _value_check(
                 score = round((d_part + q_part + v_part) * (100.0 / 85.0), 1)
         else:
             capped_fcf = min(fcf or 0.0, 12.0)
-            d_part = min(40.0, max(0.0, capped_div * 5.2))
+            cash_ret = min(max(capped_div, (m.shareholder_yield_pct or 0.0) * 0.7), 8.0)
+            d_part = min(40.0, max(0.0, cash_ret * 5.2))
             f_part = min(30.0, max(0.0, capped_fcf * 2.5))
             v_part = min(20.0, max(0.0, (max_pe - pe_eff) * 1.5))
             if m.pb_pct_5y is not None:
@@ -661,6 +781,25 @@ def build_deep_dive_command(market: str, ticker: str) -> str:
     return f"./.venv/Scripts/python.exe wb_analysis/collect.py {ticker}"
 
 
+def _fast_snapshot_reasons(m: StockMetrics, bucket: str, common_fails: list[str]) -> tuple[str, ...]:
+    """轻量快照层快速裁定：不伪造空三表文案，仅保留真实 Layer-1 硬红线与数学无损双轨上限。"""
+    real_l1 = [f for f in common_fails if not f.startswith("未完成深度财务审计")]
+    pe_eff_fast = effective_pe(m)
+    if bucket == "reit":
+        if (m.div_yield_pct or 0.0) < REIT_MIN_DIV_PCT:
+            real_l1.append(f"REIT股息率不足({m.div_yield_pct or 0.0:.2f}%<{REIT_MIN_DIV_PCT:.1f}%)")
+    else:
+        if pe_eff_fast is None:
+            real_l1.append("亏损或无有效PE(PE≤0/缺失)")
+        else:
+            max_any = VALUE_MAX_PE_FIN if bucket == "financial" else (VALUE_MAX_PE_CORE if bucket == "cyclical" else GARP_MAX_PE)
+            if pe_eff_fast > max_any:
+                real_l1.append(f"估值超双轨上限({bucket}有效PE={pe_eff_fast:.1f}x>{max_any:.0f}x)")
+        if bucket == "financial" and (m.div_yield_pct or 0.0) < VALUE_MIN_DIV_PCT:
+            real_l1.append(f"金融深价值股息率不足({m.div_yield_pct or 0.0:.2f}%<{VALUE_MIN_DIV_PCT:.1f}%)")
+    return tuple(real_l1) if real_l1 else ("未进入本轮深检配额(轻量快照，非质量淘汰)",)
+
+
 def evaluate_candidate(
     m: StockMetrics,
     sector_meds: dict[tuple[str, str], dict[str, float]],
@@ -676,31 +815,12 @@ def evaluate_candidate(
 
     common_fails, warns = evaluate_common_red_flags(m, bucket)
     if not m.deep_audited:
-        # 轻量快照：不对其空三表伪造“缺ROE/ROIC”淘汰文案；仅保留真实 Layer-1 硬红线（含数学无损双轨边界）
-        real_l1 = [f for f in common_fails if not f.startswith("未完成深度财务审计")]
-        pe_eff_fast = effective_pe(m)
-        if bucket == "reit":
-            if (m.div_yield_pct or 0.0) < REIT_MIN_DIV_PCT:
-                real_l1.append(f"REIT股息率不足({m.div_yield_pct or 0.0:.2f}%<{REIT_MIN_DIV_PCT:.1f}%)")
-        else:
-            if pe_eff_fast is None:
-                real_l1.append("亏损或无有效PE(PE≤0/缺失)")
-            else:
-                max_any = VALUE_MAX_PE_FIN if bucket == "financial" else (VALUE_MAX_PE_CORE if bucket == "cyclical" else GARP_MAX_PE)
-                if pe_eff_fast > max_any:
-                    real_l1.append(f"估值超双轨上限({bucket}有效PE={pe_eff_fast:.1f}x>{max_any:.0f}x)")
-            if bucket == "financial" and (m.div_yield_pct or 0.0) < VALUE_MIN_DIV_PCT:
-                real_l1.append(f"金融深价值股息率不足({m.div_yield_pct or 0.0:.2f}%<{VALUE_MIN_DIV_PCT:.1f}%)")
-        msg = tuple(real_l1) if real_l1 else ("未进入本轮深检配额(轻量快照，非质量淘汰)",)
+        msg = _fast_snapshot_reasons(m, bucket, common_fails)
         garp_ok = val_ok = False
         garp_fails, val_fails = list(msg), list(msg)
         garp_tags, val_tags = [], []
         garp_score = val_score = 0.0
-        div_spread = (
-            round(m.div_yield_pct - rf, 2)
-            if (m.div_yield_pct is not None and rf is not None)
-            else None
-        )
+        div_spread = round(m.div_yield_pct - rf, 2) if (m.div_yield_pct is not None and rf is not None) else None
     else:
         garp_ok, garp_fails, garp_tags, garp_score = _garp_check(m, bucket, smed, common_fails)
         val_ok, val_fails, val_warns, val_tags, val_score, div_spread = _value_check(
@@ -708,31 +828,13 @@ def evaluate_candidate(
         )
         warns = list(dict.fromkeys([*warns, *val_warns]))
 
-    bg = evaluate_bull_gate(
-        m.closes,
-        ret_20d_pct=m.ret_20d_pct,
-        bench_ret_20d_pct=m.bench_ret_20d_pct,
-    )
+    bg = evaluate_bull_gate(m.closes, ret_20d_pct=m.ret_20d_pct, bench_ret_20d_pct=m.bench_ret_20d_pct)
     regime_status = BULL_GATE_ALLOW if bg.status == BULL_GATE_ALLOW else "WATCH_LEFT"
-    regime_label = "右侧确认" if regime_status == BULL_GATE_ALLOW else "左侧观察"
-
     pe_eff = effective_pe(m)
-    vs_sec = (
-        round((pe_eff / smed["pe"] - 1.0) * 100.0, 1)
-        if (pe_eff is not None and smed.get("pe"))
-        else None
-    )
-    cap_b = (
-        round(m.market_cap / (1e8 if m.market == "CN" else 1e9), 1)
-        if m.market_cap is not None
-        else None
-    )
-    active_tags: list[str] = []
-    if garp_ok:
-        active_tags.extend(garp_tags)
-    if val_ok:
-        active_tags.extend(val_tags)
-    all_tags = tuple(dict.fromkeys(active_tags))
+    vs_sec = round((pe_eff / smed["pe"] - 1.0) * 100.0, 1) if (pe_eff is not None and smed.get("pe")) else None
+    cap_b = round(m.market_cap / (1e8 if m.market == "CN" else 1e9), 1) if m.market_cap is not None else None
+    active_tags = [*(garp_tags if garp_ok else []), *(val_tags if val_ok else [])]
+    is_fin = bucket == "financial"
     return EvaluationRow(
         ticker=m.ticker,
         market=m.market,
@@ -750,13 +852,21 @@ def evaluate_candidate(
         roe_pct=round(m.roe_pct, 1) if m.roe_pct is not None else None,
         roic_pct=round(m.roic_pct, 1) if m.roic_pct is not None else None,
         net_margin_pct=round(m.net_margin_pct, 1) if m.net_margin_pct is not None else None,
-        ocf_ni_ratio=None if bucket == "financial" else (round(m.ocf_ni_ratio, 2) if m.ocf_ni_ratio is not None else None),
-        fcf_yield_pct=None if bucket == "financial" else (round(m.fcf_yield_pct, 2) if m.fcf_yield_pct is not None else None),
+        gross_margin_pct=round(m.gross_margin_pct, 1) if m.gross_margin_pct is not None else None,
+        ocf_ni_ratio=None if is_fin else (round(m.ocf_ni_ratio, 2) if m.ocf_ni_ratio is not None else None),
+        fcf_yield_pct=None if is_fin else (round(m.fcf_yield_pct, 2) if m.fcf_yield_pct is not None else None),
+        fcf_ex_sbc_yield_pct=None if is_fin else (round(m.fcf_ex_sbc_yield_pct, 2) if m.fcf_ex_sbc_yield_pct is not None else None),
+        fcf_pos_years_3y=None if is_fin else m.fcf_pos_years_3y,
         div_yield_pct=round(m.div_yield_pct, 2) if m.div_yield_pct is not None else None,
         div_spread_pct=div_spread,
+        shareholder_yield_pct=round(m.shareholder_yield_pct, 2) if m.shareholder_yield_pct is not None else None,
+        share_dilution_3y_pct=round(m.share_dilution_3y_pct, 2) if m.share_dilution_3y_pct is not None else None,
         rev_cagr3_pct=round(m.rev_cagr3_pct, 1) if m.rev_cagr3_pct is not None else None,
         ni_cagr3_pct=round(m.ni_cagr3_pct, 1) if m.ni_cagr3_pct is not None else None,
         debt_assets_pct=round(m.debt_assets_pct, 1) if m.debt_assets_pct is not None else None,
+        interest_coverage=None if is_fin else (round(m.interest_coverage, 1) if m.interest_coverage is not None else None),
+        f_score=m.f_score,
+        f_score_max=m.f_score_max,
         np_to_cut_ratio=round(m.np_to_cut_ratio, 2) if m.np_to_cut_ratio is not None else None,
         drawdown_52w_pct=round(m.drawdown_52w_pct, 1) if m.drawdown_52w_pct is not None else None,
         vs_sector_pe_pct=vs_sec,
@@ -765,9 +875,9 @@ def evaluate_candidate(
         garp_reasons=tuple(garp_fails),
         value_reasons=tuple(val_fails),
         warnings=tuple(warns),
-        attribution_tags=all_tags,
+        attribution_tags=tuple(dict.fromkeys(active_tags)),
         regime_status=regime_status,
-        regime_label=regime_label,
+        regime_label="右侧确认" if regime_status == BULL_GATE_ALLOW else "左侧观察",
         regime_vetoes=bg.vetoes,
         ma20=bg.ma20,
         vs_ma20_pct=bg.vs_ma20_pct,
@@ -780,6 +890,32 @@ def evaluate_candidate(
         data_coverage=_build_data_coverage(m),
         data_sources=m.data_sources,
     )
+
+
+def _apply_financial_sector_cap(
+    value_rows: list[EvaluationRow], max_per_sector: int = MAX_FIN_PER_SECTOR
+) -> tuple[list[EvaluationRow], list[EvaluationRow]]:
+    """单市场同金融细分行业最多保留前 `max_per_sector` 龙头，其余移入淘汰审计并明示原因。"""
+    kept: list[EvaluationRow] = []
+    overflow: list[EvaluationRow] = []
+    counts: dict[tuple[str, str], int] = {}
+    for r in value_rows:
+        if r.sector_bucket != "financial":
+            kept.append(r)
+            continue
+        key = (r.market, r.sector)
+        if counts.get(key, 0) < max_per_sector:
+            counts[key] = counts.get(key, 0) + 1
+            kept.append(r)
+        else:
+            overflow.append(
+                replace(
+                    r,
+                    value_passed=False,
+                    value_reasons=(*r.value_reasons, f"同金融板块已满额(仅留前{max_per_sector}龙头，避免银行/券商刷屏)"),
+                )
+            )
+    return kept, overflow
 
 
 def run_radar_funnel(
@@ -808,10 +944,11 @@ def run_radar_funnel(
         [r for r in evaluated if r.garp_passed],
         key=lambda r: (0 if r.regime_status == BULL_GATE_ALLOW else 1, -r.garp_priority),
     )
-    value_rows = sorted(
+    raw_value_rows = sorted(
         [r for r in evaluated if r.value_passed],
         key=lambda r: (0 if r.regime_status == BULL_GATE_ALLOW else 1, -r.value_priority),
     )
+    value_rows, fin_overflow = _apply_financial_sector_cap(raw_value_rows)
     pending_marker = "未进入本轮深检配额(轻量快照，非质量淘汰)"
     pending_rows = sorted(
         [
@@ -822,10 +959,14 @@ def run_radar_funnel(
         key=lambda r: (r.market, r.pe_effective if r.pe_effective is not None else 999.0, r.ticker),
     )
     pending_keys = {(r.market, r.ticker) for r in pending_rows}
+    garp_keys = {(r.market, r.ticker) for r in garp_rows}
     rejected_rows = sorted(
         [
-            r for r in evaluated
-            if not r.garp_passed and not r.value_passed and (r.market, r.ticker) not in pending_keys
+            *[
+                r for r in evaluated
+                if not r.garp_passed and not r.value_passed and (r.market, r.ticker) not in pending_keys
+            ],
+            *[r for r in fin_overflow if (r.market, r.ticker) not in garp_keys],
         ],
         key=lambda r: (0 if r.deep_audited else 1, r.market, len(r.garp_reasons) + len(r.value_reasons), r.ticker),
     )

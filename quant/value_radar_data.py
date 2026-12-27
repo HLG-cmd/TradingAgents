@@ -69,7 +69,7 @@ from wb_analysis._verify_earnings_quality import analyze_one as verify_us_earnin
 from wb_analysis._westock import WESTOCK, parse_md_table, run_westock
 
 CACHE_DIR = Path(os.path.expanduser("~")) / ".tradingagents" / "cache"
-RADAR_CACHE_SCHEMA = 4
+RADAR_CACHE_SCHEMA = 5
 
 CN_INDEX_POOLS: dict[str, tuple[str, str]] = {
     "hs300": ("sh000300", "沪深300"),
@@ -121,12 +121,15 @@ def _purge_stale_caches(keep: Path) -> int:
     return removed
 
 
-def _load_cached(path: Path) -> tuple[list[StockMetrics], dict[str, Any]] | None:
+def _load_cached_with_schema(
+    path: Path, valid_schemas: set[int]
+) -> tuple[list[StockMetrics], dict[str, Any], int] | None:
     if not path.is_file():
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if raw.get("schema") != RADAR_CACHE_SCHEMA:
+        sch = raw.get("schema")
+        if sch not in valid_schemas:
             return None
         items = []
         for row in raw.get("items", []):
@@ -136,10 +139,15 @@ def _load_cached(path: Path) -> tuple[list[StockMetrics], dict[str, Any]] | None
             row["eq_warns"] = tuple(row.get("eq_warns") or ())
             row["data_sources"] = tuple(row.get("data_sources") or ())
             items.append(StockMetrics(**row))
-        return items, dict(raw.get("meta") or {})
+        return items, dict(raw.get("meta") or {}), int(sch)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         log_gap("value_radar.cache_load", exc)
         return None
+
+
+def _load_cached(path: Path) -> tuple[list[StockMetrics], dict[str, Any]] | None:
+    res = _load_cached_with_schema(path, {RADAR_CACHE_SCHEMA})
+    return (res[0], res[1]) if res is not None else None
 
 
 def _save_cached(path: Path, items: list[StockMetrics], meta: dict[str, Any]) -> None:
@@ -566,9 +574,14 @@ def fetch_us_metrics(
     seed = ",".join(sorted(universe)) + f"|lim={eff_lim}"
     cpath = _cache_path("us", pool if not tickers else "custom", as_of, seed)
     if not refresh:
-        cached = _load_cached(cpath)
+        cached = _load_cached_with_schema(cpath, {RADAR_CACHE_SCHEMA, RADAR_CACHE_SCHEMA - 1})
         if cached is not None:
-            return cached
+            c_items, c_meta, c_sch = cached
+            if c_sch == RADAR_CACHE_SCHEMA:
+                return c_items, c_meta
+            upgraded = _enrich_statement_quality_batch(c_items, as_of)
+            _save_cached(cpath, upgraded, c_meta)
+            return upgraded, c_meta
 
     bench_20d, us_10y = _fetch_us_benchmark(as_of)
     fast_items: list[StockMetrics] = []
@@ -606,7 +619,7 @@ def fetch_us_metrics(
                 if done_d % 50 == 0 or done_d == len(to_enrich):
                     print(f"  [美股深检] {done_d}/{len(to_enrich)}", flush=True)
 
-    final_items = [enriched.get(m.ticker, m) for m in fast_items]
+    final_items = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in fast_items], as_of, refresh=refresh)
     meta = {
         "market": "US",
         "pool": pool if not tickers else "custom",
@@ -1222,6 +1235,229 @@ def _yf_row_vals(df: Any, names: tuple[str, ...]) -> list[float]:
     return []
 
 
+def _stmt_quality_cache_path(as_of: str) -> Path:
+    """跨市场季度三表增强指标缓存（F-Score / 3Y FCF / SBC / 净回购 / 利息覆盖）。"""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    m = re.match(r"(\d{4})-(\d{2})", as_of or "")
+    if m:
+        yr, mo = int(m.group(1)), int(m.group(2))
+        return CACHE_DIR / f"stmt_quality_{yr}Q{(mo - 1) // 3 + 1}.json"
+    return CACHE_DIR / "stmt_quality_latest.json"
+
+
+def _load_stmt_quality_cache(as_of: str) -> dict[str, dict[str, Any]]:
+    path = _stmt_quality_cache_path(as_of)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+    except (OSError, ValueError, TypeError) as exc:
+        log_gap("value_radar.stmt_q_load", exc)
+    return {}
+
+
+def _save_stmt_quality_cache(as_of: str, data: dict[str, dict[str, Any]]) -> None:
+    if not data:
+        return
+    path = _stmt_quality_cache_path(as_of)
+    try:
+        for old in path.parent.glob("stmt_quality_*.json"):
+            if old.name != path.name:
+                try:
+                    old.unlink()
+                except OSError as exc:
+                    log_gap("value_radar.stmt_q_purge", exc)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8", newline="\n")
+    except OSError as exc:
+        log_gap("value_radar.stmt_q_save", exc)
+
+
+def compute_piotroski_f_score(inc: Any, bal: Any, cf: Any) -> tuple[int | None, int | None]:
+    """基于多期年报三表计算 Piotroski F-Score（纯函数，返回 `(score, computable_max)`）。"""
+    revs = _yf_row_vals(inc, ("Operating Revenue", "Total Revenue"))
+    nis = _yf_row_vals(inc, ("Net Income Common Stockholders", "Net Income"))
+    gp = _yf_row_vals(inc, ("Gross Profit",))
+    assets = _yf_row_vals(bal, ("Total Assets",))
+    liabs = _yf_row_vals(bal, ("Total Liabilities Net Minority Interest",))
+    debts = _yf_row_vals(bal, ("Total Debt", "Long Term Debt"))
+    ca = _yf_row_vals(bal, ("Current Assets",))
+    cl = _yf_row_vals(bal, ("Current Liabilities",))
+    shs = _yf_row_vals(bal, ("Ordinary Shares Number", "Share Issued"))
+    ocfs = _yf_row_vals(cf, ("Operating Cash Flow",))
+
+    score = max_n = 0
+    if nis and assets and assets[0] > 0:
+        max_n += 1
+        score += int(nis[0] / assets[0] > 0)
+    if ocfs:
+        max_n += 1
+        score += int(ocfs[0] > 0)
+    if len(nis) >= 2 and len(assets) >= 2 and assets[0] > 0 and assets[1] > 0:
+        max_n += 1
+        score += int((nis[0] / assets[0]) > (nis[1] / assets[1]))
+    if ocfs and nis:
+        max_n += 1
+        score += int(ocfs[0] > nis[0])
+    lev_num = debts if len(debts) >= 2 else liabs
+    if len(lev_num) >= 2 and len(assets) >= 2 and assets[0] > 0 and assets[1] > 0:
+        max_n += 1
+        score += int((lev_num[0] / assets[0]) <= (lev_num[1] / assets[1]) + 0.005)
+    if len(ca) >= 2 and len(cl) >= 2 and cl[0] > 0 and cl[1] > 0:
+        max_n += 1
+        score += int((ca[0] / cl[0]) >= (ca[1] / cl[1]) - 0.02)
+    if len(shs) >= 2 and shs[1] > 0:
+        max_n += 1
+        score += int(shs[0] <= shs[1] * 1.01)
+    if len(gp) >= 2 and len(revs) >= 2 and revs[0] > 0 and revs[1] > 0:
+        max_n += 1
+        score += int((gp[0] / revs[0]) >= (gp[1] / revs[1]) - 0.002)
+    if len(revs) >= 2 and len(assets) >= 2 and assets[0] > 0 and assets[1] > 0:
+        max_n += 1
+        score += int((revs[0] / assets[0]) >= (revs[1] / assets[1]) - 0.005)
+    return (score, max_n) if max_n >= 4 else (None, None)
+
+
+def compute_statement_quality(inc: Any, bal: Any, cf: Any) -> dict[str, Any]:
+    """从三表统一计算 6 项制度级质量指标（纯函数，US/CN 通用，不依赖当日市值）。"""
+    f_score, f_max = compute_piotroski_f_score(inc, bal, cf)
+    revs = _yf_row_vals(inc, ("Operating Revenue", "Total Revenue"))
+    gp = _yf_row_vals(inc, ("Gross Profit",))
+    ebit = _yf_row_vals(inc, ("EBIT", "Operating Income"))
+    int_exp = _yf_row_vals(inc, ("Interest Expense", "Interest Expense Non Operating"))
+    debts = _yf_row_vals(bal, ("Total Debt",))
+    eqs = _yf_row_vals(bal, ("Common Stock Equity", "Stockholders Equity"))
+    shs = _yf_row_vals(bal, ("Ordinary Shares Number", "Share Issued"))
+    ocfs = _yf_row_vals(cf, ("Operating Cash Flow",))
+    capex = _yf_row_vals(cf, ("Capital Expenditure",))
+    fcfs = _yf_row_vals(cf, ("Free Cash Flow",))
+    if not fcfs and ocfs and capex:
+        fcfs = [o + c for o, c in zip(ocfs, capex)]
+    sbcs = _yf_row_vals(cf, ("Stock Based Compensation",))
+    reps = _yf_row_vals(cf, ("Repurchase Of Capital Stock", "Common Stock Payments"))
+    isss = _yf_row_vals(cf, ("Issuance Of Capital Stock",))
+
+    fcf_3y = fcfs[:3]
+    fcf_pos_3y = sum(1 for v in fcf_3y if v > 0) if len(fcf_3y) >= 3 else None
+    fcf_3y_avg_raw = (sum(fcf_3y) / len(fcf_3y)) if len(fcf_3y) >= 2 else None
+    fcf_ex_sbc_raw = (fcfs[0] - max(sbcs[0], 0.0)) if (fcfs and sbcs and sbcs[0] > 0) else None
+
+    net_bb_raw = None
+    if reps:
+        rep_pos = -reps[0] if reps[0] < 0 else reps[0]
+        iss_pos = isss[0] if (isss and isss[0] > 0) else 0.0
+        net_bb_raw = rep_pos - iss_pos
+
+    dil_3y = None
+    if len(shs) >= 2 and shs[0] > 0:
+        n_yrs = min(len(shs) - 1, 3)
+        if shs[n_yrs] > 0:
+            dil_3y = round(((shs[0] / shs[n_yrs]) ** (1.0 / n_yrs) - 1.0) * 100.0, 2)
+
+    int_cov = None
+    if ebit:
+        if int_exp and abs(int_exp[0]) > 0:
+            int_cov = round(ebit[0] / abs(int_exp[0]), 1)
+        elif ebit[0] > 0 and (
+            (int_exp and int_exp[0] == 0)
+            or (debts and debts[0] == 0)
+            or (debts and eqs and eqs[0] > 0 and debts[0] / eqs[0] < 0.02)
+        ):
+            int_cov = 99.0
+
+    gm_pct = round(gp[0] / revs[0] * 100.0, 2) if (gp and revs and revs[0] > 0) else None
+    return {
+        "f_score": f_score,
+        "f_score_max": f_max,
+        "fcf_pos_years_3y": fcf_pos_3y,
+        "fcf_3y_avg_raw": fcf_3y_avg_raw,
+        "fcf_ex_sbc_raw": fcf_ex_sbc_raw,
+        "net_buyback_raw": net_bb_raw,
+        "share_dilution_3y_pct": dil_3y,
+        "interest_coverage": int_cov,
+        "gross_margin_pct": gm_pct,
+    }
+
+
+def _fetch_one_stmt_quality(ticker: str) -> dict[str, Any] | None:
+    """单票拉取 yfinance 年报三表并计算 6 项质量指标（供并发补全）。"""
+    try:
+        t = yf.Ticker(ticker)
+        inc, bal, cf = t.income_stmt, t.balance_sheet, t.cashflow
+        if inc is None or getattr(inc, "empty", True):
+            return None
+        return compute_statement_quality(inc, bal, cf)
+    except Exception as exc:  # noqa: BLE001
+        log_gap(f"value_radar.stmt_q.{ticker}", exc)
+        return None
+
+
+def _apply_statement_quality(m: StockMetrics, q: dict[str, Any] | None) -> StockMetrics:
+    """将季度三表质量字典与当日市值/股息率动态合并进 `StockMetrics`（纯函数）。"""
+    if not q:
+        return m
+    mc = m.market_cap
+    fcf_3y_avg_y = (
+        round(float(q["fcf_3y_avg_raw"]) / mc * 100.0, 2)
+        if (q.get("fcf_3y_avg_raw") is not None and mc and mc > 0)
+        else m.fcf_3y_avg_yield_pct
+    )
+    fcf_ex_sbc_y = (
+        round(float(q["fcf_ex_sbc_raw"]) / mc * 100.0, 2)
+        if (q.get("fcf_ex_sbc_raw") is not None and mc and mc > 0)
+        else m.fcf_ex_sbc_yield_pct
+    )
+    sh_yield = m.shareholder_yield_pct
+    if q.get("net_buyback_raw") is not None and mc and mc > 0:
+        bb_y = max(-15.0, min(20.0, float(q["net_buyback_raw"]) / mc * 100.0))
+        sh_yield = round((m.div_yield_pct or 0.0) + bb_y, 2)
+    data = asdict(m)
+    data.update({
+        "f_score": q.get("f_score") if q.get("f_score") is not None else m.f_score,
+        "f_score_max": q.get("f_score_max") if q.get("f_score_max") is not None else m.f_score_max,
+        "fcf_pos_years_3y": q.get("fcf_pos_years_3y") if q.get("fcf_pos_years_3y") is not None else m.fcf_pos_years_3y,
+        "fcf_3y_avg_yield_pct": fcf_3y_avg_y,
+        "fcf_ex_sbc_yield_pct": fcf_ex_sbc_y,
+        "shareholder_yield_pct": sh_yield,
+        "share_dilution_3y_pct": q.get("share_dilution_3y_pct") if q.get("share_dilution_3y_pct") is not None else m.share_dilution_3y_pct,
+        "interest_coverage": q.get("interest_coverage") if q.get("interest_coverage") is not None else m.interest_coverage,
+        "gross_margin_pct": m.gross_margin_pct if m.gross_margin_pct is not None else q.get("gross_margin_pct"),
+        "closes": m.closes,
+        "eq_reasons": m.eq_reasons,
+        "eq_warns": m.eq_warns,
+        "data_sources": m.data_sources,
+    })
+    return StockMetrics(**data)
+
+
+def _enrich_statement_quality_batch(
+    items: list[StockMetrics], as_of: str, *, refresh: bool = False
+) -> list[StockMetrics]:
+    """为所有已深检标的并发补全 F-Score / 3Y FCF / 扣SBC / 股东回报 / 利息覆盖（带季度缓存）。"""
+    q_cache = _load_stmt_quality_cache(as_of)
+    need = [
+        m.ticker for m in items
+        if m.deep_audited and (refresh or m.ticker not in q_cache) and m.f_score is None
+    ]
+    if need:
+        _sync_system_proxy_env()
+        print(f"  [三表增强] 补全 {len(need)} 只标的 F-Score/3Y-FCF/SBC/回购/利息覆盖...", flush=True)
+        updated = False
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futs = {ex.submit(_fetch_one_stmt_quality, tk): tk for tk in need}
+            for done_n, fut in enumerate(as_completed(futs), start=1):
+                res = fut.result()
+                if res:
+                    q_cache[futs[fut]] = res
+                    updated = True
+                if done_n % 60 == 0 or done_n == len(need):
+                    print(f"  [三表增强] {done_n}/{len(need)}", flush=True)
+        if updated:
+            _save_stmt_quality_cache(as_of, q_cache)
+    return [_apply_statement_quality(m, q_cache.get(m.ticker)) if m.deep_audited else m for m in items]
+
+
 def _extract_cn_yf_finance(disp: str) -> dict[str, Any] | None:
     """用 yfinance 拉取 A 股年报三表作为 westock 限频时的零限流兜底（返回标准化财务字典）。"""
     try:
@@ -1272,6 +1508,7 @@ def _extract_cn_yf_finance(disp: str) -> dict[str, Any] | None:
         ni_yoy = round((nis[0] / nis[1] - 1.0) * 100.0, 2) if (len(nis) >= 2 and nis[1] > 0) else None
         rev_cagr3 = round(((revs[0] / revs[3]) ** (1.0 / 3.0) - 1.0) * 100.0, 2) if (len(revs) >= 4 and revs[0] > 0 and revs[3] > 0) else rev_yoy
         ni_cagr3 = round(((nis[0] / nis[3]) ** (1.0 / 3.0) - 1.0) * 100.0, 2) if (len(nis) >= 4 and nis[0] > 0 and nis[3] > 0) else ni_yoy
+        stmt_q = compute_statement_quality(inc, bal, cf)
         return {
             "src": "yfinance",
             "roe_pct": roe_pct,
@@ -1289,6 +1526,7 @@ def _extract_cn_yf_finance(disp: str) -> dict[str, Any] | None:
             "rev_yoy_pct": rev_yoy,
             "ni_yoy_pct": ni_yoy,
             "np_to_cut_ratio": None,
+            **{k: v for k, v in stmt_q.items() if k != "gross_margin_pct"},
         }
     except Exception as exc:  # noqa: BLE001
         log_gap(f"value_radar.cn_fin_yf.{disp}", exc)
@@ -1374,7 +1612,7 @@ def _apply_cn_fin_record(
         "deep_audited": True,
         "data_sources": tuple(sources),
     })
-    return StockMetrics(**data)
+    return _apply_statement_quality(StockMetrics(**data), rec)
 
 
 def _westock_finance_with_retry(
@@ -1570,9 +1808,14 @@ def fetch_cn_metrics(
     seed = ",".join(sorted(p[0] for p in pairs)) + f"|lim={eff_lim}|ht={not no_hithink}"
     cpath = _cache_path("cn", pool if not tickers else "custom", as_of, seed)
     if not refresh:
-        cached = _load_cached(cpath)
+        cached = _load_cached_with_schema(cpath, {RADAR_CACHE_SCHEMA, RADAR_CACHE_SCHEMA - 1})
         if cached is not None:
-            return cached
+            c_items, c_meta, c_sch = cached
+            if c_sch == RADAR_CACHE_SCHEMA:
+                return c_items, c_meta
+            upgraded = _enrich_statement_quality_batch(c_items, as_of)
+            _save_cached(cpath, upgraded, c_meta)
+            return upgraded, c_meta
 
     print(f"  [A股池] {pool} 共 {len(pairs)} 只，正在批量拉取行情/档案/同花顺估值...", flush=True)
     cn_10y, bench_20d, pb_pct_map = _fetch_cn_macro_and_bench(as_of)
@@ -1601,7 +1844,7 @@ def fetch_cn_metrics(
         enriched, deep_fails, yf_fb_cnt = _fetch_cn_deep_stage(to_enrich, disp_to_wc, as_of, refresh=refresh)
         failed_records.extend(deep_fails)
 
-    final_items = [enriched.get(m.ticker, m) for m in fast_items]
+    final_items = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in fast_items], as_of, refresh=refresh)
     meta = {
         "market": "CN",
         "pool": pool if not tickers else "custom",
