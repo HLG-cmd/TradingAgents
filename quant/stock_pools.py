@@ -34,6 +34,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -198,15 +199,24 @@ def _load_cached(kind: str, max_age_days: float = 1.0) -> list[str] | None:
 
 
 def _save_cached(kind: str, tickers: list[str], url: str) -> None:
+    target = _cache_path(kind)
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        _cache_path(kind).write_text(json.dumps({
+        tmp.write_text(json.dumps({
             "date": _clock.iso_today(),
             "source": url,
             "count": len(tickers),
             "tickers": tickers,
         }, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+        os.replace(tmp, target)
     except OSError:
         pass   # 缓存写不进去不该影响主流程
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 # ── 公开接口 ─────────────────────────────────────────────────────────────

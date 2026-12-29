@@ -63,6 +63,7 @@ import datetime as dt
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -248,6 +249,21 @@ def _get(url: str) -> requests.Response:
 
 # ── CIK 映射 ─────────────────────────────────────────────────────────────
 
+def _atomic_write_json(path: Path, obj: object, *, ensure_ascii: bool = True) -> None:
+    """原子落盘 JSON（同目录临时文件 + os.replace，防多进程并发写截断）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(obj, ensure_ascii=ensure_ascii), encoding="utf-8", newline="\n")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 def load_cik_map(force: bool = False) -> dict[str, str]:
     """{TICKER: CIK(10位零填充)}。全市场一张表。
 
@@ -268,9 +284,8 @@ def load_cik_map(force: bool = False) -> dict[str, str]:
         cik = str(item.get("cik_str", "")).strip()
         if tk and cik:
             out.setdefault(tk, cik.zfill(10))
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        p.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        _atomic_write_json(p, out, ensure_ascii=False)
     except OSError:
         pass
     return out
@@ -301,7 +316,7 @@ def fetch_facts(ticker: str, force: bool = False) -> dict:
             slim = slim_facts(cached)
             slim["slim"] = True
             try:
-                p.write_text(json.dumps(slim), encoding="utf-8")
+                _atomic_write_json(p, slim)
             except OSError:
                 pass
             return slim
@@ -313,9 +328,8 @@ def fetch_facts(ticker: str, force: bool = False) -> dict:
     raw = _get(FACTS_URL.format(cik=cik)).json()
     data = slim_facts(raw)
     data["slim"] = True
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        p.write_text(json.dumps(data), encoding="utf-8")
+        _atomic_write_json(p, data)
     except OSError:
         pass
     return data
@@ -678,6 +692,19 @@ def get_point_in_time(ticker: str, as_of: str, facts: dict | None = None) -> dic
         out[concept] = rec["val"] if rec else None
         out[f"{concept}_tag"] = tag or None
         out[f"{concept}_end"] = rec["end"] if rec else None
+
+    # 资产负债表期别对齐校验：部分公司停用 us-gaap:Liabilities 标签后，若不校对 end 日期，
+    # 会拿十年前旧负债除以当期资产（如 TMUS 2013 负债 / 2026 资产 = 4.8%，真实 73.6%）。
+    if out.get("assets") is not None and out.get("assets_end"):
+        if out.get("liabilities") is None or out.get("liabilities_end") != out["assets_end"]:
+            if out.get("equity") is not None and out.get("equity_end") == out["assets_end"]:
+                out["liabilities"] = out["assets"] - out["equity"]
+                out["liabilities_tag"] = "derived:Assets-Equity"
+                out["liabilities_end"] = out["assets_end"]
+            else:
+                out["liabilities"] = None
+                out["liabilities_tag"] = None
+                out["liabilities_end"] = None
 
     # 派生指标
     ni, eq, rev = out["net_income"], out["equity"], out["revenue"]

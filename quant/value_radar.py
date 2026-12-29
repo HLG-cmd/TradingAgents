@@ -102,7 +102,7 @@ def _print_track(title: str, rows: list[EvaluationRow], *, is_value: bool = Fals
     print(hdr)
     print("-" * 92)
     for r in rows[:20]:
-        st = "🟢右侧" if r.regime_status == "ALLOW_BULL" else "🟡观察"
+        st = "🟢右侧" if r.regime_status == "ALLOW_BULL" else ("🟠过热" if r.regime_status == "OVERHEAT" else "🟡观察")
         cap_ret = r.roic_pct if r.roic_pct is not None else r.roe_pct
         def _f(v, nd=1):
             return f"{v:.{nd}f}" if v is not None else "—"
@@ -125,10 +125,14 @@ def _print_etf_track(rows: list[EtfEvaluationRow]) -> None:
     print(hdr)
     print("-" * 100)
     for r in rows[:35]:
-        st = "🟢右侧" if r.regime_status == "ALLOW_BULL" else "🟡观察"
+        st = "🟢右侧" if r.regime_status == "ALLOW_BULL" else ("🟠过热" if r.regime_status == "OVERHEAT" else "🟡观察")
         def _f(v, nd=1):
             return f"{v:.{nd}f}" if v is not None else "—"
-        pe_col = f"{r.pe_ttm:.1f}/{r.pe_pct:.0f}%" if (r.pe_ttm and r.pe_pct) else (_f(r.pe_ttm, 1) if r.pe_ttm else "—")
+        pe_col = (
+            f"{r.pe_ttm:.1f}/{r.pe_pct:.0f}%"
+            if (r.pe_ttm is not None and r.pe_pct is not None)
+            else (_f(r.pe_ttm, 1) if r.pe_ttm is not None else "—")
+        )
         prem = f"{r.premium_pct:+.2f}" if r.premium_pct is not None else "—"
         aum_s = f"{r.aum_b:.1f}{'B' if r.market == 'US' else '亿'}" if r.aum_b is not None else "—"
         print(
@@ -242,6 +246,8 @@ def _run_stock_engines(
             f"→快照{len(us_items)}→深检{us_meta.get('deep_audited', 0)}"
             f"（5Y_PB分位{us_meta.get('pb_pct_5y_matched', 0)}/失败{us_meta.get('failed_count', 0)}）"
         )
+        if as_of < _clock.iso_today():
+            notes.append("美股提示: yfinance.info为实时快照，历史--date仅截断K线与EDGAR")
     return items, universe_total, cn_rf, us_rf
 
 

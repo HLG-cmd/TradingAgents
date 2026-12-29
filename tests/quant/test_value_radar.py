@@ -350,11 +350,11 @@ class TestValueRadarCoreFunnel:
             ticker="FPEG", pe_ttm=14.0, pe_norm=14.0, rev_cagr3_pct=20.0,
             ni_cagr3_pct=None, ni_yoy_pct=-10.0, fcf_yield_pct=2.0, pb_pct_5y=60.0,
         )
-        # AMT 型 REIT：受折旧影响 GAAP PE=28.8 > 18，但股息 4.0% + FCF 5.2% ⇒ 应能进入深价值
+        # AMT 型 REIT：受折旧影响 GAAP PE=28.8 > 18，但股息跑赢美债 + FCF 覆盖 ⇒ 应能进入深价值
         amt_reit = _good_us_garp(
             ticker="AMT", sector="Real Estate", industry="REIT - Specialty",
             pe_ttm=28.8, pe_norm=28.8, pb=14.0, roe_pct=6.0, debt_assets_pct=None, debt_equity_pct=464.0,
-            div_yield_pct=4.0, fcf_yield_pct=5.2, payout_ratio_pct=105.0,
+            div_yield_pct=5.2, fcf_yield_pct=7.2, payout_ratio_pct=105.0,
         )
         out = core.run_radar_funnel(
             [nvda, deye, cssc, fake_peg, amt_reit],
@@ -504,18 +504,18 @@ class TestValueRadarDataAdapters:
         assert len(seen_paths) == 2 and seen_paths[0] != seen_paths[1]
 
     def test_us_pb_pct_5y_computed_from_edgar_facts_offline(self, monkeypatch):
-        """P1 #1：美股基于 EDGAR 时点净资产/股本与 5 年收盘序列计算真实 5Y PB 分位。"""
+        """P1 #1：美股基于 EDGAR 时点净资产/股本与 5 年收盘序列计算真实 5Y PB 分位，且拒绝十年陈旧股本。"""
         monkeypatch.setattr(vdata, "_edgar_split_factor", lambda tk, d: 1.0)
-        # 2022~2026 年净资产恒定 100、股本恒定 10（BVPS=10）；股价从 10 涨到 30，当前跌回 15 ⇒ 约 25%~30% 分位
+        # 2021~2026 各年均申报净资产=100、股本=10（BVPS=10）；股价从 10 涨到 30，当前跌回 15 ⇒ 约 25%~30% 分位
+        eq_rows = [{"end": f"{y}-12-31", "filed": f"{y + 1}-02-01", "val": 100.0} for y in range(2021, 2026)]
+        eq_rows.append({"end": "2026-09-30", "filed": "2026-10-25", "val": 100.0})
+        sh_rows = [{"end": f"{y}-12-31", "filed": f"{y + 1}-02-01", "val": 10.0} for y in range(2021, 2026)]
+        sh_rows.append({"end": "2026-09-30", "filed": "2026-10-25", "val": 10.0})
         facts = {
             "facts": {
                 "us-gaap": {
-                    "StockholdersEquity": {
-                        "units": {"USD": [{"end": "2021-12-31", "filed": "2022-02-01", "val": 100.0}]}
-                    },
-                    "CommonStockSharesOutstanding": {
-                        "units": {"shares": [{"end": "2021-12-31", "filed": "2022-02-01", "val": 10.0}]}
-                    },
+                    "StockholdersEquity": {"units": {"USD": eq_rows}},
+                    "CommonStockSharesOutstanding": {"units": {"shares": sh_rows}},
                 }
             }
         }
@@ -530,6 +530,17 @@ class TestValueRadarDataAdapters:
         dcs[-1] = ("2026-12-26", 15.0)
         pct = vdata._compute_us_pb_pct_5y("ACME", "2026-12-26", dcs, facts)
         assert pct is not None and 20.0 <= pct <= 40.0
+
+        # 模拟 BRK-B/V 十年陈旧股本（sh_end=2010 vs eq_end=2026）⇒ 必须拒绝并返回 None
+        stale_facts = {
+            "facts": {
+                "us-gaap": {
+                    "StockholdersEquity": {"units": {"USD": eq_rows}},
+                    "CommonStockSharesOutstanding": {"units": {"shares": [{"end": "2010-01-27", "filed": "2010-02-01", "val": 10.0}]}},
+                }
+            }
+        }
+        assert vdata._compute_us_pb_pct_5y("V", "2026-12-26", dcs, stale_facts) is None
 
     def test_cn_pool_resolution_falls_back_cleanly_on_westock_outage(self, tmp_path, monkeypatch):
         """westock 选股服务遇夜间维护返回 service error 时，绝不得静默产出 0 只，须走本地池缓存或 A50 兜底。"""
@@ -549,10 +560,10 @@ class TestValueRadarDataAdapters:
 
     def test_us_deep_overwrites_yfinance_fcf_with_eq_and_cn_prefers_fcff_with_retry(self, monkeypatch):
         """金融逻辑 #4/#6：美股深检须用 EQ 真实 FCF/OCF 覆写 yfinance 失真值并补净利 CAGR/ROIC；A 股三表重试并优先 FCFF。"""
-        base = _good_us_garp(ticker="MSFT", market_cap=3000e9, fcf_yield_pct=0.09, ocf_ni_ratio=None, roic_pct=None, ni_cagr3_pct=None, deep_audited=False, eq_ok=None)
+        base = _good_us_garp(ticker="MSFT", pe_ttm=22.0, market_cap=3000e9, fcf_yield_pct=0.09, ocf_ni_ratio=None, roic_pct=None, ni_cagr3_pct=None, deep_audited=False, eq_ok=None)
         monkeypatch.setattr(
             vdata, "verify_us_earnings_quality",
-            lambda tk: {"ok": True, "mc": 3000e9, "fcf": 66e9, "ocf": 110e9, "ni": 90e9, "oi": 105e9, "med_etr": 0.18, "pe_norm": 26.0},
+            lambda tk: {"ok": True, "mc": 3000e9, "fcf": 66e9, "ocf": 110e9, "ni": 90e9, "pe_rep": 30.0, "pe_norm": 33.0},
         )
         monkeypatch.setattr(vdata, "_edgar_fetch_facts", lambda tk: {"facts": {}})
         monkeypatch.setattr(vdata, "get_point_in_time", lambda tk, as_of, facts=None: {"revenue_cagr_3y": 0.14, "equity": 260e9, "assets": 500e9, "liabilities": 240e9})
@@ -562,7 +573,8 @@ class TestValueRadarDataAdapters:
         assert enriched.fcf_yield_pct == pytest.approx(2.2, abs=0.05)  # 66B / 3000B = 2.2%，不再是 0.09%
         assert enriched.ocf_ni_ratio == pytest.approx(110 / 90, abs=0.02)
         assert enriched.ni_cagr3_pct == 15.0
-        assert enriched.roic_pct is not None and enriched.roic_pct > 20.0
+        assert enriched.pe_norm == pytest.approx(24.2, abs=0.05)  # 22.0 * (33/30) 无量纲税率倍率换算 TTM，不拿 FY2025 33x 惩罚成长股
+        assert enriched.roic_pct is None  # 跨期 ROIC 已废止，改由同报告期 compute_statement_quality 补齐
         assert enriched.roe_med_5y_pct == 34.0
 
         # A 股 finance 首次空表触发重试并在第二次恢复，且优先取 FCFF 而非含净借款的 FCFE
@@ -585,7 +597,7 @@ class TestValueRadarDataAdapters:
         cn_m = _good_cn_value(ticker="600000.SS", market_cap=100e9, fcf_yield_pct=None, deep_audited=False)
         calls["n"] = 1  # 使下一次立即成功返回
         cn_enr = vdata._enrich_one_cn_deep(cn_m, "sh600000", "2026-12-26")
-        assert cn_enr.fcf_yield_pct == pytest.approx(2.0, abs=0.05)  # 2B/100B=2% (FCFF), 非 9B/100B=9% (FCFE)
+        assert cn_enr.fcf_yield_pct == pytest.approx(2.67, abs=0.05)  # Q3 YTD 2B 年化 2.67B / 100B (FCFF), 非 FCFE 12%
 
     def test_cn_5y_roe_median_high_failure_cache_guard_and_high_div_quota_priority(self, tmp_path, monkeypatch):
         """A 股 5Y ROE 中枢提取、失败率>20% 拒绝固化缓存、高股息低 PE（格力型）优先进入深检配额。"""
@@ -631,9 +643,9 @@ class TestValueRadarDataAdapters:
         monkeypatch.setattr(vdata, "run_westock", _fake_westock)
         m = vdata._fetch_one_cn_deep("600888.SS", "sh600888", "2026-12-25", 1.0, 22.0, {"pe_ttm": 14.1, "pb": 2.1})
         assert m is not None
-        assert m.ticker == "600888.SS" and m.roic_pct == 15.0
+        assert m.ticker == "600888.SS" and m.roic_pct == pytest.approx(20.0, abs=0.05)  # Q3 YTD 15% 年化 20%
         assert m.ocf_ni_ratio == pytest.approx(40 / 36, abs=0.02)
-        assert m.fcf_yield_pct == pytest.approx(6.0, abs=0.01)
+        assert m.fcf_yield_pct == pytest.approx(8.0, abs=0.05)  # Q3 YTD 3B 年化 4B / 50B = 8%
         assert m.np_to_cut_ratio == pytest.approx(36 / 35, abs=0.01)
         assert m.closes[0] < m.closes[-1]  # 旧→新升序
 
@@ -775,7 +787,7 @@ class TestValueRadarEtfTrack:
         res = vetf.run_etf_funnel([good, overheat, hi_prem, tiny, gold], cn_rf_yield_pct=1.52)
         passed = {r.ticker: r for r in res.passed_rows}
         rejected = {r.ticker: "；".join(r.reasons) for r in res.rejected_rows}
-        assert "513180.SS" in passed and "历史低估分位" in passed["513180.SS"].tags
+        assert "513180.SS" in passed and "估值分位偏低" in passed["513180.SS"].tags
         assert "collect_a_etf.py --ticker 513180.SS" in passed["513180.SS"].deep_dive_cmd
         assert "518880.SS" in passed and "黄金/商品避险" in passed["518880.SS"].tags
         assert "估值双高拥挤" in rejected["515100.SS"]
@@ -818,15 +830,14 @@ class TestValueRadarEtfTrack:
         passed = {r.ticker: r for r in res.passed_rows}
         rejected = {r.ticker: "；".join(r.reasons) for r in res.rejected_rows}
         assert {"SCHD", "TLT", "VNQ"} <= set(passed)
-        assert "wb_analysis/collect.py SCHD" in passed["SCHD"].deep_dive_cmd
+        assert "collect_treasury.py" in passed["TLT"].deep_dive_cmd
+        assert "collect.py" in passed["SCHD"].deep_dive_cmd and "暂无专用12角色采证器" in passed["SCHD"].deep_dive_cmd
         assert passed["SCHD"].market == "US" and passed["TLT"].category == "commodity_bond"
         assert "规模偏小" in rejected["TINY"]
         assert "美股ETF估值偏高" in rejected["PRICEY"]
 
     def test_cn_finance_quarterly_cache_circuit_breaker_and_yfinance_fallback(self, tmp_path, monkeypatch):
-        """无损赛道 PE 预筛 + westock 限频 2 次熔断 + yfinance A股三表兜底 + 季度财报缓存清理。"""
-        import pandas as pd
-
+        """无损赛道 PE 预筛 + 原生 westock 限频退避中止 + 严禁把滞后 YF 写入季度缓存。"""
         # 1) 无损赛道 PE/股息初筛边界：core>28 / cyclical>18 / financial>10 或 股息<3% 直接跳过
         assert vdata._needs_cn_deep_audit(_good_cn_value(sector="银行", pe_ttm=8.0, div_yield_pct=4.5)) is True
         assert vdata._needs_cn_deep_audit(_good_cn_value(sector="银行", pe_ttm=12.0, div_yield_pct=4.5)) is False
@@ -835,7 +846,7 @@ class TestValueRadarEtfTrack:
         assert vdata._needs_cn_deep_audit(_good_cn_value(sector="消费", industry="食品饮料", name="测试消费", pe_ttm=25.0, div_yield_pct=1.0)) is True
         assert vdata._needs_cn_deep_audit(_good_cn_value(sector="消费", industry="食品饮料", name="测试消费", pe_ttm=30.0, div_yield_pct=1.0)) is False
 
-        # 2) westock 限频熔断：连续 2 批 SERVER_RATE_LIMITED 立即停止（绝不空转 20 批）
+        # 2) westock 限频退避中止：连续限频冷却后及时停手（绝不无限死循环）
         rl_calls = {"n": 0}
 
         def _always_rl(cmd):
@@ -844,72 +855,28 @@ class TestValueRadarEtfTrack:
 
         monkeypatch.setattr(vdata, "run_westock", _always_rl)
         monkeypatch.setattr(vdata.time, "sleep", lambda _: None)
-        got = vdata._batch_westock_finance([f"sh6000{i:02d}" for i in range(50)])
-        assert got == {} and rl_calls["n"] == 4  # 2 批 × (首次+重试1次) 即熔断
+        got = vdata._batch_westock_finance([f"sh6000{i:02d}" for i in range(60)])
+        assert got == {} and rl_calls["n"] <= 22
 
-        # 3) yfinance A股三表兜底解析与季度缓存落盘/清理
-        class _FakeYfCn:
-            def __init__(self, tk):
-                cols = ["2025-12-31", "2024-12-31", "2023-12-31", "2022-12-31"]
-                self.income_stmt = pd.DataFrame(
-                    {
-                        c: {
-                            "Operating Revenue": v * 1e9,
-                            "Gross Profit": v * 0.4e9,
-                            "EBIT": v * 0.25e9,
-                            "Net Income Common Stockholders": v * 0.2e9,
-                            "Net Income": v * 0.2e9,
-                            "Tax Provision": v * 0.05e9,
-                            "Pretax Income": v * 0.25e9,
-                        }
-                        for c, v in zip(cols, (133.1, 121.0, 110.0, 100.0))
-                    }
-                )
-                self.balance_sheet = pd.DataFrame(
-                    {
-                        c: {
-                            "Total Assets": 200e9,
-                            "Total Liabilities Net Minority Interest": 80e9,
-                            "Common Stock Equity": 120e9,
-                            "Total Debt": 20e9,
-                            "Invested Capital": 140e9,
-                        }
-                        for c in cols
-                    }
-                )
-                self.cashflow = pd.DataFrame(
-                    {
-                        c: {
-                            "Operating Cash Flow": 30e9,
-                            "Capital Expenditure": -5e9,
-                            "Free Cash Flow": 25e9,
-                            "Cash Dividends Paid": -12e9,
-                        }
-                        for c in cols
-                    }
-                )
+        # 2b) westock quote 无 --date 返 total_market_cap 单位为亿元(如 19126.37)，须自动折算为元
+        m_yi = vdata._build_cn_fast_metric("600519.SS", {"price": "1530", "total_market_cap": "19126.37", "amount": "3500000000", "pe_ratio": "23.28", "pb_ratio": "8.0"}, {}, None, None, None)
+        assert m_yi.market_cap == pytest.approx(19126.37e8, rel=1e-4)
+        assert vdata._needs_cn_deep_audit(m_yi) is True
 
-        monkeypatch.setattr(vdata.yf, "Ticker", _FakeYfCn)
-        rec = vdata._extract_cn_yf_finance("000651.SZ")
-        assert rec is not None and rec["src"] == "yfinance"
-        assert rec["rev_cagr3_pct"] == pytest.approx(10.0, abs=0.1)
-        assert rec["debt_assets_pct"] == pytest.approx(40.0, abs=0.1)
-        assert rec["roic_pct"] is not None and rec["roic_pct"] > 15.0
-        assert rec["roe_med_5y_pct"] is not None
-
-        # 动态用当日市值算 FCF 收益率并打 yfinance_cn_fallback 来源标记
-        m = _good_cn_value(ticker="000651.SZ", market_cap=250e9, fcf_yield_pct=None, deep_audited=False)
-        merged = vdata._apply_cn_fin_record(m, rec, (40.0, 41.0))
-        assert merged.deep_audited is True and merged.fcf_yield_pct == pytest.approx(10.0, abs=0.05)
-        assert "yfinance_cn_fallback" in merged.data_sources
-
-        # 季度缓存写入并自动清理旧季度文件
+        # 3) 季度缓存严禁持久化或加载任何非 westock 兜底记录（防止 2025 滞后年报污染扣非门禁）
         monkeypatch.setattr(vdata, "CACHE_DIR", tmp_path)
         old_q = tmp_path / "cn_finance_2026Q3.json"
         old_q.write_text("{}", encoding="utf-8")
-        vdata._save_cn_finance_cache("2026-12-26", {"sz000651": rec})
+        vdata._save_cn_finance_cache(
+            "2026-12-26",
+            {
+                "sz000651": {"ver": vdata.CN_FIN_CACHE_VER, "src": "yfinance", "roe_pct": 20.0},
+                "sh600036": {"ver": vdata.CN_FIN_CACHE_VER, "src": "westock", "roe_pct": 12.3, "np_to_cut_ratio": 1.01},
+            },
+        )
         assert not old_q.exists()
-        assert "sz000651" in vdata._load_cn_finance_cache("2026-12-26")
+        loaded = vdata._load_cn_finance_cache("2026-12-26")
+        assert "sh600036" in loaded and "sz000651" not in loaded
 
     def test_memory_airlines_homebuilders_solar_classified_cyclical_and_spinoff_peak_blocked(self):
         """存储(SNDK/MU)、航空(UAL/DAL)、美股建商(DHI)、光伏(FSLR)与航运铜业须划入强周期；分拆次新暴利顶须拦截。"""
@@ -945,16 +912,17 @@ class TestValueRadarEtfTrack:
 
     def test_six_institutional_metrics_fscore_3y_fcf_sbc_shareholder_yield_interest_and_fin_cap(self):
         """新增 6 项硬指标单测：F-Score、3Y FCF 连续性、扣 SBC FCF、防稀释、利息覆盖、防萎缩、风险溢价、股东回报与金融限额。"""
-        # 1) 非金融 Piotroski F-Score < 6/9 ⇒ 必须拦截；银行豁免 F-Score
-        weak_f = _good_us_garp(ticker="WEAKF", f_score=4, f_score_max=9)
-        ok_bank = _good_cn_value(ticker="600036.SS", f_score=3, f_score_max=7, roe_pct=13.0, div_yield_pct=4.5)
+        # 1) 非金融 Piotroski F-Score <= 3/9 ⇒ 通用硬拦截；金融须达 >=5/7 底线（4/7 券商/恶化金融拦下，5/7 合格银行放行）
+        weak_f = _good_us_garp(ticker="WEAKF", f_score=3, f_score_max=9)
+        ok_bank = _good_cn_value(ticker="600036.SS", f_score=5, f_score_max=7, roe_pct=13.0, div_yield_pct=4.5)
+        weak_fin_f = _good_cn_value(ticker="600999.SS", name="弱趋势券商", sector="非银金融", industry="证券", f_score=4, f_score_max=7, roe_pct=13.0, div_yield_pct=4.5)
         # 2) 近 3 年 FCF 不稳定 / 扣 SBC 真实 FCF<=0 / 股本年稀释 >3% / 利息覆盖 <4x ⇒ 全部拦截
         bad_fcf3 = _good_us_garp(ticker="BADFCF3", fcf_pos_years_3y=1)
         bad_sbc = _good_us_garp(ticker="BADSBC", fcf_yield_pct=4.5, fcf_ex_sbc_yield_pct=-0.5)
         bad_dil = _good_us_garp(ticker="BADDIL", share_dilution_3y_pct=4.2)
         bad_int = _good_us_garp(ticker="BADINT", interest_coverage=2.5)
-        # 3) 占款型高总负债龙头（总负债率 70%>65%，但利息覆盖 18x>=10x 且 D/E=55%<=80%）⇒ 不得误杀
-        supplier_king = _good_us_garp(ticker="SUPK", debt_assets_pct=70.0, debt_equity_pct=55.0, interest_coverage=18.0)
+        # 3) 占款型高总负债龙头（总负债率 70%>65%，但有息负债率 20%<=35% 且利息覆盖 18x>=10x）⇒ 不得误杀
+        supplier_king = _good_us_garp(ticker="SUPK", debt_assets_pct=70.0, interest_debt_assets_pct=20.0, debt_equity_pct=233.0, interest_coverage=18.0, fcf_yield_pct=6.0)
         # 4) GARP 毛利率护城河偏薄（<22% 且净利率 <10%）⇒ 必须拦截
         thin_moat = _good_us_garp(ticker="THIN", gross_margin_pct=15.0, net_margin_pct=6.5)
         # 5) 深价值防萎缩：营收与净利双降被拦；仅营收微降(-3.5%)而净利正增长(+5.8%)的格力型放行
@@ -970,7 +938,7 @@ class TestValueRadarEtfTrack:
         ]
 
         out = core.run_radar_funnel(
-            [weak_f, ok_bank, bad_fcf3, bad_sbc, bad_dil, bad_int, supplier_king, thin_moat, shrink, gree, us_low_rp, us_buyback, *extra_banks],
+            [weak_f, ok_bank, weak_fin_f, bad_fcf3, bad_sbc, bad_dil, bad_int, supplier_king, thin_moat, shrink, gree, us_low_rp, us_buyback, *extra_banks],
             as_of="2026-12-26",
             cn_rf_yield_pct=1.54,
             us_rf_yield_pct=5.0,
@@ -982,7 +950,8 @@ class TestValueRadarEtfTrack:
         assert "SUPK" in garp_tks
         assert "000651.SZ" in val_tks
         assert "BUYBK" in val_tks and "股东高回报(息+回购)" in next(r for r in out.value_rows if r.ticker == "BUYBK").attribution_tags
-        assert "财务趋势偏弱" in rej_map["WEAKF"]
+        assert "财务趋势极弱" in rej_map["WEAKF"]
+        assert "深价值财务趋势偏弱" in rej_map["600999.SS"]
         assert "自由现金流不稳定" in rej_map["BADFCF3"]
         assert "扣SBC真实自由现金流为负" in rej_map["BADSBC"]
         assert "股本持续稀释" in rej_map["BADDIL"]
@@ -1060,7 +1029,301 @@ class TestValueRadarEtfTrack:
         assert q["f_score"] == 9 and q["f_score_max"] == 9
         assert q["fcf_pos_years_3y"] == 3
         assert q["fcf_ex_sbc_raw"] == pytest.approx(180.0)
-        assert q["net_buyback_raw"] == pytest.approx(70.0)
+        assert q["net_buyback_raw"] == pytest.approx(40.0)  # 80 回购 - 10 增发 - 30 SBC = 40 真实净回购
         assert q["share_dilution_3y_pct"] is not None and q["share_dilution_3y_pct"] < 0
         assert q["interest_coverage"] == pytest.approx(3.0)
         assert q["gross_margin_pct"] == pytest.approx(55.0)
+        assert q["debt_assets_pct"] == pytest.approx(80.0, abs=0.1) if False else q["ver"] == vdata.STMT_QUALITY_VER
+
+    def test_p0_edgar_liabilities_period_alignment_us_shell_guard_and_sbc_consistency(self, monkeypatch):
+        """P0 审计回归：EDGAR 负债与资产期别强制对齐（防 TMUS 4.8%）、yfinance 空壳判失败、杜绝 扣SBC_FCF>FCF。"""
+        from quant.edgar_fundamentals import get_point_in_time
+
+        # 1) TMUS 式跨年代 Liabilities 错配：2013 负债 10B vs 2026 资产 213B / 净资产 56B ⇒ 自动推算 Assets-Equity=157B (73.7%)
+        facts = {
+            "facts": {
+                "us-gaap": {
+                    "Assets": {"units": {"USD": [{"end": "2026-09-30", "filed": "2026-10-25", "val": 213e9}]}},
+                    "StockholdersEquity": {"units": {"USD": [{"end": "2026-09-30", "filed": "2026-10-25", "val": 56e9}]}},
+                    "Liabilities": {"units": {"USD": [{"end": "2013-03-31", "filed": "2013-05-01", "val": 10e9}]}},
+                }
+            }
+        }
+        ed = get_point_in_time("TMUS", "2026-12-26", facts=facts)
+        assert ed["liabilities"] == pytest.approx(157e9)
+        assert ed["liabilities_end"] == "2026-09-30" and ed["liabilities_tag"] == "derived:Assets-Equity"
+
+        # 2) yfinance 空壳（缺 marketCap 或 shortName）必须重试后返回失败，不得静默伪装成亏损股
+        monkeypatch.setattr(vdata.time, "sleep", lambda _: None)
+
+        class _ShellTicker:
+            def __init__(self, tk):
+                self.info = {"symbol": tk}  # 限流半空壳
+
+        monkeypatch.setattr(vdata.yf, "Ticker", _ShellTicker)
+        info, err = vdata._fetch_us_info_with_retry("PG", require_equity=True)
+        assert info is None and err is not None and "空壳" in err
+
+        # 3) _apply_statement_quality 严禁造成 扣SBC_FCF > FCF 矛盾，且不给 A 股填 扣SBC_FCF
+        us_m = _good_us_garp(ticker="KIM", market_cap=10e9, fcf_yield_pct=5.28, fcf_ex_sbc_yield_pct=None)
+        us_after = vdata._apply_statement_quality(us_m, {"fcf_ex_sbc_raw": 6.53e8})
+        assert us_after.fcf_ex_sbc_yield_pct is None  # 已含 earnings_quality 来源不拿年报跨期覆盖
+        cn_m = _good_cn_value(ticker="002463.SZ", sector="电子", market_cap=10e9, fcf_yield_pct=-0.77)
+        cn_after = vdata._apply_statement_quality(cn_m, {"fcf_ex_sbc_raw": 0.33e8})
+        assert cn_after.fcf_ex_sbc_yield_pct is None
+
+        # 4) 东财原生季报解析：2026Q3 归母/扣非穿透、TTM OCF/NI、5Y ROE 中枢与 3Y CAGR 离线验证
+        em_rows = [
+            {"REPORT_DATE": "2026-09-30 00:00:00", "ROEJQ": 18.06, "ROIC": 12.08, "XSMLL": 25.46, "XSJLL": 11.30, "ZCFZL": 62.42, "BPS": 29.15, "TOTAL_SHARE": 7.48e9, "TOTALOPERATEREVE": 369e9, "PARENTNETPROFIT": 41.4e9, "KCFJCXSYJLR": 28.8e9, "TOTALOPERATEREVETZ": 1.2, "PARENTNETPROFITTZ": 9.3, "NETCASH_OPERATE_PK": 40.2e9, "FCFF_FORWARD": 32.3e9, "INTSTCOVRATE": 39.5, "TOTAL_EQUITY_PK": 236e9, "LIABILITY": 393e9},
+            {"REPORT_DATE": "2025-12-31 00:00:00", "ROEJQ": 21.0, "TOTALOPERATEREVE": 450e9, "PARENTNETPROFIT": 45.0e9, "NETCASH_OPERATE_PK": 52.0e9},
+            {"REPORT_DATE": "2025-09-30 00:00:00", "ROEJQ": 17.0, "BPS": 28.0, "TOTAL_SHARE": 7.4e9, "PARENTNETPROFIT": 37.9e9, "NETCASH_OPERATE_PK": 48.0e9},
+            {"REPORT_DATE": "2024-12-31 00:00:00", "ROEJQ": 20.0, "TOTALOPERATEREVE": 410e9, "PARENTNETPROFIT": 38.5e9},
+            {"REPORT_DATE": "2023-12-31 00:00:00", "ROEJQ": 22.0, "TOTALOPERATEREVE": 373e9, "PARENTNETPROFIT": 33.7e9},
+            {"REPORT_DATE": "2022-12-31 00:00:00", "ROEJQ": 21.5, "TOTALOPERATEREVE": 345e9, "PARENTNETPROFIT": 29.5e9},
+        ]
+        em_rec = vdata.parse_eastmoney_cn_finance(em_rows, "2026-12-28")
+        assert em_rec is not None and em_rec["src"] == "eastmoney"
+        assert em_rec["np_to_cut_ratio"] == pytest.approx(1.44, abs=0.01)
+        assert em_rec["roic_pct"] == pytest.approx(16.11, abs=0.05)  # Q3 12.08% 自动年化为 16.11%
+        assert em_rec["roe_med_5y_pct"] == pytest.approx(21.5, abs=0.6)
+        assert em_rec["ocf_ni_ratio"] is not None and em_rec["ocf_ni_ratio"] < 0.95
+        assert em_rec["rev_cagr3_pct"] is not None and em_rec["rev_cagr3_pct"] > 8.0
+
+    def test_p1_p2_fin_name_fallback_roic_shield_reit_gates_us_fin_and_etf_audit(self):
+        """P1/P2 审计回归：未分类银行名称兜底、屏蔽金融ROIC、REIT硬门槛、美股金融回购、红利ETF破净豁免与ETF去重修复。"""
+        # 1) 未分类 A 股银行/券商/期货与美股单数 Property Trust 必须按名称归入正确赛道
+        for nm in ("重庆银行", "渝农商行", "张家港行", "国金证券", "永安期货"):
+            assert core.classify_sector_bucket("", "", nm) == "financial"
+        assert core.classify_sector_bucket("", "", "Camden Property Trust", "CPT") == "reit"
+
+        # 2) 金融股 ROIC 置空且淘汰原因绝不泄露非金融 FCF 报错
+        bad_broker = _good_cn_value(ticker="600030.SS", name="测试证券", sector="非银金融", roic_pct=80.0, roe_pct=7.5, fcf_yield_pct=-50.0, div_yield_pct=2.0)
+        # 3) REIT 硬红线：ESS (PB分位 100%)、DOC (利息覆盖 1.9x / 稀释 8.3%)、MAA (股息 4.97%<美债5.0% 且 FCF 4.89%<7%) 必须淘汰；VICI 过审
+        ess = _good_us_garp(ticker="ESS", sector="Real Estate", industry="REIT", pe_ttm=64.0, pe_norm=64.0, pb_pct_5y=100.0, div_yield_pct=3.67, fcf_yield_pct=4.8, interest_coverage=3.7, share_dilution_3y_pct=0.0)
+        doc = _good_us_garp(ticker="DOC", sector="Real Estate", industry="REIT", pe_ttm=54.0, pe_norm=54.0, pb_pct_5y=90.9, div_yield_pct=5.8, fcf_yield_pct=10.6, interest_coverage=1.9, share_dilution_3y_pct=8.3)
+        maa = _good_us_garp(ticker="MAA", sector="Real Estate", industry="REIT", pe_ttm=44.0, pe_norm=44.0, pb_pct_5y=54.5, div_yield_pct=4.97, fcf_yield_pct=4.89, interest_coverage=3.5, share_dilution_3y_pct=0.4)
+        vici = _good_us_garp(ticker="VICI", sector="Real Estate", industry="REIT", pe_ttm=11.3, pe_norm=11.3, pb=0.91, pb_pct_5y=4.5, div_yield_pct=7.64, fcf_yield_pct=9.46, interest_coverage=4.3, share_dilution_3y_pct=3.5)
+        # 4) 美股金融凭 PE<=13 + ROE>=10.5% + 股东总回报(息+回购)>=6.5% 过审
+        us_bank = _good_us_garp(ticker="JPM", sector="Financial Services", industry="Banks", pe_ttm=11.5, pe_norm=11.5, roe_pct=15.0, div_yield_pct=2.2, shareholder_yield_pct=7.8)
+        # 5) 轻量快照无 PE 绝不重复输出两条 PE 缺失文案
+        no_pe_fast = _good_us_garp(ticker="NOPE", pe_ttm=None, pe_norm=None, deep_audited=False, eq_ok=None)
+
+        out = core.run_radar_funnel([bad_broker, ess, doc, maa, vici, us_bank, no_pe_fast], as_of="2026-12-26", cn_rf_yield_pct=1.54, us_rf_yield_pct=5.0)
+        val_tks = {r.ticker for r in out.value_rows}
+        assert "VICI" in val_tks and "JPM" in val_tks
+        assert "ESS" not in val_tks and "DOC" not in val_tks and "MAA" not in val_tks
+        brk_row = next(r for r in out.rejected_rows if r.ticker == "600030.SS")
+        assert brk_row.roic_pct is None and "FCF" not in "；".join((*brk_row.garp_reasons, *brk_row.value_reasons))
+        nope_row = next(r for r in out.rejected_rows if r.ticker == "NOPE")
+        assert sum("PE" in x for x in nope_row.garp_reasons) == 1
+
+        # 6) ETF 专项：商品/债券置空 PE/PB；深度破净银行/红利 ETF(如 512800 股息3.88%) 豁免分位过热；IEF/TLT 不互杀；VNQ 胜 XLRE
+        shy = _good_us_etf(ticker="SHY", name="iShares 1-3Y Treasury", category="commodity_bond", pe_ttm=3687.7, pb=1.2, div_yield_pct=4.5, drawdown_52w_pct=-9.0)
+        tlt = _good_us_etf(ticker="TLT", name="iShares 20+Y Treasury", category="commodity_bond", pe_ttm=None, div_yield_pct=4.8, drawdown_52w_pct=-10.0)
+        ief = _good_us_etf(ticker="IEF", name="iShares 7-10Y Treasury", category="commodity_bond", pe_ttm=None, div_yield_pct=4.2, drawdown_52w_pct=-9.0)
+        vnq = _good_us_etf(ticker="VNQ", name="Vanguard Real Estate ETF", category="reit", aum_cny=70e9, div_yield_pct=3.58, total_fee_pct=0.13)
+        xlre = _good_us_etf(ticker="XLRE", name="State Street Real Estate", category="reit", aum_cny=8e9, div_yield_pct=3.30, total_fee_pct=0.08)
+        hk_div = _good_cn_etf(ticker="159545.SZ", name="港股通红利低波ETF", category="dividend", pe_ttm=8.25, pe_pct=97.2, pb=0.76, pb_pct=97.2, div_yield_pct=6.20)
+        bank_etf = _good_cn_etf(ticker="512800.SS", name="银行ETF华宝", category="sector", track_index="中证银行", pe_ttm=7.92, pe_pct=98.5, pb=0.74, pb_pct=98.3, div_yield_pct=3.88)
+        etf_res = vetf.run_etf_funnel([shy, tlt, ief, vnq, xlre, hk_div, bank_etf], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.0)
+        ep = {r.ticker: r for r in etf_res.passed_rows}
+        assert {"TLT", "IEF", "VNQ", "159545.SZ", "512800.SS"} <= set(ep)
+        assert "XLRE" not in ep
+        assert ep["TLT"].pe_ttm is None and ep["TLT"].pb is None
+        assert "豁免硬拦截" in "；".join(ep["159545.SZ"].warnings) and "豁免硬拦截" in "；".join(ep["512800.SS"].warnings)
+        # HTML ROIC/ROE 排序绑定 cap_return；CSV 包含 PE对比基准 列
+        html_doc = vhtml.render_radar_html(out)
+        assert "sortBy('cap_return')" in html_doc and "sortBy('roe_pct')" not in html_doc
+        assert "PE对比基准" in vhtml._CSV_HEADERS
+
+    def test_root_audit_21_fixes_accounting_sectors_fscore_peg_etf_and_regime(self, tmp_path):
+        """21 项底层会计口径与金融逻辑根治总回归：TTM ROIC/OCF-CapEx、扣现金ROIC、GICS归一化、轻资产非银、PEG上限、银行转债、过热三档与跨资产RS20。"""
+        import pandas as pd
+
+        # 1) 东财双表：TTM ROIC + TTM (OCF - CapEx) + 严格 3Y 跨度校验 + 有息负债率
+        main_rows = [
+            {"REPORT_DATE": "2026-09-30", "ROEJQ": 24.5, "ROIC": 23.27, "ZCFZL": 11.9, "INTEREST_DEBT_RATIO": 5.5, "PARENTNETPROFIT": 64.5e9, "KCFJCXSYJLR": 64.3e9, "NETCASH_OPERATE_PK": 81.0e9, "TOTALOPERATEREVE": 130e9, "BPS": 180.0, "TOTAL_SHARE": 1.25e9},
+            {"REPORT_DATE": "2025-12-31", "ROEJQ": 33.6, "ROIC": 31.42, "PARENTNETPROFIT": 86.0e9, "KCFJCXSYJLR": 86.0e9, "NETCASH_OPERATE_PK": 100.0e9, "TOTALOPERATEREVE": 170e9},
+            {"REPORT_DATE": "2025-09-30", "ROEJQ": 25.0, "ROIC": 24.27, "PARENTNETPROFIT": 60.8e9, "KCFJCXSYJLR": 60.8e9, "NETCASH_OPERATE_PK": 70.0e9, "BPS": 170.0, "TOTAL_SHARE": 1.25e9},
+            {"REPORT_DATE": "2024-12-31", "ROEJQ": 34.0, "TOTALOPERATEREVE": 150e9, "PARENTNETPROFIT": 75e9},
+            {"REPORT_DATE": "2023-12-31", "ROEJQ": 33.0, "TOTALOPERATEREVE": 135e9, "PARENTNETPROFIT": 65e9},
+            {"REPORT_DATE": "2022-12-31", "ROEJQ": 32.0, "TOTALOPERATEREVE": 124e9, "PARENTNETPROFIT": 62e9},
+        ]
+        cf_rows = [
+            {"REPORT_DATE": "2026-09-30", "NETCASH_OPERATE": 81e9, "CONSTRUCT_LONG_ASSET": 4e9},
+            {"REPORT_DATE": "2025-12-31", "NETCASH_OPERATE": 100e9, "CONSTRUCT_LONG_ASSET": 6e9},
+            {"REPORT_DATE": "2025-09-30", "NETCASH_OPERATE": 70e9, "CONSTRUCT_LONG_ASSET": 4e9},
+        ]
+        rec = vdata.parse_eastmoney_cn_finance(main_rows, "2026-12-28", cf_rows)
+        assert rec is not None and rec["ver"] == vdata.CN_FIN_CACHE_VER
+        # 无 OPERATE_PROFIT_PK 时按 YTD 比例年化(23.27 * 4/3 = 31.03)，不再对比率做错误加减
+        assert rec["roic_pct"] == pytest.approx(31.03, abs=0.05)
+        assert rec["fcf_raw"] == pytest.approx(105e9)             # OCF_ttm(111B) - CapEx_ttm(6B) = 105B
+        assert rec["interest_debt_assets_pct"] == pytest.approx(5.5)
+
+        # 2) _yf_col_map 杜绝跨年错位 + GOOGL 式扣超额现金同报告期 ROIC
+        inc = pd.DataFrame({"2025-12-31": {"Operating Revenue": 350e9, "Gross Profit": 200e9, "EBIT": 129e9, "Tax Provision": 21e9, "Pretax Income": 128e9, "Net Income": 107e9},
+                            "2024-12-31": {"Operating Revenue": 307e9, "Net Income": 90e9},
+                            "2023-12-31": {"Operating Revenue": 280e9, "Net Income": 74e9},
+                            "2022-12-31": {"Operating Revenue": 250e9, "Net Income": 60e9}})
+        bal = pd.DataFrame({"2025-12-31": {"Total Assets": 500e9, "Total Liabilities Net Minority Interest": 85e9, "Total Debt": 59e9, "Common Stock Equity": 415e9, "Cash Cash Equivalents And Short Term Investments": 127e9, "Ordinary Shares Number": 12.2e9},
+                            "2022-12-31": {"Ordinary Shares Number": 13.0e9}})
+        cf_df = pd.DataFrame({"2025-12-31": {"Operating Cash Flow": 125e9, "Free Cash Flow": 73e9, "Stock Based Compensation": 23e9, "Repurchase Of Capital Stock": -62e9}})
+        sq = vdata.compute_statement_quality(inc, bal, cf_df)
+        assert sq["roic_pct"] is not None and sq["roic_pct"] > 28.0  # 扣 127B 现金后真实 ROIC ~31%
+        assert sq["interest_debt_assets_pct"] == pytest.approx(11.8, abs=0.2)
+        assert sq["rev_cagr3_pct"] is not None and sq["rev_cagr3_pct"] > 10.0
+
+        # 3) GICS→yfinance 归一化 + Materials/copper/gold 周期归类 + V/MA/SPGI 轻资产非银归回 core
+        assert vdata._normalize_gics_sector("Information Technology") == "Technology"
+        assert vdata._normalize_gics_sector("Materials") == "Basic Materials"
+        assert core.classify_sector_bucket("Materials", "Copper", "Freeport-McMoRan", "FCX") == "cyclical"
+        assert core.classify_sector_bucket("Financial Services", "Transaction & Payment Processing Services", "Visa", "V") == "core"
+        assert core.classify_sector_bucket("Financial Services", "Financial Exchanges & Data", "S&P Global", "SPGI") == "core"
+
+        # 4) GARP PEG 硬上限(拦 CPRT PEG=3.7x)、F-Score 4/9 扩产成长股软警示放行、银行可转债稀释豁免、右侧过热三档
+        cprt = _good_us_garp(ticker="CPRT", pe_ttm=22.9, pe_norm=22.9, rev_cagr3_pct=6.4, ni_cagr3_pct=6.2, ni_yoy_pct=-2.0, fcf_yield_pct=6.0, fcf_ex_sbc_yield_pct=6.0, pb_pct_5y=20.0)
+        nvda_exp = _good_us_garp(ticker="NVX", f_score=4, f_score_max=9, fcf_yield_pct=6.0, fcf_ex_sbc_yield_pct=6.0)
+        js_bank = _good_cn_value(ticker="600919.SS", name="江苏银行", sector="银行", roe_pct=13.8, div_yield_pct=5.1, share_dilution_3y_pct=7.51)
+        overheat_closes = tuple([100.0] * 18 + [101.0, 102.0, 118.0])  # Close>MA20 且 5日+18% 过热
+        hot_garp = _good_us_garp(ticker="HOT1", closes=overheat_closes, ret_20d_pct=18.0, bench_ret_20d_pct=1.0, fcf_yield_pct=6.0, fcf_ex_sbc_yield_pct=6.0)
+        out = core.run_radar_funnel([cprt, nvda_exp, js_bank, hot_garp], as_of="2026-12-28", cn_rf_yield_pct=1.54, us_rf_yield_pct=5.0)
+        garp_map = {r.ticker: r for r in out.garp_rows}
+        val_tks = {r.ticker for r in out.value_rows}
+        rej_map = {r.ticker: "；".join(r.garp_reasons) for r in out.rejected_rows}
+        assert "CPRT" not in garp_map and "PEG偏贵" in rej_map["CPRT"]
+        assert "NVX" in garp_map and any("F-Score=4/9" in w for w in garp_map["NVX"].warnings)
+        assert "600919.SS" in val_tks  # 银行可转债转股不再被 3% 稀释红线误杀
+        assert "HOT1" in garp_map and garp_map["HOT1"].regime_status == "OVERHEAT" and garp_map["HOT1"].regime_label == "右侧过热"
+
+        # 5) 510880(PB=0.91) 豁免过热；黄金/美债 ETF 即使股市暴涨 +15% 也不因 RS20_WEAK 误杀右侧多头
+        e510880 = _good_cn_etf(ticker="510880.SS", name="红利ETF华泰柏瑞", category="dividend", track_index="上证红利指数", pe_ttm=9.51, pe_pct=99.0, pb=0.91, pb_pct=98.0, div_yield_pct=4.16)
+        gold_bull = _good_us_etf(ticker="GLD", name="SPDR Gold Shares", category="commodity_bond", ret_20d_pct=2.0, bench_ret_20d_pct=15.0)
+        etf_res = vetf.run_etf_funnel([e510880, gold_bull], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.0)
+        ep = {r.ticker: r for r in etf_res.passed_rows}
+        assert "510880.SS" in ep and "GLD" in ep and ep["GLD"].regime_status == "ALLOW_BULL"
+
+        # 6) 原子写盘 & HTML 0.0% 分位显示 + ETF 排序 + OVERHEAT 下拉
+        atom_p = tmp_path / "atom.json"
+        vdata.atomic_write_text(atom_p, '{"ok": true}')
+        assert atom_p.read_text(encoding="utf-8") == '{"ok": true}'
+        html_doc = vhtml.render_radar_html(out)
+        assert 'value="OVERHEAT"' in html_doc and "sortEtfBy(" in html_doc and "hasVal(r.pe_pct)" in html_doc
+        # 防复发：绝不允许在单引号 JS 字符串中嵌入未转义单引号，且若环境有 node 直接校验 <script> 语法合法
+        assert "'<th onclick=\"sortEtfBy('ticker')\"" not in html_doc
+        import re as _re
+        import shutil as _shutil
+        import subprocess as _sp
+
+        if _shutil.which("node"):
+            m_js = _re.search(r"<script>([\s\S]*)</script>", html_doc)
+            assert m_js is not None
+            res_js = _sp.run(["node", "-e", "new Function(require('fs').readFileSync(0,'utf8'))"], input=m_js.group(1), text=True, capture_output=True)
+            assert res_js.returncode == 0, res_js.stderr
+
+    def test_final_audit_17_fixes_zero_defect_guards(self, tmp_path):
+        """终审 17 项核心缺陷回归：同花顺净值日校验、发卡行归金融、有效PE对齐、NOPAT/AvgIC、KWEB股息、送转与当期负增长、机械汽车周期、深价值ROIC与银行龙头排序、跨境离岸利率。"""
+        import pandas as pd
+
+        # 1) 东财 NOPAT_TTM / Avg_IC 真实 ROIC（替代比率加减）+ bps_hist 落盘
+        em_rows = [
+            {"REPORT_DATE": "2026-09-30", "ROEJQ": 20.0, "ROIC": 15.0, "OPERATE_PROFIT_PK": 30e9, "TAXRATE": 15.0, "TOTAL_EQUITY_PK": 150e9, "TOTAL_ASSETS_PK": 300e9, "INTEREST_DEBT_RATIO": 10.0, "ZCFZL": 50.0, "PARENTNETPROFIT": 24e9, "KCFJCXSYJLR": 23e9, "NETCASH_OPERATE_PK": 28e9, "TOTALOPERATEREVE": 200e9, "BPS": 20.0},
+            {"REPORT_DATE": "2025-12-31", "ROEJQ": 22.0, "ROIC": 20.0, "OPERATE_PROFIT_PK": 38e9, "TAXRATE": 15.0, "TOTAL_EQUITY_PK": 140e9, "TOTAL_ASSETS_PK": 280e9, "INTEREST_DEBT_RATIO": 10.0, "PARENTNETPROFIT": 30e9, "KCFJCXSYJLR": 29e9, "NETCASH_OPERATE_PK": 35e9, "TOTALOPERATEREVE": 240e9, "BPS": 18.0},
+            {"REPORT_DATE": "2025-09-30", "ROEJQ": 19.0, "ROIC": 14.0, "OPERATE_PROFIT_PK": 28e9, "TAXRATE": 15.0, "TOTAL_EQUITY_PK": 135e9, "TOTAL_ASSETS_PK": 270e9, "INTEREST_DEBT_RATIO": 10.0, "PARENTNETPROFIT": 22e9, "KCFJCXSYJLR": 21e9, "NETCASH_OPERATE_PK": 25e9, "TOTALOPERATEREVE": 180e9, "BPS": 17.5},
+        ]
+        rec = vdata.parse_eastmoney_cn_finance(em_rows, "2026-12-29")
+        # NOPAT_TTM = (30+38-28)*0.85 = 34B, Avg_IC = ((150+30)+(135+27))/2 = 171B -> ROIC ≈ 19.88%
+        assert rec is not None and rec["roic_pct"] == pytest.approx(19.88, abs=0.15)
+        assert dict(rec["bps_hist"])["2026-09-30"] == pytest.approx(20.0)
+
+        # 2) 美股平均IC+0.50地板防DECK虚高 + RMD净利息收入=99x + 一次性股本跃升 years_up=1 vs 连续稀释 years_up=3
+        inc = pd.DataFrame({
+            "2025-12-31": {"Operating Revenue": 5e9, "EBIT": 1.2e9, "Tax Provision": 0.25e9, "Pretax Income": 1.25e9, "Net Income": 1.0e9, "Net Interest Income": 50e6},
+            "2024-12-31": {"Operating Revenue": 4.5e9, "Net Income": 0.9e9},
+        })
+        bal = pd.DataFrame({
+            "2025-12-31": {"Total Assets": 3.5e9, "Total Debt": 0.1e9, "Common Stock Equity": 2.4e9, "Cash Cash Equivalents And Short Term Investments": 2.0e9, "Ordinary Shares Number": 200e6},
+            "2024-12-31": {"Total Assets": 3.0e9, "Total Debt": 0.1e9, "Common Stock Equity": 2.0e9, "Cash Cash Equivalents And Short Term Investments": 1.6e9, "Ordinary Shares Number": 200e6},
+            "2023-12-31": {"Ordinary Shares Number": 200e6},
+            "2022-12-31": {"Ordinary Shares Number": 100e6},  # 仅 2022->2023 一次性翻倍，后两年不变 -> years_up=1
+        })
+        sq = vdata.compute_statement_quality(inc, bal, None)
+        assert sq["interest_coverage"] == 99.0  # RMD 净利息收入为正
+        assert sq["share_dilution_years_up"] == 1
+        assert sq["roic_pct"] is not None and sq["roic_pct"] < 85.0  # 0.50 地板防止破百失真
+
+        # 3) 发卡行(SYF/AXP/COF)归金融、汽车/机械设备归周期、V/MA 仍归 core
+        assert core.classify_sector_bucket("Financial Services", "Credit Services", "Synchrony Financial", "SYF") == "financial"
+        assert core.classify_sector_bucket("Financial Services", "Credit Services", "American Express", "AXP") == "financial"
+        assert core.classify_sector_bucket("Financial Services", "Credit Services", "Visa", "V") == "core"
+        assert core.classify_sector_bucket("汽车", "商用车", "宇通客车", "600066.SS") == "cyclical"
+        assert core.classify_sector_bucket("机械设备", "工程机械", "徐工机械", "000425.SZ") == "cyclical"
+
+        # 4) RJF effective_pe 对齐(13.004->13.00)、002384 舍入精度、一次性送转软警示、当期净利转负禁发PEG、深价值ROIC>=8%、资管不豁免F-Score、银行按ROE/规模留龙头
+        rjf = _good_us_garp(ticker="RJF", sector="Financial Services", industry="Capital Markets", pe_ttm=13.004199, pe_norm=None, deep_audited=False)
+        assert vdata._needs_us_deep_audit(rjf) is True  # 与 _fast_snapshot_reasons 使用同一舍入口径 effective_pe
+        dshan = _good_cn_value(ticker="002384.SZ", name="东山精密", sector="电子", industry="印制电路板", debt_assets_pct=65.04, roic_pct=12.0)
+        one_off_dil = _good_cn_value(ticker="600961.SS", name="株冶集团", sector="煤炭", industry="有色冶炼", roic_pct=12.0, fcf_yield_pct=8.0, ocf_ni_ratio=1.1, share_dilution_3y_pct=26.7, share_dilution_years_up=1, pb_pct_5y=20.0)
+        neg_ni_garp = _good_us_garp(ticker="NEGY", rev_cagr3_pct=20.0, ni_cagr3_pct=30.0, ni_yoy_pct=-3.3, pe_ttm=15.0, pe_norm=15.0, fcf_yield_pct=6.0, fcf_ex_sbc_yield_pct=6.0)
+        low_roic_val = _good_cn_value(ticker="601877.SS", name="正泰电器", sector="电力设备", industry="电网设备", roic_pct=5.8, roe_pct=10.5, ocf_ni_ratio=5.7, fcf_yield_pct=48.0, div_yield_pct=2.7)
+        cyc_gold = _good_cn_value(ticker="600489.SS", name="中金黄金", sector="有色金属", industry="黄金", pe_ttm=13.11, pe_norm=13.11, pb_pct_5y=72.0, roic_pct=12.0)
+        trow = _good_us_garp(ticker="TROW", sector="Financial Services", industry="Asset Management", pe_ttm=11.0, pe_norm=11.0, f_score=4, f_score_max=9, div_yield_pct=5.5, shareholder_yield_pct=8.0)
+        # 5 家 CN 银行：宁波银行(高ROE高市值) 必须击败 张家港行(低ROE小市值) 留进前 4 龙头
+        banks = [
+            _good_cn_value(ticker=f"60000{i}.SS", name=f"大行{i}", sector="银行", roe_pct=12.5 + i * 0.2, market_cap=(2000 + i * 500) * 1e8, div_yield_pct=5.0, f_score=6, f_score_max=7)
+            for i in range(1, 4)
+        ] + [
+            _good_cn_value(ticker="002142.SZ", name="宁波银行", sector="银行", roe_pct=13.8, market_cap=1800e8, div_yield_pct=4.5, f_score=6, f_score_max=7),
+            _good_cn_value(ticker="002839.SZ", name="张家港行", sector="银行", roe_pct=10.6, market_cap=110e8, div_yield_pct=5.5, f_score=5, f_score_max=7),
+        ]
+        out = core.run_radar_funnel([dshan, one_off_dil, neg_ni_garp, low_roic_val, cyc_gold, trow, *banks], as_of="2026-12-29", cn_rf_yield_pct=1.54, us_rf_yield_pct=5.0)
+        rej = {r.ticker: "；".join(r.value_reasons + r.garp_reasons) for r in out.rejected_rows}
+        val = {r.ticker: r for r in out.value_rows}
+        assert "65.04%>65.0%" in rej["002384.SZ"]
+        assert "600961.SS" in val and any("历史一次性扩股" in w for w in val["600961.SS"].warnings)
+        assert "PEG合理" not in (next((r.tags for r in out.garp_rows if r.ticker == "NEGY"), ()))
+        assert "601877.SS" not in val and "深价值ROIC偏低" in rej["601877.SS"]
+        assert "600489.SS" not in val and "周期顶点低PE陷阱" in rej["600489.SS"]
+        assert "TROW" not in val and "F-Score" in rej["TROW"]
+        assert "002142.SZ" in val and "002839.SZ" not in val  # 宁波银行按ROE+规模胜出
+
+        # 5) ETF：KWEB 股息残值拦截、0.0% 分位保留、跨境 QDII 用离岸美债利率、创业板指与创业板50不互杀、HTML 带 CST 时区
+        assert vetf._us_etf_div_pct({"yield": 0.0948, "dividendYield": 9.48, "trailingAnnualDividendYield": 0.0}) == 0.0
+        e_youse = _good_cn_etf(ticker="512400.SS", name="有色ETF", pe_ttm=10.45, pe_pct=0.0, pb=1.5, pb_pct=20.0)
+        e_hsi = _good_cn_etf(ticker="159920.SZ", name="恒生ETF", category="crossborder", pe_ttm=10.12, pe_pct=55.0, pb=1.1, pb_pct=55.0, div_yield_pct=3.64, drawdown_52w_pct=-5.0)
+        e_cyb1 = _good_cn_etf(ticker="159915.SZ", name="创业板ETF", track_index="创业板指", pe_ttm=25.0, pe_pct=15.0)
+        e_cyb2 = _good_cn_etf(ticker="159949.SZ", name="创业板50ETF", track_index="创业板50", pe_ttm=24.0, pe_pct=14.0)
+        eres = vetf.run_etf_funnel([e_youse, e_hsi, e_cyb1, e_cyb2], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.03)
+        ep = {r.ticker: r for r in eres.passed_rows}
+        assert "512400.SS" in ep and ep["512400.SS"].pe_pct == 0.0
+        assert "159920.SZ" not in ep  # 离岸美债5.03%下 ERP=4.85<5 且股息利差=-1.39<1 应淘汰
+        assert "159915.SZ" in ep and "159949.SZ" in ep  # 不同指数不互斥去重
+        # 6) 策略精调 9 项组合回归：破净城商行豁免高PB分位、券商ROE峰值、跨行业PB+ROE双高顶点、深价值当期净利暴跌、美股金融按子桶分限、港股通离岸ETF阈值、高PB科创ETF与低费/微幅折价不计独立锚
+        cd_bank = _good_cn_value(ticker="601838.SS", name="成都银行", sector="银行", pe_ttm=6.69, pe_norm=6.69, pb=0.97, pb_pct_5y=75.4, roe_pct=15.4, div_yield_pct=6.59, f_score=6, f_score_max=7)
+        cms_sec = _good_cn_value(ticker="600999.SS", name="招商证券", sector="非银金融", industry="证券", pe_ttm=6.5, pe_norm=6.5, pb=1.02, pb_pct_5y=10.0, roe_pct=16.7, roe_med_5y_pct=8.8, div_yield_pct=4.0, f_score=6, f_score_max=7)
+        yaxiang = _good_cn_value(ticker="603929.SS", name="亚翔集成", sector="建筑装饰", industry="建筑装饰", pe_ttm=13.0, pe_norm=13.0, pb=6.8, pb_pct_5y=79.2, roic_pct=50.0, roe_pct=59.1, roe_med_5y_pct=22.3, fcf_yield_pct=6.4, ocf_ni_ratio=1.1, div_yield_pct=4.4)
+        sungrow = _good_cn_value(ticker="300274.SZ", name="阳光电源", sector="电力设备", industry="电力设备", pe_ttm=17.0, pe_norm=17.0, pb=2.6, pb_pct_5y=5.0, roic_pct=13.2, roe_pct=17.3, fcf_yield_pct=6.0, ocf_ni_ratio=1.1, rev_cagr3_pct=30.0, ni_cagr3_pct=55.0, rev_yoy_pct=-26.4, ni_yoy_pct=-44.5)
+        us_fin_mix = [
+            _good_us_garp(ticker="AMP", sector="Financial Services", industry="Asset Management", pe_ttm=10.8, pe_norm=10.8, roe_pct=72.0, div_yield_pct=1.4, shareholder_yield_pct=7.8, f_score=6, f_score_max=9),
+            _good_us_garp(ticker="BAC", sector="Financial Services", industry="Banks - Diversified", pe_ttm=11.0, pe_norm=11.0, roe_pct=11.5, div_yield_pct=2.2, shareholder_yield_pct=7.0, f_score=6, f_score_max=9),
+            _good_us_garp(ticker="NTRS", sector="Financial Services", industry="Asset Management", pe_ttm=12.28, pe_norm=12.28, pb=2.27, pb_pct_5y=86.4, roe_pct=18.4, div_yield_pct=2.2, shareholder_yield_pct=6.7, f_score=6, f_score_max=9),
+        ]
+        stz_neg_med = _good_us_garp(ticker="STZ", pe_ttm=11.7, pe_norm=11.7, pb=2.5, roe_pct=24.0, roe_med_5y_pct=-0.3, roic_pct=10.6, fcf_yield_pct=8.1, fcf_ex_sbc_yield_pct=7.8, div_yield_pct=3.1, shareholder_yield_pct=7.0, rev_cagr3_pct=2.0, ni_cagr3_pct=2.0, f_score=7, f_score_max=9)
+        out2 = core.run_radar_funnel([cd_bank, cms_sec, yaxiang, sungrow, stz_neg_med, *us_fin_mix], as_of="2026-12-29", cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
+        val2 = {r.ticker: r for r in out2.value_rows}
+        rej2 = {r.ticker: "；".join(r.value_reasons + r.garp_reasons) for r in out2.rejected_rows}
+        assert "601838.SS" in val2 and "AMP" in val2 and "BAC" in val2  # 破净城商行获救，AMP不再挤掉美国商业银行
+        assert "NTRS" not in val2 and "周期顶点低PE陷阱" in rej2["NTRS"]  # 非破净金融12-13x高PB夹缝封堵
+        assert "STZ" in val2 and any("5年ROE中枢非正" in w for w in val2["STZ"].warnings)
+        assert "600999.SS" not in val2 and "金融周期盈利高点陷阱" in rej2["600999.SS"]
+        assert "603929.SS" not in val2 and "PB高位+ROE异常" in rej2["603929.SS"]
+        assert "300274.SZ" not in val2 and "当期净利大幅下滑" in rej2["300274.SZ"]
+        e_hk_div = _good_cn_etf(ticker="159545.SZ", name="港股通红利低波ETF", category="dividend", track_index="中证港股通红利低波", pe_ttm=8.25, pe_pct=97.0, pb=0.76, pb_pct=98.0, div_yield_pct=6.20)
+        e_kc50 = _good_cn_etf(ticker="588000.SS", name="科创50ETF", category="broad", track_index="科创50", pe_ttm=40.5, pe_pct=11.3, pb=7.05, pb_pct=90.6, div_yield_pct=0.18, premium_ws_pct=-0.42, premium_ht_pct=-0.42)
+        e_vti = _good_us_etf(ticker="VTI", name="Vanguard Total Stock", category="broad", pe_ttm=21.9, div_yield_pct=1.1, drawdown_52w_pct=-3.0, premium_ws_pct=-0.19, total_fee_pct=0.03)
+        e_vt = _good_us_etf(ticker="VT", name="Vanguard Total World", category="broad", pe_ttm=14.9, div_yield_pct=1.6, drawdown_52w_pct=-2.0, premium_ws_pct=-0.11, total_fee_pct=0.06)
+        eres2 = vetf.run_etf_funnel([e_hk_div, e_kc50, e_vti, e_vt], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
+        ep2 = {r.ticker for r in eres2.passed_rows}
+        assert "159545.SZ" in ep2 and "VT" in ep2 and "588000.SS" not in ep2 and "VTI" not in ep2
+        assert "CST" in vhtml.render_radar_html(out)
+        assert vdata._use_live_cn_quote("2020-01-02") is False

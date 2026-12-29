@@ -81,7 +81,7 @@ tr.row-main:hover { background: var(--accent-bg); }
 
 _DASHBOARD_JS = """
 const DATA = __PAYLOAD_JSON__;
-let state = { tab: (DATA.garp.length || DATA.value.length) ? 'garp' : (DATA.etf.length ? 'etf' : 'garp'), market: 'ALL', regime: 'ALL', bucket: 'ALL', audit: 'ALL', etfCat: 'ALL', etfMode: 'PASS', q: '', sortKey: 'priority', sortDir: -1, openKey: null };
+let state = { tab: (DATA.garp.length || DATA.value.length) ? 'garp' : (DATA.etf.length ? 'etf' : 'garp'), market: 'ALL', regime: 'ALL', bucket: 'ALL', audit: 'ALL', etfCat: 'ALL', etfMode: 'PASS', q: '', sortKey: 'priority', sortDir: -1, etfSortKey: 'priority', etfSortDir: -1, openKey: null };
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -89,6 +89,12 @@ function esc(s) {
 function fmt(v, suf='', nd=1) {
   if (v === null || v === undefined || Number.isNaN(v)) return '—';
   return Number(v).toFixed(nd) + suf;
+}
+function hasVal(v) { return v !== null && v !== undefined && !Number.isNaN(v); }
+function regPill(status) {
+  if (status === 'ALLOW_BULL') return '<span class="pill pill-green">🟢 右侧确认</span>';
+  if (status === 'OVERHEAT') return '<span class="pill pill-red">🟠 右侧过热</span>';
+  return '<span class="pill pill-amber">🟡 左侧观察</span>';
 }
 function bucketCn(b) { return b === 'core' ? '非周期' : (b === 'financial' ? '金融' : (b === 'reit' ? 'REIT' : '强周期')); }
 function currentRows() {
@@ -107,8 +113,9 @@ function currentRows() {
     return true;
   });
   const key = state.sortKey === 'priority' ? (state.tab === 'value' ? 'value_priority' : 'garp_priority') : state.sortKey;
+  const valOf = (r, k) => (k === 'cap_return' ? (r.roic_pct ?? r.roe_pct) : r[k]);
   return filtered.sort((a, b) => {
-    const va = a[key], vb = b[key];
+    const va = valOf(a, key), vb = valOf(b, key);
     if (va === null || va === undefined) return 1;
     if (vb === null || vb === undefined) return -1;
     if (typeof va === 'string') return va.localeCompare(vb) * state.sortDir;
@@ -127,7 +134,7 @@ function renderDetail(r) {
       <div class="dcard">
         <h4>📊 估值与质量锚点（数据源：${esc((r.data_sources||[]).join(' + '))}）</h4>
         <div>市值：<b>${fmt(r.market_cap_b, ' ' + capUnit, 1)}</b> ｜ 行业：${esc(r.sector)} / ${esc(r.industry)}（${bucketCn(r.sector_bucket)}）</div>
-        <div>有效PE：<b>${fmt(r.pe_effective, 'x', 2)}</b>（TTM ${fmt(r.pe_ttm, 'x', 2)} / 正常化或扣非 ${fmt(r.pe_norm, 'x', 2)}，相对行业 ${fmt(r.vs_sector_pe_pct, '%', 1)}）</div>
+        <div>有效PE：<b>${fmt(r.pe_effective, 'x', 2)}</b>（TTM ${fmt(r.pe_ttm, 'x', 2)} / 正常化或扣非 ${fmt(r.pe_norm, 'x', 2)}，${r.is_sector_peer ? '相对行业' : '相对市场'} ${fmt(r.vs_sector_pe_pct, '%', 1)}）</div>
         <div>PB：<b>${fmt(r.pb, 'x', 2)}</b>（5Y分位 ${r.pb_pct_5y === null || r.pb_pct_5y === undefined ? '无分位' : fmt(r.pb_pct_5y, '%', 1)}）｜ 毛利率 ${fmt(r.gross_margin_pct, '%', 1)} ｜ 净利率 ${fmt(r.net_margin_pct, '%', 1)} ｜ 负债率 ${fmt(r.debt_assets_pct, '%', 1)}</div>
         <div>OCF/净利：<b>${fmt(r.ocf_ni_ratio, 'x', 2)}</b> ｜ 归母/扣非：<b>${fmt(r.np_to_cut_ratio, 'x', 2)}</b> ｜ 利息覆盖：<b>${fmt(r.interest_coverage, 'x', 1)}</b> ｜ 距52周高点：${fmt(r.drawdown_52w_pct, '%', 1)}</div>
         <div>Piotroski F-Score：<b>${r.f_score !== null && r.f_score !== undefined ? (r.f_score + '/' + (r.f_score_max || 9)) : '—'}</b> ｜ 3Y_FCF正年数：<b>${r.fcf_pos_years_3y !== null && r.fcf_pos_years_3y !== undefined ? (r.fcf_pos_years_3y + '/3') : '—'}</b> ｜ 扣SBC_FCF%：<b>${fmt(r.fcf_ex_sbc_yield_pct, '%', 2)}</b> ｜ 股东总回报：<b>${fmt(r.shareholder_yield_pct, '%', 2)}</b>（3Y股本年变 ${fmt(r.share_dilution_3y_pct, '%', 1)}）</div>
@@ -173,7 +180,7 @@ function renderEtfDetail(r) {
         <h4>🧺 ${r.market === 'US' ? '美股' : 'A股/跨境'} ETF 估值与费率（数据源：${esc((r.data_sources||[]).join(' + '))}）</h4>
         <div>跟踪/类别：<b>${esc(r.track_index)}</b> ｜ 分类：${esc(r.category_label)} ${r.is_t0 ? '｜ <b>T+0</b>' : ''}</div>
         <div>规模：<b>${fmt(r.aum_b, aumUnit, 1)}</b> ｜ 日均成交：<b>${fmt(r.avg_turnover_m, toUnit, 1)}</b> ｜ 费率：${fmt(r.total_fee_pct, '%', 2)}</div>
-        <div>PE：<b>${fmt(r.pe_ttm, 'x', 2)}</b>（分位 ${r.pe_pct ? fmt(r.pe_pct, '%', 1) : '无分位'}）｜ PB：<b>${fmt(r.pb, 'x', 2)}</b>（分位 ${r.pb_pct ? fmt(r.pb_pct, '%', 1) : '无分位'}）｜ ERP：<b>${fmt(r.erp_pct, 'pp', 2)}</b></div>
+        <div>PE：<b>${fmt(r.pe_ttm, 'x', 2)}</b>（分位 ${hasVal(r.pe_pct) ? fmt(r.pe_pct, '%', 1) : '无分位'}）｜ PB：<b>${fmt(r.pb, 'x', 2)}</b>（分位 ${hasVal(r.pb_pct) ? fmt(r.pb_pct, '%', 1) : '无分位'}）｜ ERP：<b>${fmt(r.erp_pct, 'pp', 2)}</b></div>
         <div>股息率：<b>${fmt(r.div_yield_pct, '%', 2)}</b>（利差 ${fmt(r.div_spread_pct, 'pp', 2)}）｜ 3Y最大回撤：${fmt(r.max_dd_3y_pct, '%', 1)} ｜ 距52周高：${fmt(r.drawdown_52w_pct, '%', 1)}</div>
       </div>
       <div class="dcard">
@@ -208,9 +215,16 @@ function renderEtfTab() {
     }
     return true;
   });
+  rows.sort((a, b) => {
+    const va = a[state.etfSortKey], vb = b[state.etfSortKey];
+    if (!hasVal(va)) return 1;
+    if (!hasVal(vb)) return -1;
+    if (typeof va === 'string') return va.localeCompare(vb) * state.etfSortDir;
+    return (va - vb) * state.etfSortDir;
+  });
   document.getElementById('shown-count').textContent = `当前显示 ${rows.length} 只 ETF`;
   const thead = document.getElementById('thead-row');
-  thead.innerHTML = '<th>市场 / 代码</th><th>名称 / 跟踪指数</th><th>铁律62状态</th><th class="num">现价</th><th class="num">规模</th><th class="num">折溢价%</th><th class="num">PE / 分位</th><th class="num">PB / 分位</th><th class="num">ERP(pp)</th><th class="num">股息%</th><th class="num">优先分</th><th>标签 / 淘汰主因（点击展开）</th>';
+  thead.innerHTML = `<th onclick="sortEtfBy('ticker')">市场 / 代码</th><th onclick="sortEtfBy('name')">名称 / 跟踪指数</th><th onclick="sortEtfBy('regime_status')">铁律62状态</th><th class="num" onclick="sortEtfBy('price')">现价</th><th class="num" onclick="sortEtfBy('aum_b')">规模</th><th class="num" onclick="sortEtfBy('premium_pct')">折溢价%</th><th class="num" onclick="sortEtfBy('pe_ttm')">PE / 分位</th><th class="num" onclick="sortEtfBy('pb')">PB / 分位</th><th class="num" onclick="sortEtfBy('erp_pct')">ERP(pp)</th><th class="num" onclick="sortEtfBy('div_yield_pct')">股息%</th><th class="num" onclick="sortEtfBy('priority')">优先分</th><th>标签 / 淘汰主因（点击展开）</th>`;
   const tbody = document.getElementById('tbody');
   if (!rows.length) { tbody.innerHTML = '<tr><td colspan="12" class="empty">当前过滤条件下无匹配 ETF</td></tr>'; return; }
   const out = [];
@@ -218,10 +232,10 @@ function renderEtfTab() {
     const key = 'ETF:' + (r.market || 'CN') + ':' + r.ticker;
     const mktPill = r.market === 'US' ? '<span class="pill pill-blue">美股</span>' : '<span class="pill pill-red">A股</span>';
     const catPill = `<span class="pill ${r.passed ? 'pill-gray' : 'pill-red'}">${esc(r.category_label)}</span>`;
-    const regBadge = r.regime_status === 'ALLOW_BULL' ? '<span class="pill pill-green">🟢 右侧确认</span>' : '<span class="pill pill-amber">🟡 左侧观察</span>';
-    const premStr = r.premium_pct === null || r.premium_pct === undefined ? '—' : (r.premium_pct >= 0 ? '+' : '') + Number(r.premium_pct).toFixed(2) + '%';
-    const peStr = r.pe_ttm ? (r.pe_pct ? `${Number(r.pe_ttm).toFixed(1)}x / ${fmt(r.pe_pct, '%', 0)}` : `${Number(r.pe_ttm).toFixed(1)}x`) : '—';
-    const pbStr = r.pb ? (r.pb_pct ? `${Number(r.pb).toFixed(2)}x / ${fmt(r.pb_pct, '%', 0)}` : `${Number(r.pb).toFixed(2)}x`) : '—';
+    const regBadge = regPill(r.regime_status);
+    const premStr = !hasVal(r.premium_pct) ? '—' : (r.premium_pct >= 0 ? '+' : '') + Number(r.premium_pct).toFixed(2) + '%';
+    const peStr = hasVal(r.pe_ttm) ? (hasVal(r.pe_pct) ? `${Number(r.pe_ttm).toFixed(1)}x / ${fmt(r.pe_pct, '%', 0)}` : `${Number(r.pe_ttm).toFixed(1)}x`) : '—';
+    const pbStr = hasVal(r.pb) ? (hasVal(r.pb_pct) ? `${Number(r.pb).toFixed(2)}x / ${fmt(r.pb_pct, '%', 0)}` : `${Number(r.pb).toFixed(2)}x`) : '—';
     const aumStr = r.aum_b !== null && r.aum_b !== undefined ? `${Number(r.aum_b).toFixed(1)}${r.market === 'US' ? 'B' : '亿'}` : '—';
     const preview = r.passed
       ? (r.tags || []).slice(0, 3).map(t => `<span class="pill pill-gray">${esc(t)}</span>`).join('')
@@ -245,7 +259,7 @@ function renderEtfTab() {
   tbody.innerHTML = out.join('');
 }
 
-const STOCK_THEAD = `<th onclick="sortBy('ticker')">代码</th><th onclick="sortBy('name')">名称 / 行业</th><th onclick="sortBy('regime_status')">铁律62状态</th><th class="num" onclick="sortBy('price')">现价</th><th class="num" onclick="sortBy('pe_effective')">有效PE</th><th class="num" onclick="sortBy('pb')">PB</th><th class="num" onclick="sortBy('roe_pct')">ROIC/ROE</th><th class="num" onclick="sortBy('rev_cagr3_pct')">3Y营收CAGR</th><th class="num" onclick="sortBy('fcf_yield_pct')">FCF收益率</th><th class="num" onclick="sortBy('div_yield_pct')">股息率</th><th class="num" onclick="sortBy('priority')">研究优先分</th><th>归因标签 / 淘汰主因（点击行展开）</th>`;
+const STOCK_THEAD = `<th onclick="sortBy('ticker')">代码</th><th onclick="sortBy('name')">名称 / 行业</th><th onclick="sortBy('regime_status')">铁律62状态</th><th class="num" onclick="sortBy('price')">现价</th><th class="num" onclick="sortBy('pe_effective')">有效PE</th><th class="num" onclick="sortBy('pb')">PB</th><th class="num" onclick="sortBy('cap_return')">ROIC/ROE</th><th class="num" onclick="sortBy('rev_cagr3_pct')">3Y营收CAGR</th><th class="num" onclick="sortBy('fcf_yield_pct')">FCF收益率</th><th class="num" onclick="sortBy('div_yield_pct')">股息率</th><th class="num" onclick="sortBy('priority')">研究优先分</th><th>归因标签 / 淘汰主因（点击行展开）</th>`;
 
 function render() {
   const isEtf = state.tab === 'etf';
@@ -267,7 +281,7 @@ function render() {
   for (const r of rows) {
     const key = r.market + ':' + r.ticker;
     const mktBadge = r.market === 'CN' ? '<span class="pill pill-red">A股</span>' : '<span class="pill pill-blue">美股</span>';
-    const regBadge = r.regime_status === 'ALLOW_BULL' ? '<span class="pill pill-green">🟢 右侧确认</span>' : '<span class="pill pill-amber">🟡 左侧观察</span>';
+    const regBadge = regPill(r.regime_status);
     const tags = (r.attribution_tags || []).slice(0, 3).map(t => `<span class="pill pill-gray">${esc(t)}</span>`).join('');
     const reasonPreview = (state.tab === 'rejected' || state.tab === 'pending')
       ? esc([...new Set([...r.garp_reasons, ...r.value_reasons])].slice(0, 2).join('；'))
@@ -301,6 +315,11 @@ function setTab(tab) {
 function sortBy(key) {
   if (state.sortKey === key) state.sortDir *= -1;
   else { state.sortKey = key; state.sortDir = (key === 'pe_effective' || key === 'pb') ? 1 : -1; }
+  render();
+}
+function sortEtfBy(key) {
+  if (state.etfSortKey === key) state.etfSortDir *= -1;
+  else { state.etfSortKey = key; state.etfSortDir = (key === 'pe_ttm' || key === 'pb' || key === 'premium_pct') ? 1 : -1; }
   render();
 }
 document.addEventListener('DOMContentLoaded', () => {
@@ -349,7 +368,7 @@ def render_radar_html(output: RadarOutput) -> str:
     )
     cn_rf = f"{output.cn_rf_yield_pct:.3f}%" if output.cn_rf_yield_pct is not None else "缺失"
     us_rf = f"{output.us_rf_yield_pct:.3f}%" if output.us_rf_yield_pct is not None else "缺失"
-    now_str = _clock.now().strftime("%Y-%m-%d %H:%M")
+    now_str = _clock.now(_clock.CN_TZ).strftime("%Y-%m-%d %H:%M CST")
     notes_html = "".join(f" · {html.escape(n)}" for n in output.notes)
     js_body = _DASHBOARD_JS.replace("__PAYLOAD_JSON__", _safe_json_for_script(payload))
     univ_total = output.universe_size or output.total_scanned
@@ -400,7 +419,7 @@ def render_radar_html(output: RadarOutput) -> str:
     </div>
     <div class="filters">
       <select id="f-market"><option value="ALL">全部市场</option><option value="CN">仅 A 股</option><option value="US">仅美股</option></select>
-      <select id="f-regime"><option value="ALL">全部形态</option><option value="ALLOW_BULL">🟢 右侧确认</option><option value="WATCH_LEFT">🟡 左侧观察</option></select>
+      <select id="f-regime"><option value="ALL">全部形态</option><option value="ALLOW_BULL">🟢 右侧确认</option><option value="OVERHEAT">🟠 右侧过热</option><option value="WATCH_LEFT">🟡 左侧观察</option></select>
       <select id="f-bucket"><option value="ALL">全部赛道</option><option value="core">非周期</option><option value="financial">金融</option><option value="cyclical">强周期</option><option value="reit">REIT</option></select>
       <select id="f-audit"><option value="ALL">全部覆盖</option><option value="DEEP">仅已深检</option><option value="FAST">仅轻量快照</option></select>
       <select id="f-etf-cat" style="display:none"><option value="ALL">全部ETF分类</option><option value="broad">宽基指数</option><option value="dividend">红利/因子</option><option value="sector">行业主题</option><option value="crossborder">跨境QDII</option><option value="commodity_bond">商品/债券</option><option value="reit">REITs</option></select>
@@ -418,7 +437,7 @@ def render_radar_html(output: RadarOutput) -> str:
         <th class="num" onclick="sortBy('price')">现价</th>
         <th class="num" onclick="sortBy('pe_effective')">有效PE</th>
         <th class="num" onclick="sortBy('pb')">PB</th>
-        <th class="num" onclick="sortBy('roe_pct')">ROIC/ROE</th>
+        <th class="num" onclick="sortBy('cap_return')">ROIC/ROE</th>
         <th class="num" onclick="sortBy('rev_cagr3_pct')">3Y营收CAGR</th>
         <th class="num" onclick="sortBy('fcf_yield_pct')">FCF收益率</th>
         <th class="num" onclick="sortBy('div_yield_pct')">股息率</th>
@@ -439,7 +458,7 @@ _CSV_HEADERS = [
     "市场", "代码", "名称", "行业", "赛道分类", "通过赛道", "铁律62状态",
     "是否深检", "数据覆盖度",
     "现价", "市值(亿CNY/十亿USD)", "有效PE", "PE_TTM", "正常化或扣非PE",
-    "相对行业PE%", "PB", "5年PB分位%", "ROE%", "ROIC%", "毛利率%", "净利率%",
+    "相对行业PE%", "PE对比基准", "PB", "5年PB分位%", "ROE%", "ROIC%", "毛利率%", "净利率%",
     "F-Score", "OCF/净利", "FCF收益率%", "扣SBC_FCF收益率%", "3Y_FCF正年数",
     "股息率%", "股息利差pp", "股东总回报%", "3Y股本年变%", "3年营收CAGR%",
     "3年净利CAGR%", "资产负债率%", "利息覆盖x", "归母/扣非", "距52周高%", "研究优先分",
@@ -455,11 +474,12 @@ def _row_to_csv(r: EvaluationRow, track_label: str) -> list[object]:
         else "；".join(dict.fromkeys([*r.garp_reasons, *r.value_reasons]))
     )
     f_str = f"{r.f_score}/{r.f_score_max}" if (r.f_score is not None and r.f_score_max) else ""
+    pe_bench = "同行业中位数" if r.is_sector_peer else "全市场兜底"
     return [
         r.market, r.ticker, r.name, r.sector, r.sector_bucket, track_label, r.regime_label,
         "是" if r.deep_audited else "否", r.data_coverage,
         r.price, r.market_cap_b, r.pe_effective, r.pe_ttm, r.pe_norm,
-        r.vs_sector_pe_pct, r.pb, r.pb_pct_5y, r.roe_pct, r.roic_pct, r.gross_margin_pct, r.net_margin_pct,
+        r.vs_sector_pe_pct, pe_bench, r.pb, r.pb_pct_5y, r.roe_pct, r.roic_pct, r.gross_margin_pct, r.net_margin_pct,
         f_str, r.ocf_ni_ratio, r.fcf_yield_pct, r.fcf_ex_sbc_yield_pct, r.fcf_pos_years_3y,
         r.div_yield_pct, r.div_spread_pct, r.shareholder_yield_pct, r.share_dilution_3y_pct, r.rev_cagr3_pct,
         r.ni_cagr3_pct, r.debt_assets_pct, r.interest_coverage, r.np_to_cut_ratio, r.drawdown_52w_pct, prio,
