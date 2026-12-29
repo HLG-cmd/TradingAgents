@@ -86,6 +86,9 @@ VALUE_MIN_ROE_PCT = 10.0      # 非金融深价值 ROE 底线（%）
 VALUE_MIN_ROIC_PCT = 8.0      # 非金融深价值 ROIC 底线（%，挡住高杠杆低回报伪便宜）
 FIN_MIN_ROE_PCT = 10.5        # 金融深价值 ROE 底线（%，剔除弱城商行/弱券商）
 FIN_MIN_DIV_SPREAD_PP = 2.0   # 金融深价值股息率须跑赢 10Y 无风险利率 >=2.0pp
+BANK_MAX_NPL_PCT = 1.50       # 银行不良贷款率红线（%，超线硬拦截如郑州银行 1.67%）
+BANK_MIN_PROVISION_PCT = 200.0  # 银行拨备覆盖率安全垫底线（%，低于 200% 硬拦截）
+BANK_MIN_CAR_PCT = 11.0       # 银行资本充足率底线（%，逼近监管红线硬拦截）
 VALUE_MIN_NET_MARGIN_PCT = 6.0    # 非金融深价值净利率底线（%）
 VALUE_MIN_REV_CAGR3_PCT = -5.0    # 深价值防萎缩底线：3 年营收 CAGR >= -5%
 VALUE_MIN_NI_CAGR3_PCT = -3.0     # 深价值防萎缩底线：3 年净利 CAGR >= -3%
@@ -190,6 +193,9 @@ class StockMetrics:
     share_dilution_3y_pct: float | None = None  # 近 3 年年化股本净变化率（%，负=净回购）
     share_dilution_years_up: int | None = None  # 近 3 年中股本显著扩充(>1.5%)的年数（区分持续稀释 vs 一次性重组/送转）
     interest_coverage: float | None = None  # 利息覆盖倍数（EBIT / 利息支出）
+    npl_ratio_pct: float | None = None      # 银行不良贷款率（%，东财 A 股银行原生披露）
+    provision_coverage_pct: float | None = None  # 银行拨备覆盖率（%）
+    capital_adequacy_pct: float | None = None    # 银行资本充足率（%）
     data_sources: tuple[str, ...] = ()
     data_note: str = ""
 
@@ -227,6 +233,9 @@ class EvaluationRow:
     ni_cagr3_pct: float | None = None
     debt_assets_pct: float | None = None
     interest_coverage: float | None = None
+    npl_ratio_pct: float | None = None
+    provision_coverage_pct: float | None = None
+    capital_adequacy_pct: float | None = None
     f_score: int | None = None
     f_score_max: int | None = None
     np_to_cut_ratio: float | None = None
@@ -510,6 +519,10 @@ def _check_cyclical_peak_traps(
             warns.append(
                 f"破净金融相对PB分位偏高(5Y分位={m.pb_pct_5y:.1f}%，但PB={m.pb:.2f}x仍破净豁免硬拦截)"
             )
+        elif bucket == "financial":
+            fails.append(
+                f"非破净金融PB高位(PE={pe_eff:.2f}x且5年PB分位={m.pb_pct_5y:.1f}%≥{CYCLICAL_PEAK_PB_PCT:.0f}%)"
+            )
         else:
             fails.append(
                 f"周期顶点低PE陷阱(PE={pe_eff:.2f}x但5年PB分位={m.pb_pct_5y:.1f}%≥{CYCLICAL_PEAK_PB_PCT:.0f}%)"
@@ -783,6 +796,8 @@ def _check_value_anti_shrinkage(m: StockMetrics, bucket: str, fails: list[str]) 
         fails.append(f"当期净利大幅下滑({m.ni_yoy_pct:.2f}%<{GARP_MAX_NI_DROP_PCT:.1f}%)")
     elif m.rev_yoy_pct is not None and m.rev_yoy_pct < -10.0 and m.ni_yoy_pct is not None and m.ni_yoy_pct < 0:
         fails.append(f"当期营收净利双降(营收{m.rev_yoy_pct:.1f}%/净利{m.ni_yoy_pct:.1f}%)")
+    if m.roe_med_5y_pct is not None and m.roe_med_5y_pct <= 0 and (ni3 is None or ni3 <= 0):
+        fails.append(f"5年ROE中枢非正({m.roe_med_5y_pct:.1f}%)且缺3年净利正增长证明")
     if rev3 is not None and ni3 is not None and rev3 < 0 and ni3 < 0:
         fails.append(f"基本面持续萎缩(3年营收{rev3:.1f}%且净利{ni3:.1f}%双降)")
     elif rev3 is not None and rev3 < VALUE_MIN_REV_CAGR3_PCT:
@@ -881,6 +896,34 @@ def _check_value_yield(
     return div_spread, fcf
 
 
+def _check_bank_asset_quality(
+    m: StockMetrics, bucket: str, fails: list[str], val_warns: list[str], tags: list[str]
+) -> None:
+    """银行/金融资产质量核验：有东财原生不良率/拨备覆盖/资本充足率时执行硬门槛，缺源时显式提示未核。"""
+    if bucket != "financial":
+        return
+    has_aq = (
+        m.npl_ratio_pct is not None
+        or m.provision_coverage_pct is not None
+        or m.capital_adequacy_pct is not None
+    )
+    if not has_aq:
+        val_warns.append("金融未核资产质量(数据源无不良率/拨备/P/EV，须人工复核)")
+        return
+    aq_ok = True
+    if m.npl_ratio_pct is not None and m.npl_ratio_pct > BANK_MAX_NPL_PCT:
+        fails.append(f"银行不良率偏高({m.npl_ratio_pct:.2f}%>{BANK_MAX_NPL_PCT:.2f}%)")
+        aq_ok = False
+    if m.provision_coverage_pct is not None and m.provision_coverage_pct < BANK_MIN_PROVISION_PCT:
+        fails.append(f"银行拨备覆盖不足({m.provision_coverage_pct:.1f}%<{BANK_MIN_PROVISION_PCT:.0f}%)")
+        aq_ok = False
+    if m.capital_adequacy_pct is not None and m.capital_adequacy_pct < BANK_MIN_CAR_PCT:
+        fails.append(f"银行资本充足率偏低({m.capital_adequacy_pct:.2f}%<{BANK_MIN_CAR_PCT:.1f}%)")
+        aq_ok = False
+    if aq_ok and m.npl_ratio_pct is not None and m.provision_coverage_pct is not None:
+        tags.append(f"资产质量优(不良{m.npl_ratio_pct:.2f}%/拨备{m.provision_coverage_pct:.0f}%)")
+
+
 def _value_check(
     m: StockMetrics,
     bucket: str,
@@ -913,8 +956,7 @@ def _value_check(
     _check_value_anti_shrinkage(m, bucket, fails)
     div_spread, fcf = _check_value_yield(m, bucket, rf_yield_pct, fails, val_warns, tags)
     _check_payout_sustainability(m, bucket, fails, val_warns)
-    if bucket == "financial":
-        val_warns.append("金融业需人工复核资产质量(不良率/拨备覆盖/资本充足率或险企P/EV)")
+    _check_bank_asset_quality(m, bucket, fails, val_warns, tags)
 
     if m.pb is not None and 0 < m.pb < 1.0:
         tags.append("破净防御")
@@ -961,7 +1003,7 @@ def _value_check(
     return not fails, fails, val_warns, list(dict.fromkeys(tags)), score, div_spread
 
 
-def _build_data_coverage(m: StockMetrics) -> str:
+def _build_data_coverage(m: StockMetrics, bucket: str = "") -> str:
     """生成单行数据覆盖度标记，避免把缺项当默认值默默通过或丢弃。"""
     parts: list[str] = ["已深检" if m.deep_audited else "仅轻量快照"]
     if m.market == "US":
@@ -972,6 +1014,11 @@ def _build_data_coverage(m: StockMetrics) -> str:
         parts.append("YF年报三表")
     if "yfinance_cn_fallback" in m.data_sources:
         parts.append("财报YF兜底")
+    if bucket == "financial":
+        if m.npl_ratio_pct is not None and m.provision_coverage_pct is not None:
+            parts.append("银行资产质量已核")
+        elif m.deep_audited:
+            parts.append("未核资产质量")
     if m.pb_pct_5y is not None:
         parts.append("5Y_PB分位(估算)" if m.pb_pct_5y_is_proxy else "5Y_PB分位")
     else:
@@ -1074,6 +1121,9 @@ def evaluate_candidate(
         ni_cagr3_pct=round(m.ni_cagr3_pct, 1) if m.ni_cagr3_pct is not None else None,
         debt_assets_pct=round(m.debt_assets_pct, 1) if m.debt_assets_pct is not None else None,
         interest_coverage=None if is_fin else (round(m.interest_coverage, 1) if m.interest_coverage is not None else None),
+        npl_ratio_pct=round(m.npl_ratio_pct, 2) if (is_fin and m.npl_ratio_pct is not None) else None,
+        provision_coverage_pct=round(m.provision_coverage_pct, 1) if (is_fin and m.provision_coverage_pct is not None) else None,
+        capital_adequacy_pct=round(m.capital_adequacy_pct, 2) if (is_fin and m.capital_adequacy_pct is not None) else None,
         f_score=m.f_score,
         f_score_max=m.f_score_max,
         np_to_cut_ratio=round(m.np_to_cut_ratio, 2) if m.np_to_cut_ratio is not None else None,
@@ -1097,7 +1147,7 @@ def evaluate_candidate(
         value_priority=val_score,
         deep_dive_cmd=build_deep_dive_command(m.market, m.ticker),
         deep_audited=m.deep_audited,
-        data_coverage=_build_data_coverage(m),
+        data_coverage=_build_data_coverage(m, bucket),
         data_sources=m.data_sources,
     )
 

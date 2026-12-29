@@ -129,6 +129,9 @@ function renderDetail(r) {
   const failHtml = fails.length ? fails.map(x => `<div>• ${esc(x)}</div>`).join('') : '<div class="pill pill-green">全部排雷关卡通过</div>';
   const warnHtml = r.warnings.length ? r.warnings.map(x => `<div>△ ${esc(x)}</div>`).join('') : '<div style="color:var(--muted)">无软警示</div>';
   const gateHtml = r.regime_vetoes.length ? r.regime_vetoes.map(x => `<div>• ${esc(x)}</div>`).join('') : '<div class="pill pill-green">铁律 62 四项结构门控全部通过</div>';
+  const bankAqHtml = (hasVal(r.npl_ratio_pct) || hasVal(r.provision_coverage_pct) || hasVal(r.capital_adequacy_pct))
+    ? `<div>🏦 银行资产质量：不良率 <b>${fmt(r.npl_ratio_pct, '%', 2)}</b> ｜ 拨备覆盖 <b>${fmt(r.provision_coverage_pct, '%', 1)}</b> ｜ 资本充足率 <b>${fmt(r.capital_adequacy_pct, '%', 2)}</b></div>`
+    : '';
   return `<tr class="detail-row"><td colspan="12">
     <div class="detail-grid">
       <div class="dcard">
@@ -137,6 +140,7 @@ function renderDetail(r) {
         <div>有效PE：<b>${fmt(r.pe_effective, 'x', 2)}</b>（TTM ${fmt(r.pe_ttm, 'x', 2)} / 正常化或扣非 ${fmt(r.pe_norm, 'x', 2)}，${r.is_sector_peer ? '相对行业' : '相对市场'} ${fmt(r.vs_sector_pe_pct, '%', 1)}）</div>
         <div>PB：<b>${fmt(r.pb, 'x', 2)}</b>（5Y分位 ${r.pb_pct_5y === null || r.pb_pct_5y === undefined ? '无分位' : fmt(r.pb_pct_5y, '%', 1)}）｜ 毛利率 ${fmt(r.gross_margin_pct, '%', 1)} ｜ 净利率 ${fmt(r.net_margin_pct, '%', 1)} ｜ 负债率 ${fmt(r.debt_assets_pct, '%', 1)}</div>
         <div>OCF/净利：<b>${fmt(r.ocf_ni_ratio, 'x', 2)}</b> ｜ 归母/扣非：<b>${fmt(r.np_to_cut_ratio, 'x', 2)}</b> ｜ 利息覆盖：<b>${fmt(r.interest_coverage, 'x', 1)}</b> ｜ 距52周高点：${fmt(r.drawdown_52w_pct, '%', 1)}</div>
+        ${bankAqHtml}
         <div>Piotroski F-Score：<b>${r.f_score !== null && r.f_score !== undefined ? (r.f_score + '/' + (r.f_score_max || 9)) : '—'}</b> ｜ 3Y_FCF正年数：<b>${r.fcf_pos_years_3y !== null && r.fcf_pos_years_3y !== undefined ? (r.fcf_pos_years_3y + '/3') : '—'}</b> ｜ 扣SBC_FCF%：<b>${fmt(r.fcf_ex_sbc_yield_pct, '%', 2)}</b> ｜ 股东总回报：<b>${fmt(r.shareholder_yield_pct, '%', 2)}</b>（3Y股本年变 ${fmt(r.share_dilution_3y_pct, '%', 1)}）</div>
         <div style="margin-top:0.25rem;color:var(--muted);font-size:0.8rem">覆盖度：${esc(r.data_coverage || (r.deep_audited ? '已深检' : '仅轻量快照'))}</div>
       </div>
@@ -461,7 +465,7 @@ _CSV_HEADERS = [
     "相对行业PE%", "PE对比基准", "PB", "5年PB分位%", "ROE%", "ROIC%", "毛利率%", "净利率%",
     "F-Score", "OCF/净利", "FCF收益率%", "扣SBC_FCF收益率%", "3Y_FCF正年数",
     "股息率%", "股息利差pp", "股东总回报%", "3Y股本年变%", "3年营收CAGR%",
-    "3年净利CAGR%", "资产负债率%", "利息覆盖x", "归母/扣非", "距52周高%", "研究优先分",
+    "3年净利CAGR%", "资产负债率%", "利息覆盖x", "银行不良率%", "银行拨备覆盖%", "银行资本充足率%", "归母/扣非", "距52周高%", "研究优先分",
     "归因标签", "软警示", "淘汰原因", "12角色深研命令",
 ]
 
@@ -482,7 +486,7 @@ def _row_to_csv(r: EvaluationRow, track_label: str) -> list[object]:
         r.vs_sector_pe_pct, pe_bench, r.pb, r.pb_pct_5y, r.roe_pct, r.roic_pct, r.gross_margin_pct, r.net_margin_pct,
         f_str, r.ocf_ni_ratio, r.fcf_yield_pct, r.fcf_ex_sbc_yield_pct, r.fcf_pos_years_3y,
         r.div_yield_pct, r.div_spread_pct, r.shareholder_yield_pct, r.share_dilution_3y_pct, r.rev_cagr3_pct,
-        r.ni_cagr3_pct, r.debt_assets_pct, r.interest_coverage, r.np_to_cut_ratio, r.drawdown_52w_pct, prio,
+        r.ni_cagr3_pct, r.debt_assets_pct, r.interest_coverage, r.npl_ratio_pct, r.provision_coverage_pct, r.capital_adequacy_pct, r.np_to_cut_ratio, r.drawdown_52w_pct, prio,
         "、".join(r.attribution_tags), "；".join(r.warnings), reasons, r.deep_dive_cmd,
     ]
 

@@ -79,7 +79,7 @@ from wb_analysis._westock import WESTOCK, parse_md_table, run_westock
 CACHE_DIR = Path(os.path.expanduser("~")) / ".tradingagents" / "cache"
 RADAR_CACHE_SCHEMA = 8
 STMT_QUALITY_VER = 4
-CN_FIN_CACHE_VER = 3
+CN_FIN_CACHE_VER = 4
 
 # Wikipedia GICS 大类名 → yfinance 标准大类名归一化，避免 compute_sector_medians 把同一行业劈成两半
 _GICS_TO_YF_SECTOR: dict[str, str] = {
@@ -884,6 +884,15 @@ def _fetch_cn_macro_and_bench(as_of: str) -> tuple[float | None, float | None, d
                 if pv is not None and pv > 0:
                     pb_pct_map[r[ci].strip().lower()] = pv
         if pb_pct_map:
+            prev_map: dict[str, float] = {}
+            if pb_cache_p.is_file():
+                try:
+                    raw_prev = json.loads(pb_cache_p.read_text(encoding="utf-8"))
+                    if raw_prev.get("as_of") == as_of:
+                        prev_map = {str(k): float(v) for k, v in (raw_prev.get("map") or {}).items()}
+                except (OSError, ValueError, TypeError):
+                    prev_map = {}
+            pb_pct_map = {**prev_map, **pb_pct_map}
             try:
                 atomic_write_text(pb_cache_p, json.dumps({"as_of": as_of, "map": pb_pct_map}))
             except OSError as exc:
@@ -1372,7 +1381,7 @@ _EM_MAINFINA_COLS = (
     "SECUCODE,REPORT_DATE,ROEJQ,ROIC,XSMLL,XSJLL,ZCFZL,INTEREST_DEBT_RATIO,BPS,TOTAL_SHARE,"
     "TOTALOPERATEREVE,OPERATE_PROFIT_PK,TAXRATE,PARENTNETPROFIT,KCFJCXSYJLR,TOTALOPERATEREVETZ,"
     "PARENTNETPROFITTZ,NETCASH_OPERATE_PK,FCFF_FORWARD,INTSTCOVRATE,"
-    "TOTAL_ASSETS_PK,TOTAL_EQUITY_PK,LIABILITY"
+    "TOTAL_ASSETS_PK,TOTAL_EQUITY_PK,LIABILITY,NONPERLOAN,BLDKBBL,NEWCAPITALADER"
 )
 _EM_CASHFLOW_COLS = "SECUCODE,REPORT_DATE,NETCASH_OPERATE,CONSTRUCT_LONG_ASSET"
 
@@ -1524,6 +1533,9 @@ def parse_eastmoney_cn_finance(
     de_pct = round(liab / eq_tot * 100.0, 2) if (liab is not None and eq_tot and eq_tot > 0) else None
     ic_v = _sfloat(r0.get("INTSTCOVRATE"))
     int_debt = _sfloat(r0.get("INTEREST_DEBT_RATIO"))
+    npl_v = _sfloat(r0.get("NONPERLOAN"))
+    prov_v = _sfloat(r0.get("BLDKBBL"))
+    car_v = _sfloat(r0.get("NEWCAPITALADER"))
     return {
         "ver": CN_FIN_CACHE_VER,
         "src": "eastmoney",
@@ -1545,6 +1557,9 @@ def parse_eastmoney_cn_finance(
         "ni_yoy_pct": round(v, 2) if (v := _sfloat(r0.get("PARENTNETPROFITTZ"))) is not None else None,
         "np_to_cut_ratio": np_cut_ratio,
         "interest_coverage": round(ic_v, 1) if (ic_v is not None and ic_v > 0) else None,
+        "npl_ratio_pct": round(npl_v, 2) if (npl_v is not None and npl_v > 0) else None,
+        "provision_coverage_pct": round(prov_v, 1) if (prov_v is not None and prov_v > 0) else None,
+        "capital_adequacy_pct": round(car_v, 2) if (car_v is not None and car_v > 0) else None,
         "bps_hist": bps_hist,
     }
 
@@ -2199,6 +2214,9 @@ def _apply_cn_fin_record(
         "rev_yoy_pct": rec.get("rev_yoy_pct"),
         "ni_yoy_pct": rec.get("ni_yoy_pct"),
         "np_to_cut_ratio": np_cut_ratio,
+        "npl_ratio_pct": rec.get("npl_ratio_pct"),
+        "provision_coverage_pct": rec.get("provision_coverage_pct"),
+        "capital_adequacy_pct": rec.get("capital_adequacy_pct"),
         "closes": closes,
         "deep_audited": True,
         "data_sources": tuple(sources),
@@ -2287,6 +2305,9 @@ def _needs_cn_deep_audit(m: StockMetrics) -> bool:
         return False
     if bucket == "financial" and (m.div_yield_pct or 0.0) < VALUE_MIN_DIV_PCT:
         return False
+    is_broken_book_fin = bucket == "financial" and m.pb is not None and 0 < m.pb <= 1.0
+    if is_broken_book_fin:
+        return True
     return not (pe_eff < CYCLICAL_PEAK_PE and m.pb_pct_5y is not None and m.pb_pct_5y >= CYCLICAL_PEAK_PB_PCT)
 
 
@@ -2321,33 +2342,48 @@ def _select_cn_deep_subset(fast_items: list[StockMetrics], deep_limit: int) -> l
     return picked
 
 
+def _fetch_cn_unadj_weekly(wcode: str, as_of: str) -> list[tuple[str, float]]:
+    """拉取 A 股近 5 年不复权周线 `(date, close)`：腾讯行情为主源（免 IP 封锁），东财 `fqt=0` 为备源。"""
+    hdrs = {"User-Agent": "Mozilla/5.0"}
+    # 1) 主源：腾讯财经不复权周线
+    try:
+        tx_url = f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={wcode},week,,,265"
+        with urllib.request.urlopen(urllib.request.Request(tx_url, headers=hdrs), timeout=8) as resp:
+            d = ((json.loads(resp.read().decode("utf-8")).get("data") or {}).get(wcode) or {})
+            rows = d.get("week") or []
+        pts = [
+            (str(r[0])[:10], px)
+            for r in rows
+            if len(r) >= 3 and str(r[0])[:10] <= as_of and (px := _sfloat(r[2])) is not None and px > 0
+        ]
+        if len(pts) >= 40:
+            return pts
+    except (OSError, ValueError, TypeError):
+        pass
+    # 2) 备源：东方财富不复权周线 fqt=0
+    sec_mkt = "1" if wcode.startswith("sh") else "0"
+    end_d = dt.date.fromisoformat(as_of)
+    beg_s = (end_d - dt.timedelta(days=5 * 365 + 30)).strftime("%Y%m%d")
+    em_url = (
+        f"https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={sec_mkt}.{wcode[2:]}"
+        f"&fields1=f1,f2,f3&fields2=f51,f53&klt=102&fqt=0&beg={beg_s}&end={end_d.strftime('%Y%m%d')}"
+    )
+    with urllib.request.urlopen(urllib.request.Request(em_url, headers=hdrs), timeout=10) as resp:
+        kl = ((json.loads(resp.read().decode("utf-8")).get("data") or {}).get("klines")) or []
+    return [
+        (parts[0][:10], px)
+        for row in kl
+        if len(parts := str(row).split(",")) >= 2 and (px := _sfloat(parts[1])) is not None and px > 0
+    ]
+
+
 def _compute_cn_pb_pct_5y_em(wcode: str, bps_hist: list[list[Any]], as_of: str) -> float | None:
-    """用东方财富不复权周线 (`fqt=0`) + 同期历史每股净资产 `BPS` 自算 A 股真实 5 年 PB 分位。"""
+    """用不复权 5 年周线（腾讯/东财双源）+ 历史每股净资产 `BPS`（+45 天公告延迟）自算 A 股 5 年 PB 分位。"""
     if len(bps_hist) < 4:
         return None
-    sec_mkt = "1" if wcode.startswith("sh") else "0"
-    num = wcode[2:]
     try:
-        end_d = dt.date.fromisoformat(as_of)
-        beg_s = (end_d - dt.timedelta(days=5 * 365 + 30)).strftime("%Y%m%d")
-        end_s = end_d.strftime("%Y%m%d")
-        url = (
-            f"https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={sec_mkt}.{num}"
-            f"&fields1=f1,f2,f3&fields2=f51,f53&klt=102&fqt=0&beg={beg_s}&end={end_s}"
-        )
-        kl: list[Any] = []
-        for attempt in range(2):
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    kl = ((json.loads(resp.read().decode("utf-8")).get("data") or {}).get("klines")) or []
-                break
-            except (OSError, ValueError):
-                if attempt == 0:
-                    time.sleep(0.5)
-                    continue
-                raise
-        if len(kl) < 40:
+        wk_pts = _fetch_cn_unadj_weekly(wcode, as_of)
+        if len(wk_pts) < 40:
             return None
         bps_sorted = sorted(
             ((dt.date.fromisoformat(str(d)[:10]) + dt.timedelta(days=45)).isoformat(), float(b))
@@ -2355,14 +2391,7 @@ def _compute_cn_pb_pct_5y_em(wcode: str, bps_hist: list[list[Any]], as_of: str) 
             if b and float(b) > 0
         )
         pbs: list[float] = []
-        for row in kl:
-            parts = str(row).split(",")
-            if len(parts) < 2:
-                continue
-            d_s, px = parts[0][:10], _sfloat(parts[1])
-            if not px or px <= 0:
-                continue
-            # 严格按财报期 +45 天公告延迟匹配当时已公开 BPS，杜绝前视与除权窗错位
+        for d_s, px in wk_pts:
             b_val = None
             for bd_eff, bv in reversed(bps_sorted):
                 if bd_eff <= d_s:

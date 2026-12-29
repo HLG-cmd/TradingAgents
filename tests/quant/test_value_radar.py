@@ -1298,8 +1298,9 @@ class TestValueRadarEtfTrack:
         assert "512400.SS" in ep and ep["512400.SS"].pe_pct == 0.0
         assert "159920.SZ" not in ep  # 离岸美债5.03%下 ERP=4.85<5 且股息利差=-1.39<1 应淘汰
         assert "159915.SZ" in ep and "159949.SZ" in ep  # 不同指数不互斥去重
-        # 6) 策略精调 9 项组合回归：破净城商行豁免高PB分位、券商ROE峰值、跨行业PB+ROE双高顶点、深价值当期净利暴跌、美股金融按子桶分限、港股通离岸ETF阈值、高PB科创ETF与低费/微幅折价不计独立锚
-        cd_bank = _good_cn_value(ticker="601838.SS", name="成都银行", sector="银行", pe_ttm=6.69, pe_norm=6.69, pb=0.97, pb_pct_5y=75.4, roe_pct=15.4, div_yield_pct=6.59, f_score=6, f_score_max=7)
+        # 6) 策略精调 + 银行资产质量硬门槛（不良率<=1.5% / 拨备>=200% / 资本充足>=11%）+ 美股ETF仅ERP>=0.8给右侧锚
+        cd_bank = _good_cn_value(ticker="601838.SS", name="成都银行", sector="银行", pe_ttm=6.69, pe_norm=6.69, pb=0.97, pb_pct_5y=75.4, roe_pct=15.4, div_yield_pct=6.59, f_score=6, f_score_max=7, npl_ratio_pct=0.68, provision_coverage_pct=448.1, capital_adequacy_pct=13.57)
+        bad_bank = _good_cn_value(ticker="002936.SZ", name="郑州银行", sector="银行", pe_ttm=7.0, pe_norm=7.0, pb=0.45, pb_pct_5y=10.0, roe_pct=11.0, div_yield_pct=4.5, f_score=6, f_score_max=7, npl_ratio_pct=1.67, provision_coverage_pct=199.2, capital_adequacy_pct=12.66)
         cms_sec = _good_cn_value(ticker="600999.SS", name="招商证券", sector="非银金融", industry="证券", pe_ttm=6.5, pe_norm=6.5, pb=1.02, pb_pct_5y=10.0, roe_pct=16.7, roe_med_5y_pct=8.8, div_yield_pct=4.0, f_score=6, f_score_max=7)
         yaxiang = _good_cn_value(ticker="603929.SS", name="亚翔集成", sector="建筑装饰", industry="建筑装饰", pe_ttm=13.0, pe_norm=13.0, pb=6.8, pb_pct_5y=79.2, roic_pct=50.0, roe_pct=59.1, roe_med_5y_pct=22.3, fcf_yield_pct=6.4, ocf_ni_ratio=1.1, div_yield_pct=4.4)
         sungrow = _good_cn_value(ticker="300274.SZ", name="阳光电源", sector="电力设备", industry="电力设备", pe_ttm=17.0, pe_norm=17.0, pb=2.6, pb_pct_5y=5.0, roic_pct=13.2, roe_pct=17.3, fcf_yield_pct=6.0, ocf_ni_ratio=1.1, rev_cagr3_pct=30.0, ni_cagr3_pct=55.0, rev_yoy_pct=-26.4, ni_yoy_pct=-44.5)
@@ -1308,22 +1309,24 @@ class TestValueRadarEtfTrack:
             _good_us_garp(ticker="BAC", sector="Financial Services", industry="Banks - Diversified", pe_ttm=11.0, pe_norm=11.0, roe_pct=11.5, div_yield_pct=2.2, shareholder_yield_pct=7.0, f_score=6, f_score_max=9),
             _good_us_garp(ticker="NTRS", sector="Financial Services", industry="Asset Management", pe_ttm=12.28, pe_norm=12.28, pb=2.27, pb_pct_5y=86.4, roe_pct=18.4, div_yield_pct=2.2, shareholder_yield_pct=6.7, f_score=6, f_score_max=9),
         ]
-        stz_neg_med = _good_us_garp(ticker="STZ", pe_ttm=11.7, pe_norm=11.7, pb=2.5, roe_pct=24.0, roe_med_5y_pct=-0.3, roic_pct=10.6, fcf_yield_pct=8.1, fcf_ex_sbc_yield_pct=7.8, div_yield_pct=3.1, shareholder_yield_pct=7.0, rev_cagr3_pct=2.0, ni_cagr3_pct=2.0, f_score=7, f_score_max=9)
-        out2 = core.run_radar_funnel([cd_bank, cms_sec, yaxiang, sungrow, stz_neg_med, *us_fin_mix], as_of="2026-12-29", cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
+        stz_no_cagr = _good_us_garp(ticker="STZ", pe_ttm=11.7, pe_norm=11.7, pb=2.5, roe_pct=24.0, roe_med_5y_pct=-0.3, roic_pct=10.6, fcf_yield_pct=8.1, fcf_ex_sbc_yield_pct=7.8, div_yield_pct=3.1, shareholder_yield_pct=7.0, rev_cagr3_pct=2.0, ni_cagr3_pct=None, f_score=7, f_score_max=9)
+        out2 = core.run_radar_funnel([cd_bank, bad_bank, cms_sec, yaxiang, sungrow, stz_no_cagr, *us_fin_mix], as_of="2026-12-29", cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
         val2 = {r.ticker: r for r in out2.value_rows}
         rej2 = {r.ticker: "；".join(r.value_reasons + r.garp_reasons) for r in out2.rejected_rows}
-        assert "601838.SS" in val2 and "AMP" in val2 and "BAC" in val2  # 破净城商行获救，AMP不再挤掉美国商业银行
-        assert "NTRS" not in val2 and "周期顶点低PE陷阱" in rej2["NTRS"]  # 非破净金融12-13x高PB夹缝封堵
-        assert "STZ" in val2 and any("5年ROE中枢非正" in w for w in val2["STZ"].warnings)
+        assert "601838.SS" in val2 and "银行资产质量已核" in val2["601838.SS"].data_coverage and "AMP" in val2 and "BAC" in val2
+        assert "002936.SZ" not in val2 and "银行不良率偏高" in rej2["002936.SZ"] and "银行拨备覆盖不足" in rej2["002936.SZ"]
+        assert "NTRS" not in val2 and "非破净金融PB高位" in rej2["NTRS"]
+        assert "STZ" not in val2 and "5年ROE中枢非正" in rej2["STZ"]
         assert "600999.SS" not in val2 and "金融周期盈利高点陷阱" in rej2["600999.SS"]
         assert "603929.SS" not in val2 and "PB高位+ROE异常" in rej2["603929.SS"]
         assert "300274.SZ" not in val2 and "当期净利大幅下滑" in rej2["300274.SZ"]
         e_hk_div = _good_cn_etf(ticker="159545.SZ", name="港股通红利低波ETF", category="dividend", track_index="中证港股通红利低波", pe_ttm=8.25, pe_pct=97.0, pb=0.76, pb_pct=98.0, div_yield_pct=6.20)
         e_kc50 = _good_cn_etf(ticker="588000.SS", name="科创50ETF", category="broad", track_index="科创50", pe_ttm=40.5, pe_pct=11.3, pb=7.05, pb_pct=90.6, div_yield_pct=0.18, premium_ws_pct=-0.42, premium_ht_pct=-0.42)
         e_vti = _good_us_etf(ticker="VTI", name="Vanguard Total Stock", category="broad", pe_ttm=21.9, div_yield_pct=1.1, drawdown_52w_pct=-3.0, premium_ws_pct=-0.19, total_fee_pct=0.03)
+        e_vtv = _good_us_etf(ticker="VTV", name="Vanguard Value", category="dividend", pe_ttm=18.8, div_yield_pct=1.87, drawdown_52w_pct=-2.0, premium_ws_pct=-0.04, total_fee_pct=0.03)
         e_vt = _good_us_etf(ticker="VT", name="Vanguard Total World", category="broad", pe_ttm=14.9, div_yield_pct=1.6, drawdown_52w_pct=-2.0, premium_ws_pct=-0.11, total_fee_pct=0.06)
-        eres2 = vetf.run_etf_funnel([e_hk_div, e_kc50, e_vti, e_vt], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
+        eres2 = vetf.run_etf_funnel([e_hk_div, e_kc50, e_vti, e_vtv, e_vt], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
         ep2 = {r.ticker for r in eres2.passed_rows}
-        assert "159545.SZ" in ep2 and "VT" in ep2 and "588000.SS" not in ep2 and "VTI" not in ep2
+        assert "159545.SZ" in ep2 and "VT" in ep2 and "VTV" not in ep2 and "588000.SS" not in ep2 and "VTI" not in ep2
         assert "CST" in vhtml.render_radar_html(out)
         assert vdata._use_live_cn_quote("2020-01-02") is False

@@ -388,7 +388,7 @@ def _evaluate_us_equity_etf(
     if prem is not None and prem <= -1.00:
         anchors += 1
         tags.append("实质折价筹码")
-    if regime_status == BULL_GATE_ALLOW and (low_pe or pos_erp) and m.total_fee_pct is not None and m.total_fee_pct <= 0.15:
+    if regime_status == BULL_GATE_ALLOW and pos_erp and m.total_fee_pct is not None and m.total_fee_pct <= 0.15:
         anchors += 1
         tags.append("右侧低估启动")
     if anchors < 2:
