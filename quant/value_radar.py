@@ -54,15 +54,16 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="扫描市场：both=A股+美股（默认），cn=仅A股，us=仅美股")
     ap.add_argument("--asset", choices=["all", "stocks", "etf"], default="all",
                     help="资产范围：all=个股+中美ETF（默认），stocks=仅个股，etf=仅ETF")
-    ap.add_argument("--cn-pool", choices=["hs300_plus", "csi800", "market_presets", "hs300", "sz50", "hldb100", "zz500"],
-                    default="hs300_plus", help="A 股候选池（默认 hs300_plus=沪深300+四预设合并约420只；可选 csi800/hs300/market_presets 等）")
-    ap.add_argument("--us-pool", choices=["sp500", "sp500_core", "nasdaq", "sp1500"],
-                    default="sp500", help="美股候选池（默认 sp500=标普500全量约503只；可选 sp500_core/nasdaq/sp1500）")
+    ap.add_argument("--cn-pool", choices=["csi800_plus", "hs300_plus", "csi800", "market_presets", "hs300", "sz50", "hldb100", "zz500"],
+                    default="csi800_plus", help="A 股候选池（默认 csi800_plus=沪深300+中证500+四预设合并约900只；可选 hs300_plus/csi800/hs300 等）")
+    ap.add_argument("--us-pool", choices=["sp900_plus", "sp500", "sp500_core", "nasdaq", "sp1500"],
+                    default="sp900_plus", help="美股候选池（默认 sp900_plus=标普500+标普400中盘+纳指100+全球/中概ADR约950只；可选 sp500/sp1500 等）")
     ap.add_argument("--tickers", default=None,
                     help="自定义个股代码列表（逗号分隔；指定后忽略对应池子参数）")
     ap.add_argument("--etf-tickers", default=None,
-                    help="自定义中美 ETF 代码列表（逗号分隔；默认扫48只A股/跨境+36只美股核心ETF）")
+                    help="自定义中美 ETF 代码列表（逗号分隔；默认扫64只A股/跨境+50只美股核心ETF）")
     ap.add_argument("--date", default=None, help="基准日期 YYYY-MM-DD（默认当日）")
+    ap.add_argument("--tag", default="", help="输出文件名前缀标签（如 expanded -> value_radar_both_expanded_YYYY-MM-DD，用于保留历史版本不覆盖）")
     ap.add_argument("--deep-limit", type=int, default=0,
                     help="单市场深度财务核验配额（默认 0=全量不截断；正数则按配额截断）")
     ap.add_argument("--no-hithink", action="store_true", help="跳过同花顺批量估值/净值交叉核验")
@@ -157,7 +158,7 @@ def _run_etf_engine(
     univ_cnt = 0
 
     if args.market in ("both", "cn") and (not raw_etf or cn_etf_tks):
-        print(f"[A股ETF引擎] 池={'custom' if cn_etf_tks else 'cn_core48'} · 基准日 {as_of} ...", flush=True)
+        print(f"[A股ETF引擎] 池={'custom' if cn_etf_tks else 'cn_core64'} · 基准日 {as_of} ...", flush=True)
         cn_e, cn_em = fetch_cn_etf_metrics(
             tickers=cn_etf_tks, as_of=as_of, cn_rf_yield_pct=cn_rf,
             bench_20d_pct=bench_20d.get("CN"), no_hithink=args.no_hithink, refresh=args.refresh,
@@ -174,7 +175,7 @@ def _run_etf_engine(
         )
 
     if args.market in ("both", "us") and (not raw_etf or us_etf_tks):
-        print(f"[美股ETF引擎] 池={'custom' if us_etf_tks else 'us_core36'} · 基准日 {as_of} ...", flush=True)
+        print(f"[美股ETF引擎] 池={'custom' if us_etf_tks else 'us_core50'} · 基准日 {as_of} ...", flush=True)
         us_e, us_em = fetch_us_etf_metrics(
             tickers=us_etf_tks, as_of=as_of, us_rf_yield_pct=us_rf,
             bench_20d_pct=bench_20d.get("US"), refresh=args.refresh,
@@ -293,7 +294,9 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"value_radar_{'etf' if args.asset == 'etf' else args.market}_{as_of}"
+    tag_s = "".join(ch for ch in (args.tag or "").strip() if ch.isalnum() or ch in ("-", "_"))
+    tag_mid = f"_{tag_s}" if tag_s else ""
+    stem = f"value_radar_{'etf' if args.asset == 'etf' else args.market}{tag_mid}_{as_of}"
     html_path = out_dir / f"{stem}.html"
     html_path.write_text(render_radar_html(output), encoding="utf-8", newline="\n")
     csv_paths = export_radar_csvs(output, out_dir, stem)

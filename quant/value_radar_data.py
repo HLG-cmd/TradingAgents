@@ -43,6 +43,7 @@ from quant.edgar_fundamentals import (
 from quant.stock_pools import (
     SP_500_CORE,
     get_latest_nasdaq_100,
+    get_latest_sp400,
     get_latest_sp500,
     get_latest_sp1500,
 )
@@ -77,9 +78,19 @@ from wb_analysis._verify_earnings_quality import analyze_one as verify_us_earnin
 from wb_analysis._westock import WESTOCK, parse_md_table, run_westock
 
 CACHE_DIR = Path(os.path.expanduser("~")) / ".tradingagents" / "cache"
-RADAR_CACHE_SCHEMA = 8
+RADAR_CACHE_SCHEMA = 9
 STMT_QUALITY_VER = 4
 CN_FIN_CACHE_VER = 4
+
+# 标普指数外的主流美股上市全球龙头、中概 ADR 与高流动性成长代表（补齐 TSM/ASML/NVO/BABA/PDD 等盲区）
+US_GLOBAL_ADR_EXTRAS: tuple[str, ...] = (
+    "TSM", "ASML", "NVO", "SAP", "SONY", "TM", "SHOP", "MELI", "SE", "NU",
+    "PDD", "BABA", "JD", "BIDU", "NTES", "TCOM", "BEKE",
+    "BHP", "RIO", "VALE", "UL", "DEO", "SNY", "AZN", "GSK", "NVS",
+    "SHEL", "TTE", "BP", "HSBC", "RY", "TD", "BN",
+    "ARM", "MRVL", "TEAM", "ZS", "NET", "SNOW", "DDOG", "MDB",
+    "SPOT", "SOFI", "HOOD", "TOST", "DUOL", "ONON", "VRT", "TRI",
+)
 
 # Wikipedia GICS 大类名 → yfinance 标准大类名归一化，避免 compute_sector_medians 把同一行业劈成两半
 _GICS_TO_YF_SECTOR: dict[str, str] = {
@@ -182,6 +193,25 @@ def _load_cached_with_schema(
         return None
 
 
+def _load_same_day_ticker_items(market: str, as_of: str) -> dict[str, StockMetrics]:
+    """跨池复用当日已核验单票缓存（如从 sp500 扩至 sp900_plus 时零重拉已完成的 498 只标普 500）。"""
+    out: dict[str, StockMetrics] = {}
+    prefix = f"value_radar_{market.lower()}_"
+    for p in CACHE_DIR.glob(f"{prefix}*_{as_of}_*.json"):
+        res = _load_cached_with_schema(p, {RADAR_CACHE_SCHEMA, RADAR_CACHE_SCHEMA - 1})
+        if res is None:
+            continue
+        items, meta, sch = res
+        if int(meta.get("failed_count") or 0) > 0:
+            continue
+        # A 股若读旧版 schema 8，仅在确认已含银行不良率（即 v4 东财产出）时复用
+        if market.upper() == "CN" and sch < RADAR_CACHE_SCHEMA and not any(x.npl_ratio_pct is not None for x in items):
+            continue
+        for m in items:
+            out.setdefault(m.ticker, m)
+    return out
+
+
 def _load_cached(path: Path) -> tuple[list[StockMetrics], dict[str, Any]] | None:
     res = _load_cached_with_schema(path, {RADAR_CACHE_SCHEMA})
     if res is None:
@@ -247,6 +277,43 @@ def _sfloat(val: Any) -> float | None:
     return None if (fv != fv or np.isinf(fv)) else fv
 
 
+_FIN_CCY_TO_USD_FALLBACK: dict[str, float] = {
+    "USD": 1.0, "CNY": 0.138, "RMB": 0.138, "TWD": 0.031, "JPY": 0.0064,
+    "EUR": 1.08, "GBP": 1.27, "DKK": 0.145, "CAD": 0.72, "CHF": 1.13,
+    "BRL": 0.17, "AUD": 0.65, "HKD": 0.128, "KRW": 0.00072, "SEK": 0.095,
+    "NOK": 0.091, "MXN": 0.050, "INR": 0.0118, "SGD": 0.74, "ILS": 0.27,
+}
+_FX_LIVE_CACHE: dict[str, float] = {"USD": 1.0}
+_FX_LOCK = threading.Lock()
+
+
+def _fx_to_usd(fin_ccy: Any, trade_ccy: Any = "USD") -> float:
+    """将美股 ADR 的财报币种（如 CNY/TWD/JPY/DKK/EUR）换算为交易币种 USD，消除跨币种 FCF 虚高。"""
+    fc = str(fin_ccy or "").strip().upper()
+    tc = str(trade_ccy or "USD").strip().upper()
+    if not fc or fc == tc:
+        return 1.0
+    if tc != "USD":
+        return 1.0
+    with _FX_LOCK:
+        if fc in _FX_LIVE_CACHE:
+            return _FX_LIVE_CACHE[fc]
+    rate: float | None = None
+    try:
+        h = yf.Ticker(f"{fc}USD=X").history(period="5d")
+        if h is not None and not h.empty and "Close" in h.columns:
+            v = float(h["Close"].dropna().iloc[-1])
+            if v > 0:
+                rate = v
+    except Exception as exc:  # noqa: BLE001
+        log_gap(f"value_radar.fx.{fc}", exc)
+    if rate is None:
+        rate = _FIN_CCY_TO_USD_FALLBACK.get(fc, 1.0)
+    with _FX_LOCK:
+        _FX_LIVE_CACHE[fc] = rate
+    return rate
+
+
 def _us_dividend_yield_pct(info: dict[str, Any], price: float | None) -> float | None:
     """稳健计算美股股息率(%)：优先 `dividendRate / price`，规避 yfinance 100× 歧义。"""
     rate = _sfloat(info.get("dividendRate"))
@@ -269,8 +336,15 @@ def _resolve_us_pool(pool: str, tickers: list[str] | None) -> list[str]:
         raw = get_latest_nasdaq_100()
     elif key == "sp500":
         raw = get_latest_sp500()
+    elif key == "sp900_plus":
+        raw = list(dict.fromkeys([
+            *get_latest_sp500(),
+            *get_latest_sp400(),
+            *get_latest_nasdaq_100(),
+            *US_GLOBAL_ADR_EXTRAS,
+        ]))
     elif key == "sp1500":
-        raw = get_latest_sp1500()
+        raw = list(dict.fromkeys([*get_latest_sp1500(), *US_GLOBAL_ADR_EXTRAS]))
     else:
         raw = list(SP_500_CORE)
     # 指数池去重双股本副股（留 GOOGL/FOXA/NWSA）并剔除无行情异常代码（FDXF/HONA）
@@ -486,45 +560,61 @@ def _normalize_gics_sector(sec: str) -> str:
 
 
 def _load_sp500_gics_map() -> dict[str, tuple[str, str]]:
-    """加载标普 500 官方 GICS 行业映射（归一化至 yfinance 大类 + 原子缓存，消除 `未分类` 与行业劈裂）。"""
-    cache_p = CACHE_DIR / "sp500_gics.json"
+    """加载标普 500 + 标普 400 官方 GICS 行业映射（归一化至 yfinance 大类 + 原子缓存，消除未分类）。"""
+    cache_p = CACHE_DIR / "sp900_gics.json"
     if cache_p.is_file() and (time.time() - cache_p.stat().st_mtime) < 30 * 86400:
         try:
             raw = json.loads(cache_p.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and raw:
+            if isinstance(raw, dict) and len(raw) >= 400:
                 return {
                     str(k): (_normalize_gics_sector(str(v[0])), str(v[1]))
                     for k, v in raw.items()
                     if isinstance(v, list) and len(v) >= 2
                 }
         except (OSError, ValueError, TypeError) as exc:
-            log_gap("value_radar.sp500_gics_load", exc)
+            log_gap("value_radar.sp900_gics_load", exc)
+    out: dict[str, tuple[str, str]] = {}
+    old_p = CACHE_DIR / "sp500_gics.json"
+    if old_p.is_file():
+        try:
+            for k, v in (json.loads(old_p.read_text(encoding="utf-8")) or {}).items():
+                if isinstance(v, list) and len(v) >= 2:
+                    out[str(k)] = (_normalize_gics_sector(str(v[0])), str(v[1]))
+        except (OSError, ValueError, TypeError):
+            pass
     try:
         import io
 
         import requests
 
-        resp = requests.get(
+        urls = (
             "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-            timeout=15,
+            "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies",
         )
-        resp.raise_for_status()
-        for tbl in pd.read_html(io.StringIO(resp.text)):
-            if "Symbol" in tbl.columns and "GICS Sector" in tbl.columns:
-                sub_col = "GICS Sub-Industry" if "GICS Sub-Industry" in tbl.columns else "GICS Sector"
-                out: dict[str, tuple[str, str]] = {}
-                for sym, sec, sub in zip(tbl["Symbol"], tbl["GICS Sector"], tbl[sub_col]):
-                    tk = str(sym).strip().upper().replace(".", "-")
-                    if tk and pd.notna(sec):
-                        sec_n = _normalize_gics_sector(str(sec).strip())
-                        out[tk] = (sec_n, str(sub).strip() if pd.notna(sub) else sec_n)
-                if len(out) >= 400:
-                    atomic_write_text(cache_p, json.dumps(out, ensure_ascii=False))
-                    return out
+        for url in urls:
+            try:
+                resp = requests.get(
+                    url,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                    timeout=15,
+                )
+                resp.raise_for_status()
+                for tbl in pd.read_html(io.StringIO(resp.text)):
+                    if "Symbol" in tbl.columns and "GICS Sector" in tbl.columns:
+                        sub_col = "GICS Sub-Industry" if "GICS Sub-Industry" in tbl.columns else "GICS Sector"
+                        for sym, sec, sub in zip(tbl["Symbol"], tbl["GICS Sector"], tbl[sub_col]):
+                            tk = str(sym).strip().upper().replace(".", "-")
+                            if tk and pd.notna(sec):
+                                sec_n = _normalize_gics_sector(str(sec).strip())
+                                out[tk] = (sec_n, str(sub).strip() if pd.notna(sub) else sec_n)
+                        break
+            except Exception as exc:  # noqa: BLE001
+                log_gap(f"value_radar.gics_fetch.{url[-12:]}", exc)
+        if out:
+            atomic_write_text(cache_p, json.dumps({k: [v[0], v[1]] for k, v in out.items()}, ensure_ascii=False))
     except Exception as exc:  # noqa: BLE001
-        log_gap("value_radar.sp500_gics_fetch", exc)
-    return {}
+        log_gap("value_radar.sp900_gics_fetch", exc)
+    return out
 
 
 def _fetch_one_us_fast(
@@ -571,8 +661,9 @@ def _fetch_one_us_fast(
     ocf = _sfloat(info.get("operatingCashflow"))
     fcf = _sfloat(info.get("freeCashflow"))
     ni = _sfloat(info.get("netIncomeToCommon"))
+    fin_fx = _fx_to_usd(info.get("financialCurrency"), info.get("currency"))
     ocf_ni = round(ocf / ni, 2) if (ocf is not None and ni and ni > 0) else None
-    fcf_yield = round((fcf / mc) * 100.0, 2) if (fcf is not None and mc and mc > 0) else None
+    fcf_yield = round((fcf * fin_fx / mc) * 100.0, 2) if (fcf is not None and mc and mc > 0) else None
     roe = _sfloat(info.get("returnOnEquity"))
     margin = _sfloat(info.get("profitMargins"))
     gm = _sfloat(info.get("grossMargins"))
@@ -581,6 +672,9 @@ def _fetch_one_us_fast(
     payout = _sfloat(info.get("payoutRatio"))
 
     gics_sec, gics_ind = (gics_map or {}).get(ticker, ("", ""))
+    raw_pb = _sfloat(info.get("priceToBook"))
+    if fin_fx != 1.0 and raw_pb is not None and raw_pb > 30.0:
+        raw_pb = None  # ADR 原股/存托股折算失真（如 TSM 66x / ASML 1190x），留给三表按汇率重算
     return StockMetrics(
         ticker=ticker,
         market="US",
@@ -593,7 +687,7 @@ def _fetch_one_us_fast(
         pe_ttm=_sfloat(info.get("trailingPE")),
         pe_norm=None,
         pe_fwd=_sfloat(info.get("forwardPE")),
-        pb=_sfloat(info.get("priceToBook")),
+        pb=raw_pb,
         ps_ttm=_sfloat(info.get("priceToSalesTrailing12Months")),
         roe_pct=round(roe * 100.0, 2) if roe is not None else None,
         net_margin_pct=round(margin * 100.0, 2) if margin is not None else None,
@@ -611,6 +705,7 @@ def _fetch_one_us_fast(
         bench_ret_20d_pct=bench_20d,
         closes=closes,
         deep_audited=False,
+        fin_to_usd_fx=fin_fx,
         data_sources=("yfinance",),
     ), date_closes, None
 
@@ -664,9 +759,10 @@ def _enrich_one_us_deep(
         eq_ocf = _sfloat(eq.get("ocf"))
         eq_ni = _sfloat(eq.get("ni"))
         if eq_fcf is not None and mc_ref and mc_ref > 0:
-            fcf_yield = round((eq_fcf / mc_ref) * 100.0, 2)
+            fx = m.fin_to_usd_fx if m.fin_to_usd_fx > 0 else 1.0
+            fcf_yield = round((eq_fcf * fx / mc_ref) * 100.0, 2)
             if eq_sbc is not None and eq_sbc > 0:
-                fcf_ex_sbc_y = round(((eq_fcf - eq_sbc) / mc_ref) * 100.0, 2)
+                fcf_ex_sbc_y = round(((eq_fcf - eq_sbc) * fx / mc_ref) * 100.0, 2)
         if eq_ocf is not None and eq_ni and eq_ni > 0:
             ocf_ni = round(eq_ocf / eq_ni, 2)
         sources.append("earnings_quality")
@@ -773,11 +869,16 @@ def fetch_us_metrics(
 
     bench_20d, us_10y = _fetch_us_benchmark(as_of)
     gics_map = _load_sp500_gics_map()
+    reused_map = {} if refresh else _load_same_day_ticker_items("us", as_of)
+    reused_items = [reused_map[tk] for tk in universe if tk in reused_map]
+    to_fetch = [tk for tk in universe if tk not in reused_map]
+    if reused_items:
+        print(f"  [美股复用] 命中当日单票缓存 {len(reused_items)}/{len(universe)} 只，增量拉取 {len(to_fetch)} 只...", flush=True)
     fast_items: list[StockMetrics] = []
     dc_map: dict[str, list[tuple[str, float]]] = {}
     failed_records: list[dict[str, str]] = []
     with ThreadPoolExecutor(max_workers=4) as ex:
-        futs = {ex.submit(_fetch_one_us_fast, tk, as_of, bench_20d, gics_map): tk for tk in universe}
+        futs = {ex.submit(_fetch_one_us_fast, tk, as_of, bench_20d, gics_map): tk for tk in to_fetch}
         for done_n, fut in enumerate(as_completed(futs), start=1):
             tk = futs[fut]
             res, dcs, err = fut.result()
@@ -786,8 +887,8 @@ def fetch_us_metrics(
                 dc_map[tk] = dcs
             else:
                 failed_records.append({"market": "US", "ticker": tk, "reason": err or "拉取失败"})
-            if done_n % 100 == 0 or done_n == len(universe):
-                print(f"  [美股快照] {done_n}/{len(universe)} (成功 {len(fast_items)} / 失败 {len(failed_records)})", flush=True)
+            if done_n % 100 == 0 or done_n == len(to_fetch):
+                print(f"  [美股快照] {done_n}/{len(to_fetch)} (成功 {len(fast_items)} / 失败 {len(failed_records)})", flush=True)
 
     to_enrich = [m for m in fast_items if _needs_us_deep_audit(m)]
     to_enrich.sort(key=lambda x: (x.pe_ttm or 999.0))
@@ -808,7 +909,8 @@ def fetch_us_metrics(
                 if done_d % 50 == 0 or done_d == len(to_enrich):
                     print(f"  [美股深检] {done_d}/{len(to_enrich)}", flush=True)
 
-    final_items = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in fast_items], as_of, refresh=refresh)
+    new_final = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in fast_items], as_of, refresh=refresh)
+    final_items = [*reused_items, *new_final]
     meta = {
         "market": "US",
         "pool": pool if not tickers else "custom",
@@ -961,6 +1063,16 @@ def _resolve_cn_pool(pool: str, tickers: list[str] | None) -> tuple[list[tuple[s
         live_pairs = _fetch_cn_index_members(CN_INDEX_POOLS[key][0])
     elif key == "csi800":
         merged = {p[0]: p for p in (*_fetch_cn_index_members("sh000300"), *_fetch_cn_index_members("sh000905"))}
+        live_pairs = list(merged.values())
+    elif key == "csi800_plus":
+        merged = {
+            p[0]: p
+            for p in (
+                *_fetch_cn_index_members("sh000300"),
+                *_fetch_cn_index_members("sh000905"),
+                *_fetch_cn_preset_members(80),
+            )
+        }
         live_pairs = list(merged.values())
     elif key == "hs300_plus":
         merged = {p[0]: p for p in (*_fetch_cn_index_members("sh000300"), *_fetch_cn_preset_members(80))}
@@ -1145,8 +1257,36 @@ def _batch_westock_quotes(pairs: list[tuple[str, str]], as_of: str) -> dict[str,
     return out
 
 
+def _fetch_one_em_profile(wcode: str) -> dict[str, str] | None:
+    """用东方财富 `RPT_F10_BASIC_ORGINFO` 并发拉取 A 股行业档案（免 REPORT_DATE 排序，比 westock 快 50 倍）。"""
+    ex = wcode[:2].upper()
+    if len(wcode) != 8 or ex not in ("SH", "SZ", "BJ"):
+        return None
+    sec = f"{wcode[2:]}.{ex}"
+    try:
+        rows = _em_query_report(
+            "RPT_F10_BASIC_ORGINFO", sec, "SECUCODE,SECURITY_NAME_ABBR,EM2016", 1, sort_col=None
+        )
+        if not rows:
+            return None
+        r = rows[0]
+        raw_ind = str(r.get("EM2016") or "").strip()
+        parts = [p.strip() for p in raw_ind.split("-") if p.strip()]
+        if not parts:
+            return None
+        sector = parts[1] if (parts[0] == "金融" and len(parts) >= 2) else parts[0]
+        return {
+            "name": str(r.get("SECURITY_NAME_ABBR") or "").strip(),
+            "sector": sector,
+            "industry": parts[-1],
+        }
+    except (OSError, ValueError, TypeError) as exc:
+        log_gap(f"value_radar.em_profile.{wcode}", exc)
+        return None
+
+
 def _batch_westock_profiles(pairs: list[tuple[str, str]]) -> dict[str, dict[str, str]]:
-    """批量拉取全池 A 股行业档案（带 `cn_profiles.json` 静态缓存 + 限频退避补拉）。"""
+    """批量拉取全池 A 股行业档案（`cn_profiles.json` 缓存 + 东财主源并发 + westock 兜底）。"""
     cache_p = CACHE_DIR / "cn_profiles.json"
     cached: dict[str, dict[str, str]] = {}
     if cache_p.is_file():
@@ -1160,6 +1300,18 @@ def _batch_westock_profiles(pairs: list[tuple[str, str]]) -> dict[str, dict[str,
     out: dict[str, dict[str, str]] = {wc: cached[wc] for _, wc in pairs if wc in cached}
     to_fetch = [wc for _, wc in pairs if wc not in out]
     updated = False
+
+    if to_fetch:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futs = {ex.submit(_fetch_one_em_profile, wc): wc for wc in to_fetch}
+            for fut in as_completed(futs):
+                wc = futs[fut]
+                rec = fut.result()
+                if rec:
+                    out[wc] = rec
+                    cached[wc] = rec
+                    updated = True
+        to_fetch = [wc for wc in to_fetch if wc not in out]
 
     def _run_pass(codes: list[str], chunk_size: int, pause_s: float) -> None:
         nonlocal updated
@@ -1564,15 +1716,19 @@ def parse_eastmoney_cn_finance(
     }
 
 
-def _em_query_report(report: str, secucode: str, cols: str, page_size: int) -> list[dict[str, Any]]:
-    url = "https://datacenter-web.eastmoney.com/api/data/v1/get?" + urllib.parse.urlencode({
+def _em_query_report(
+    report: str, secucode: str, cols: str, page_size: int, *, sort_col: str | None = "REPORT_DATE"
+) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {
         "reportName": report,
         "columns": cols,
         "filter": f'(SECUCODE="{secucode}")',
         "pageSize": page_size,
-        "sortColumns": "REPORT_DATE",
-        "sortTypes": "-1",
-    })
+    }
+    if sort_col:
+        params["sortColumns"] = sort_col
+        params["sortTypes"] = "-1"
+    url = "https://datacenter-web.eastmoney.com/api/data/v1/get?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=12) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
@@ -2014,6 +2170,7 @@ def compute_statement_quality(inc: Any, bal: Any, cf: Any) -> dict[str, Any]:
         eq_d = (roe_p[0][2] + roe_p[1][2]) / 2.0 if (len(roe_p) >= 2 and roe_p[1][2] > 0) else roe_p[0][2]
         if eq_d > 0:
             roe_pct = round(roe_p[0][1] / eq_d * 100.0, 2)
+    latest_eq = eqs[sorted(eqs, reverse=True)[0]] if eqs else None
     return {
         "ver": STMT_QUALITY_VER,
         "f_score": f_score,
@@ -2022,6 +2179,7 @@ def compute_statement_quality(inc: Any, bal: Any, cf: Any) -> dict[str, Any]:
         "fcf_3y_avg_raw": fcf_3y_avg_raw,
         "fcf_ex_sbc_raw": fcf_ex_sbc_raw,
         "net_buyback_raw": net_bb_raw,
+        "latest_equity_raw": latest_eq,
         "share_dilution_3y_pct": dil_3y,
         "share_dilution_years_up": dil_years_up,
         "interest_coverage": int_cov,
@@ -2054,8 +2212,9 @@ def _apply_statement_quality(m: StockMetrics, q: dict[str, Any] | None) -> Stock
     if not q:
         return m
     mc = m.market_cap
+    fx = m.fin_to_usd_fx if (m.market == "US" and m.fin_to_usd_fx > 0) else 1.0
     fcf_3y_avg_y = (
-        round(float(q["fcf_3y_avg_raw"]) / mc * 100.0, 2)
+        round(float(q["fcf_3y_avg_raw"]) * fx / mc * 100.0, 2)
         if (q.get("fcf_3y_avg_raw") is not None and mc and mc > 0)
         else m.fcf_3y_avg_yield_pct
     )
@@ -2063,19 +2222,25 @@ def _apply_statement_quality(m: StockMetrics, q: dict[str, Any] | None) -> Stock
     fcf_ex_sbc_y = m.fcf_ex_sbc_yield_pct
     if m.market == "US" and fcf_ex_sbc_y is None and "earnings_quality" not in m.data_sources:
         if q.get("fcf_ex_sbc_raw") is not None and mc and mc > 0:
-            cand = round(float(q["fcf_ex_sbc_raw"]) / mc * 100.0, 2)
+            cand = round(float(q["fcf_ex_sbc_raw"]) * fx / mc * 100.0, 2)
             fcf_ex_sbc_y = min(cand, m.fcf_yield_pct) if m.fcf_yield_pct is not None else cand
     if fcf_ex_sbc_y is not None and m.fcf_yield_pct is not None and fcf_ex_sbc_y > m.fcf_yield_pct:
         fcf_ex_sbc_y = m.fcf_yield_pct
     sh_yield = m.shareholder_yield_pct
     if q.get("net_buyback_raw") is not None and mc and mc > 0:
-        bb_y = max(-15.0, min(20.0, float(q["net_buyback_raw"]) / mc * 100.0))
+        bb_y = max(-15.0, min(20.0, float(q["net_buyback_raw"]) * fx / mc * 100.0))
         sh_yield = round((m.div_yield_pct or 0.0) + bb_y, 2)
+    pb_val = m.pb
+    if m.market == "US" and fx != 1.0 and pb_val is None and q.get("latest_equity_raw") and mc and mc > 0:
+        eq_usd = float(q["latest_equity_raw"]) * fx
+        if eq_usd > 0:
+            pb_val = round(mc / eq_usd, 2)
     sources = list(m.data_sources)
     if "yf_stmt" not in sources and any(q.get(k) is not None for k in ("f_score", "fcf_pos_years_3y", "interest_coverage")):
         sources.append("yf_stmt")
     data = asdict(m)
     data.update({
+        "pb": pb_val,
         "f_score": q.get("f_score") if q.get("f_score") is not None else m.f_score,
         "f_score_max": q.get("f_score_max") if q.get("f_score_max") is not None else m.f_score_max,
         "fcf_pos_years_3y": q.get("fcf_pos_years_3y") if q.get("fcf_pos_years_3y") is not None else m.fcf_pos_years_3y,
@@ -2536,18 +2701,24 @@ def fetch_cn_metrics(
         if cached is not None:
             return cached
 
-    print(f"  [A股池] {pool} 共 {len(pairs)} 只，正在批量拉取行情/档案/同花顺估值...", flush=True)
+    reused_map = {} if (refresh or no_hithink) else _load_same_day_ticker_items("cn", as_of)
+    reused_items = [reused_map[disp] for disp, _ in pairs if disp in reused_map]
+    fetch_pairs = [(d, wc) for d, wc in pairs if d not in reused_map]
+    if reused_items:
+        print(f"  [A股复用] 命中当日单票缓存 {len(reused_items)}/{len(pairs)} 只，增量拉取 {len(fetch_pairs)} 只...", flush=True)
+    else:
+        print(f"  [A股池] {pool} 共 {len(pairs)} 只，正在批量拉取行情/档案/同花顺估值...", flush=True)
     cn_10y, bench_20d, pb_pct_map = _fetch_cn_macro_and_bench(as_of)
-    ht_map = _batch_hithink_valuations(pairs, enabled=not no_hithink)
-    quote_map = _batch_westock_quotes(pairs, as_of)
-    print(f"  [A股行情] quote {len(quote_map)}/{len(pairs)} · 同花顺估值 {len(ht_map)} · PB分位表 {len(pb_pct_map)}", flush=True)
-    prof_map = _batch_westock_profiles(pairs)
-    print(f"  [A股档案] profile {len(prof_map)}/{len(pairs)}", flush=True)
+    ht_map = _batch_hithink_valuations(fetch_pairs, enabled=not no_hithink) if fetch_pairs else {}
+    quote_map = _batch_westock_quotes(fetch_pairs, as_of) if fetch_pairs else {}
+    print(f"  [A股行情] quote {len(quote_map)}/{len(fetch_pairs)} · 同花顺估值 {len(ht_map)} · PB分位表 {len(pb_pct_map)}", flush=True)
+    prof_map = _batch_westock_profiles(fetch_pairs) if fetch_pairs else {}
+    print(f"  [A股档案] profile {len(prof_map)}/{len(fetch_pairs)}", flush=True)
 
     fast_items: list[StockMetrics] = []
     disp_to_wc: dict[str, str] = {}
     failed_records: list[dict[str, str]] = []
-    for disp, wc in pairs:
+    for disp, wc in fetch_pairs:
         q = quote_map.get(wc)
         if not q:
             failed_records.append({"market": "CN", "ticker": disp, "reason": "westock.quote无返回"})
@@ -2558,14 +2729,15 @@ def fetch_cn_metrics(
         )
 
     to_enrich = list(fast_items) if tickers else _select_cn_deep_subset(fast_items, deep_limit)
-    print(f"  [A股深检] 快照 {len(fast_items)}/{len(pairs)}，无损初筛待深检 {len(to_enrich)} 只...", flush=True)
+    print(f"  [A股深检] 增量快照 {len(fast_items)}/{len(fetch_pairs)}，无损初筛待深检 {len(to_enrich)} 只...", flush=True)
     enriched: dict[str, StockMetrics] = {}
     yf_fb_cnt = 0
     if to_enrich:
         enriched, deep_fails, yf_fb_cnt = _fetch_cn_deep_stage(to_enrich, disp_to_wc, as_of, refresh=refresh)
         failed_records.extend(deep_fails)
 
-    final_items = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in fast_items], as_of, refresh=refresh)
+    new_final = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in fast_items], as_of, refresh=refresh)
+    final_items = [*reused_items, *new_final]
     meta = {
         "market": "CN",
         "pool": pool if not tickers else "custom",

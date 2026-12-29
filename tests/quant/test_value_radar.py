@@ -1236,7 +1236,6 @@ class TestValueRadarEtfTrack:
         assert rec is not None and rec["roic_pct"] == pytest.approx(19.88, abs=0.15)
         assert dict(rec["bps_hist"])["2026-09-30"] == pytest.approx(20.0)
 
-        # 2) 美股平均IC+0.50地板防DECK虚高 + RMD净利息收入=99x + 一次性股本跃升 years_up=1 vs 连续稀释 years_up=3
         inc = pd.DataFrame({
             "2025-12-31": {"Operating Revenue": 5e9, "EBIT": 1.2e9, "Tax Provision": 0.25e9, "Pretax Income": 1.25e9, "Net Income": 1.0e9, "Net Interest Income": 50e6},
             "2024-12-31": {"Operating Revenue": 4.5e9, "Net Income": 0.9e9},
@@ -1245,14 +1244,10 @@ class TestValueRadarEtfTrack:
             "2025-12-31": {"Total Assets": 3.5e9, "Total Debt": 0.1e9, "Common Stock Equity": 2.4e9, "Cash Cash Equivalents And Short Term Investments": 2.0e9, "Ordinary Shares Number": 200e6},
             "2024-12-31": {"Total Assets": 3.0e9, "Total Debt": 0.1e9, "Common Stock Equity": 2.0e9, "Cash Cash Equivalents And Short Term Investments": 1.6e9, "Ordinary Shares Number": 200e6},
             "2023-12-31": {"Ordinary Shares Number": 200e6},
-            "2022-12-31": {"Ordinary Shares Number": 100e6},  # 仅 2022->2023 一次性翻倍，后两年不变 -> years_up=1
+            "2022-12-31": {"Ordinary Shares Number": 100e6},
         })
         sq = vdata.compute_statement_quality(inc, bal, None)
-        assert sq["interest_coverage"] == 99.0  # RMD 净利息收入为正
-        assert sq["share_dilution_years_up"] == 1
-        assert sq["roic_pct"] is not None and sq["roic_pct"] < 85.0  # 0.50 地板防止破百失真
-
-        # 3) 发卡行(SYF/AXP/COF)归金融、汽车/机械设备归周期、V/MA 仍归 core
+        assert sq["interest_coverage"] == 99.0 and sq["share_dilution_years_up"] == 1 and sq["roic_pct"] is not None and sq["roic_pct"] < 85.0
         assert core.classify_sector_bucket("Financial Services", "Credit Services", "Synchrony Financial", "SYF") == "financial"
         assert core.classify_sector_bucket("Financial Services", "Credit Services", "American Express", "AXP") == "financial"
         assert core.classify_sector_bucket("Financial Services", "Credit Services", "Visa", "V") == "core"
@@ -1298,9 +1293,11 @@ class TestValueRadarEtfTrack:
         assert "512400.SS" in ep and ep["512400.SS"].pe_pct == 0.0
         assert "159920.SZ" not in ep  # 离岸美债5.03%下 ERP=4.85<5 且股息利差=-1.39<1 应淘汰
         assert "159915.SZ" in ep and "159949.SZ" in ep  # 不同指数不互斥去重
-        # 6) 策略精调 + 银行资产质量硬门槛（不良率<=1.5% / 拨备>=200% / 资本充足>=11%）+ 美股ETF仅ERP>=0.8给右侧锚
+        # 6) 策略精调 + 银行资产质量硬门槛（不良率<=1.5% / 拨备<180%硬拦 / 180-200%软警示 / 资本充足>=11%）+ 周期缺PB分位软警示 + 美股ETF仅ERP>=0.8给右侧锚
         cd_bank = _good_cn_value(ticker="601838.SS", name="成都银行", sector="银行", pe_ttm=6.69, pe_norm=6.69, pb=0.97, pb_pct_5y=75.4, roe_pct=15.4, div_yield_pct=6.59, f_score=6, f_score_max=7, npl_ratio_pct=0.68, provision_coverage_pct=448.1, capital_adequacy_pct=13.57)
-        bad_bank = _good_cn_value(ticker="002936.SZ", name="郑州银行", sector="银行", pe_ttm=7.0, pe_norm=7.0, pb=0.45, pb_pct_5y=10.0, roe_pct=11.0, div_yield_pct=4.5, f_score=6, f_score_max=7, npl_ratio_pct=1.67, provision_coverage_pct=199.2, capital_adequacy_pct=12.66)
+        boc_warn = _good_cn_value(ticker="601988.SS", name="中国银行", sector="银行", pe_ttm=6.2, pe_norm=6.2, pb=0.65, pb_pct_5y=35.0, roe_pct=11.2, div_yield_pct=5.2, f_score=6, f_score_max=7, npl_ratio_pct=1.22, provision_coverage_pct=198.3, capital_adequacy_pct=18.45)
+        bad_bank = _good_cn_value(ticker="001227.SZ", name="兰州银行", sector="银行", pe_ttm=7.0, pe_norm=7.0, pb=0.45, pb_pct_5y=10.0, roe_pct=11.0, div_yield_pct=4.5, f_score=6, f_score_max=7, npl_ratio_pct=1.98, provision_coverage_pct=170.1, capital_adequacy_pct=12.66)
+        cyc_no_pb = _good_cn_value(ticker="601088.SS", name="神华示例", sector="煤炭", industry="煤炭", pe_ttm=11.5, pe_norm=11.5, pb=1.8, pb_pct_5y=None, roic_pct=14.0, roe_pct=16.0, fcf_yield_pct=8.0, ocf_ni_ratio=1.1, div_yield_pct=5.0)
         cms_sec = _good_cn_value(ticker="600999.SS", name="招商证券", sector="非银金融", industry="证券", pe_ttm=6.5, pe_norm=6.5, pb=1.02, pb_pct_5y=10.0, roe_pct=16.7, roe_med_5y_pct=8.8, div_yield_pct=4.0, f_score=6, f_score_max=7)
         yaxiang = _good_cn_value(ticker="603929.SS", name="亚翔集成", sector="建筑装饰", industry="建筑装饰", pe_ttm=13.0, pe_norm=13.0, pb=6.8, pb_pct_5y=79.2, roic_pct=50.0, roe_pct=59.1, roe_med_5y_pct=22.3, fcf_yield_pct=6.4, ocf_ni_ratio=1.1, div_yield_pct=4.4)
         sungrow = _good_cn_value(ticker="300274.SZ", name="阳光电源", sector="电力设备", industry="电力设备", pe_ttm=17.0, pe_norm=17.0, pb=2.6, pb_pct_5y=5.0, roic_pct=13.2, roe_pct=17.3, fcf_yield_pct=6.0, ocf_ni_ratio=1.1, rev_cagr3_pct=30.0, ni_cagr3_pct=55.0, rev_yoy_pct=-26.4, ni_yoy_pct=-44.5)
@@ -1310,11 +1307,20 @@ class TestValueRadarEtfTrack:
             _good_us_garp(ticker="NTRS", sector="Financial Services", industry="Asset Management", pe_ttm=12.28, pe_norm=12.28, pb=2.27, pb_pct_5y=86.4, roe_pct=18.4, div_yield_pct=2.2, shareholder_yield_pct=6.7, f_score=6, f_score_max=9),
         ]
         stz_no_cagr = _good_us_garp(ticker="STZ", pe_ttm=11.7, pe_norm=11.7, pb=2.5, roe_pct=24.0, roe_med_5y_pct=-0.3, roic_pct=10.6, fcf_yield_pct=8.1, fcf_ex_sbc_yield_pct=7.8, div_yield_pct=3.1, shareholder_yield_pct=7.0, rev_cagr3_pct=2.0, ni_cagr3_pct=None, f_score=7, f_score_max=9)
-        out2 = core.run_radar_funnel([cd_bank, bad_bank, cms_sec, yaxiang, sungrow, stz_no_cagr, *us_fin_mix], as_of="2026-12-29", cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
+        out2 = core.run_radar_funnel([cd_bank, boc_warn, bad_bank, cyc_no_pb, cms_sec, yaxiang, sungrow, stz_no_cagr, *us_fin_mix], as_of="2026-12-29", cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
         val2 = {r.ticker: r for r in out2.value_rows}
         rej2 = {r.ticker: "；".join(r.value_reasons + r.garp_reasons) for r in out2.rejected_rows}
         assert "601838.SS" in val2 and "银行资产质量已核" in val2["601838.SS"].data_coverage and "AMP" in val2 and "BAC" in val2
-        assert "002936.SZ" not in val2 and "银行不良率偏高" in rej2["002936.SZ"] and "银行拨备覆盖不足" in rej2["002936.SZ"]
+        assert "601988.SS" in val2 and any("拨备覆盖率偏紧" in w for w in val2["601988.SS"].warnings)
+        assert "001227.SZ" not in val2 and "银行不良率偏高" in rej2["001227.SZ"] and "银行拨备覆盖不足" in rej2["001227.SZ"]
+        assert "601088.SS" in val2 and any("周期股缺5Y_PB分位" in w for w in val2["601088.SS"].warnings)
+        assert len(vetf.CN_ETF_UNIVERSE) >= 60 and len(vetf.US_ETF_UNIVERSE) >= 48
+        assert "TSM" in vdata.US_GLOBAL_ADR_EXTRAS and "BABA" in vdata.US_GLOBAL_ADR_EXTRAS
+        # 7) 外币财报 ADR（如 PDD 财报 CNY ÷ USD 市值）必须按 fin_to_usd_fx 换算，防 FCF 虚高 7.2 倍
+        adr_m = _good_us_garp(ticker="PDD", market_cap=100e9, pb=None, fcf_yield_pct=11.0, fcf_ex_sbc_yield_pct=None, fin_to_usd_fx=0.14, data_sources=("yfinance",))
+        adr_applied = vdata._apply_statement_quality(adr_m, {"fcf_3y_avg_raw": 70e9, "fcf_ex_sbc_raw": 65e9, "net_buyback_raw": 0.0, "latest_equity_raw": 350e9})
+        assert adr_applied.fcf_3y_avg_yield_pct == pytest.approx(9.8, abs=0.1)  # 70B * 0.14 / 100B = 9.8%，而非 70%
+        assert adr_applied.pb == pytest.approx(2.04, abs=0.05)  # 100B / (350B * 0.14) ≈ 2.04x
         assert "NTRS" not in val2 and "非破净金融PB高位" in rej2["NTRS"]
         assert "STZ" not in val2 and "5年ROE中枢非正" in rej2["STZ"]
         assert "600999.SS" not in val2 and "金融周期盈利高点陷阱" in rej2["600999.SS"]

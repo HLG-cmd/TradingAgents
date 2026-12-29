@@ -87,7 +87,8 @@ VALUE_MIN_ROIC_PCT = 8.0      # 非金融深价值 ROIC 底线（%，挡住高�
 FIN_MIN_ROE_PCT = 10.5        # 金融深价值 ROE 底线（%，剔除弱城商行/弱券商）
 FIN_MIN_DIV_SPREAD_PP = 2.0   # 金融深价值股息率须跑赢 10Y 无风险利率 >=2.0pp
 BANK_MAX_NPL_PCT = 1.50       # 银行不良贷款率红线（%，超线硬拦截如郑州银行 1.67%）
-BANK_MIN_PROVISION_PCT = 200.0  # 银行拨备覆盖率安全垫底线（%，低于 200% 硬拦截）
+BANK_MIN_PROVISION_PCT = 180.0  # 银行拨备覆盖率硬红线（%，低于 180% 硬拦截如光大/兰州银行）
+BANK_WARN_PROVISION_PCT = 200.0  # 银行拨备覆盖率偏紧软警示线（180%–200% 如中国银行 198% 记软警示）
 BANK_MIN_CAR_PCT = 11.0       # 银行资本充足率底线（%，逼近监管红线硬拦截）
 VALUE_MIN_NET_MARGIN_PCT = 6.0    # 非金融深价值净利率底线（%）
 VALUE_MIN_REV_CAGR3_PCT = -5.0    # 深价值防萎缩底线：3 年营收 CAGR >= -5%
@@ -196,6 +197,7 @@ class StockMetrics:
     npl_ratio_pct: float | None = None      # 银行不良贷款率（%，东财 A 股银行原生披露）
     provision_coverage_pct: float | None = None  # 银行拨备覆盖率（%）
     capital_adequacy_pct: float | None = None    # 银行资本充足率（%）
+    fin_to_usd_fx: float = 1.0              # 美股 ADR 财报币种→USD 换算汇率（防 CNY/TWD/JPY 财报 ÷ USD 市值放大 FCF）
     data_sources: tuple[str, ...] = ()
     data_note: str = ""
 
@@ -637,6 +639,8 @@ def evaluate_common_red_flags(m: StockMetrics, bucket: str) -> tuple[list[str], 
     _check_cyclical_peak_traps(m, bucket, pe_eff, fails, warns)
     if bucket == "core" and m.pb_pct_5y is not None and m.pb_pct_5y >= CORE_HIGH_PB_WARN_PCT:
         warns.append(f"PB处5年高位(分位={m.pb_pct_5y:.1f}%≥{CORE_HIGH_PB_WARN_PCT:.0f}%)，留意估值回落风险")
+    if bucket == "cyclical" and m.deep_audited and m.pb_pct_5y is None:
+        warns.append("周期股缺5Y_PB分位，周期顶点PB门控未完全运行，请人工复核周期位置")
     if m.roe_med_5y_pct is not None and m.roe_med_5y_pct <= 0:
         warns.append(f"5年ROE中枢非正({m.roe_med_5y_pct:.1f}%)，核查历史亏损或重组后的盈利持续性")
     if bucket != "financial" and (
@@ -914,9 +918,14 @@ def _check_bank_asset_quality(
     if m.npl_ratio_pct is not None and m.npl_ratio_pct > BANK_MAX_NPL_PCT:
         fails.append(f"银行不良率偏高({m.npl_ratio_pct:.2f}%>{BANK_MAX_NPL_PCT:.2f}%)")
         aq_ok = False
-    if m.provision_coverage_pct is not None and m.provision_coverage_pct < BANK_MIN_PROVISION_PCT:
-        fails.append(f"银行拨备覆盖不足({m.provision_coverage_pct:.1f}%<{BANK_MIN_PROVISION_PCT:.0f}%)")
-        aq_ok = False
+    if m.provision_coverage_pct is not None:
+        if m.provision_coverage_pct < BANK_MIN_PROVISION_PCT:
+            fails.append(f"银行拨备覆盖不足({m.provision_coverage_pct:.1f}%<{BANK_MIN_PROVISION_PCT:.0f}%)")
+            aq_ok = False
+        elif m.provision_coverage_pct < BANK_WARN_PROVISION_PCT:
+            val_warns.append(
+                f"银行拨备覆盖率偏紧({m.provision_coverage_pct:.1f}%，介于{BANK_MIN_PROVISION_PCT:.0f}%~{BANK_WARN_PROVISION_PCT:.0f}%)"
+            )
     if m.capital_adequacy_pct is not None and m.capital_adequacy_pct < BANK_MIN_CAR_PCT:
         fails.append(f"银行资本充足率偏低({m.capital_adequacy_pct:.2f}%<{BANK_MIN_CAR_PCT:.1f}%)")
         aq_ok = False

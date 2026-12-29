@@ -312,6 +312,23 @@ def _fetch_wiki_tickers_band(
     )
 
 
+def get_latest_sp400(force: bool = False) -> list[str]:
+    """全量标普 400 中盘成分股（约 400 只，带当日缓存与失败显式告警）。"""
+    if not force:
+        cached = _load_cached("sp400")
+        if cached and len(cached) >= 350:
+            print(f"[Pool] 命中当日标普400缓存（{len(cached)} 只）")
+            return cached
+    try:
+        tickers = _fetch_wiki_tickers_band(SP400_LIST_URL, ("Symbol",), 380, 420)
+        print(f"[Pool] 已从 Wikipedia 同步标普400：{len(tickers)} 只")
+        _save_cached("sp400", tickers, SP400_LIST_URL)
+        return tickers
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Pool] ⚠️ 标普400 同步失败：{type(exc).__name__}: {str(exc)[:120]}")
+        return []
+
+
 def get_latest_sp1500(force: bool = False) -> list[str]:
     """标普 1500 ＝ 500 + 400 + 600，约 1500 只（大 / 中 / 小盘）。
 

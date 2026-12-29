@@ -55,7 +55,7 @@ from wb_analysis._log import log_gap
 from wb_analysis._westock import WESTOCK, run_westock
 
 ETF_CACHE_SCHEMA = 5
-_CROSS_MARKET_US_ETFS = frozenset({"VT", "EFA", "EEM", "KWEB"})
+_CROSS_MARKET_US_ETFS = frozenset({"VT", "EFA", "EEM", "KWEB", "VXUS", "EWJ", "INDA", "FXI", "MCHI"})
 
 MIN_ETF_AUM_CNY = 2e8           # A股ETF规模底线：2 亿元（防清盘）
 MIN_ETF_TURNOVER_CNY = 1e7      # A股ETF近月日均成交底线：1,000 万元
@@ -70,46 +70,55 @@ MIN_ETF_ERP_PCT = 5.0           # A股股债性价比锚点：100/PE - 10Y国债
 MIN_ETF_DIV_PCT = 3.0           # A股红利锚点：股息率 >= 3.0% 且跑赢 10Y 国债 >= 1.2pp
 MIN_ETF_DIV_SPREAD_PP = 1.2
 
-# 48 只主流高流动性 A 股 / 跨境 / 商品 / 国债 ETF 默认池（格式: (代码, 分类)）
+# 64 只主流高流动性 A 股 / 跨境 / 商品 / 国债 ETF 默认池（格式: (代码, 分类)）
 CN_ETF_UNIVERSE: tuple[tuple[str, str], ...] = (
     # 宽基 (10)
     ("510300", "broad"), ("510050", "broad"), ("510500", "broad"), ("512100", "broad"),
     ("159915", "broad"), ("588000", "broad"), ("512050", "broad"), ("563300", "broad"),
     ("159949", "broad"), ("588200", "broad"),
-    # 红利 / 低波策略 (8)
+    # 红利 / 低波策略 (9)
     ("510880", "dividend"), ("515100", "dividend"), ("512890", "dividend"), ("515080", "dividend"),
     ("515180", "dividend"), ("513630", "dividend"), ("513950", "dividend"), ("159545", "dividend"),
-    # 核心行业 (14)
+    ("513530", "dividend"),
+    # 核心行业 (24)
     ("512800", "sector"), ("512880", "sector"), ("512010", "sector"), ("512170", "sector"),
     ("512690", "sector"), ("159928", "sector"), ("512480", "sector"), ("515030", "sector"),
     ("515790", "sector"), ("512400", "sector"), ("515220", "sector"), ("512660", "sector"),
-    ("515880", "sector"), ("512980", "sector"),
-    # 港股 / 美股 / 全球跨境 QDII (10)
+    ("515880", "sector"), ("512980", "sector"), ("512580", "sector"), ("159869", "sector"),
+    ("159851", "sector"), ("516160", "sector"), ("515210", "sector"), ("512200", "sector"),
+    ("516950", "sector"), ("515230", "sector"), ("159995", "sector"), ("515050", "sector"),
+    # 港股 / 美股 / 全球跨境 QDII (13)
     ("513180", "crossborder"), ("513060", "crossborder"), ("513050", "crossborder"),
     ("159920", "crossborder"), ("513100", "crossborder"), ("513500", "crossborder"),
     ("513520", "crossborder"), ("513030", "crossborder"), ("513300", "crossborder"),
-    ("513090", "crossborder"),
-    # 黄金 / 商品 / 国债防御 (6)
+    ("513090", "crossborder"), ("513770", "crossborder"), ("513120", "crossborder"),
+    ("510900", "crossborder"),
+    # 黄金 / 商品 / 国债 / 转债防御 (8)
     ("518880", "commodity_bond"), ("159934", "commodity_bond"), ("518850", "commodity_bond"),
     ("159985", "commodity_bond"), ("511010", "commodity_bond"), ("511090", "commodity_bond"),
+    ("511260", "commodity_bond"), ("511380", "commodity_bond"),
 )
 
-# 36 只主流高流动性美股原生 ETF 默认池（宽基 / 11大行业 / 红利因子 / 美债黄金大宗 / REITs）
+# 50 只主流高流动性美股原生 ETF 默认池（宽基 / 全球 / 行业 / 红利因子 / 债券黄金大宗 / REITs）
 US_ETF_UNIVERSE: tuple[tuple[str, str], ...] = (
-    # 美股与全球宽基 (8)
+    # 美股与全球宽基 (15)
     ("SPY", "broad"), ("QQQ", "broad"), ("IWM", "broad"), ("VTI", "broad"),
-    ("VT", "broad"), ("EFA", "broad"), ("EEM", "broad"), ("KWEB", "broad"),
-    # 美股核心行业 (11)
+    ("VO", "broad"), ("VB", "broad"), ("VT", "broad"), ("VXUS", "broad"),
+    ("EFA", "broad"), ("EEM", "broad"), ("KWEB", "broad"), ("EWJ", "broad"),
+    ("INDA", "broad"), ("FXI", "broad"), ("MCHI", "broad"),
+    # 美股核心行业 (16)
     ("XLK", "sector"), ("XLF", "sector"), ("XLV", "sector"), ("XLE", "sector"),
     ("XLP", "sector"), ("XLY", "sector"), ("XLI", "sector"), ("XLU", "sector"),
-    ("XLB", "sector"), ("XLC", "sector"), ("SMH", "sector"),
+    ("XLB", "sector"), ("XLC", "sector"), ("SMH", "sector"), ("IBB", "sector"),
+    ("ITA", "sector"), ("IGV", "sector"), ("KRE", "sector"), ("GDX", "sector"),
     # 红利 / 价值 / 质量因子 (6)
     ("SCHD", "dividend"), ("VIG", "dividend"), ("VYM", "dividend"), ("QUAL", "dividend"),
     ("VTV", "dividend"), ("AVUV", "dividend"),
-    # 美债 / 黄金 / 大宗避险 (8)
+    # 美债 / 信用债 / 黄金 / 大宗避险 (10)
     ("SHY", "commodity_bond"), ("IEF", "commodity_bond"), ("TLT", "commodity_bond"),
-    ("TIP", "commodity_bond"), ("AGG", "commodity_bond"), ("GLD", "commodity_bond"),
-    ("SLV", "commodity_bond"), ("DBC", "commodity_bond"),
+    ("TIP", "commodity_bond"), ("AGG", "commodity_bond"), ("HYG", "commodity_bond"),
+    ("LQD", "commodity_bond"), ("GLD", "commodity_bond"), ("SLV", "commodity_bond"),
+    ("DBC", "commodity_bond"),
     # 美股 REITs (3)
     ("VNQ", "reit"), ("XLRE", "reit"), ("SCHH", "reit"),
 )
@@ -710,6 +719,18 @@ def _etf_cache_path(pool_key: str, as_of: str, seed: str) -> Path:
     return CACHE_DIR / f"value_radar_etf_{safe}_{as_of}_{fp}.json"
 
 
+def _load_same_day_etf_items(prefix: str, as_of: str) -> dict[str, EtfMetrics]:
+    """跨池复用当日已抓取的同市场 ETF 缓存（扩池时零重拉已完成的 ETF）。"""
+    out: dict[str, EtfMetrics] = {}
+    for p in CACHE_DIR.glob(f"value_radar_etf_{prefix}*_{as_of}_*.json"):
+        got = _load_etf_cache(p)
+        if got is None:
+            continue
+        for m in got[0]:
+            out.setdefault(m.ticker, m)
+    return out
+
+
 def _load_etf_cache(path: Path) -> tuple[list[EtfMetrics], dict[str, Any]] | None:
     if not path.is_file():
         return None
@@ -1044,7 +1065,7 @@ def fetch_cn_etf_metrics(
 
     raw_codes = [t.strip() for t in tickers if t.strip()] if tickers else [c for c, _ in CN_ETF_UNIVERSE]
     pairs = list(dict.fromkeys(normalize_cn_code(c) for c in raw_codes))
-    pool_key = "custom" if tickers else "cn_core48"
+    pool_key = "custom" if tickers else f"cn_core{len(CN_ETF_UNIVERSE)}"
     seed = ",".join(sorted(p[0] for p in pairs)) + f"|ht={not no_hithink}"
     cpath = _etf_cache_path(pool_key, as_of, seed)
     if not refresh:
@@ -1057,21 +1078,25 @@ def fetch_cn_etf_metrics(
         cn_rf_yield_pct = cn_rf_yield_pct if cn_rf_yield_pct is not None else rf_got
         bench_20d_pct = bench_20d_pct if bench_20d_pct is not None else b20_got
 
-    wcodes = [wc for _, wc in pairs]
-    ov_map = _batch_westock_etf_cmd("overview", wcodes, chunk_size=12)
-    prof_map = _batch_cn_etf_profiles(wcodes)
-    ht_map = _batch_hithink_etf_nav(pairs, enabled=not no_hithink)
+    reused_map = {} if (refresh or no_hithink) else _load_same_day_etf_items("cn_", as_of)
+    reused_items = [reused_map[d] for d, _ in pairs if d in reused_map]
+    fetch_pairs = [(d, wc) for d, wc in pairs if d not in reused_map]
+    wcodes = [wc for _, wc in fetch_pairs]
+    ov_map = _batch_westock_etf_cmd("overview", wcodes, chunk_size=12) if wcodes else {}
+    prof_map = _batch_cn_etf_profiles(wcodes) if wcodes else {}
+    ht_map = _batch_hithink_etf_nav(fetch_pairs, enabled=not no_hithink) if fetch_pairs else {}
 
-    valid_pairs = [(d, wc) for d, wc in pairs if wc in ov_map]
+    valid_pairs = [(d, wc) for d, wc in fetch_pairs if wc in ov_map]
     valid_wcodes = [wc for _, wc in valid_pairs]
-    kl_raw = _batch_westock_klines(valid_wcodes, as_of, limit=65)
+    kl_raw = _batch_westock_klines(valid_wcodes, as_of, limit=65) if valid_wcodes else {}
     kline_map: dict[str, tuple[tuple[float, ...], float | None]] = {
         wc: (cl, cl[-1] if cl else None) for wc, cl in kl_raw.items()
     }
     q_map = _batch_westock_quotes(valid_pairs, as_of) if valid_pairs else {}
 
-    items, failed_records = _assemble_etf_metrics(pairs, ov_map, prof_map, q_map, ht_map, kline_map, bench_20d_pct)
-    items = _backfill_cn_etf_drawdowns(items, as_of)
+    new_items, failed_records = _assemble_etf_metrics(fetch_pairs, ov_map, prof_map, q_map, ht_map, kline_map, bench_20d_pct)
+    new_items = _backfill_cn_etf_drawdowns(new_items, as_of)
+    items = [*reused_items, *new_items]
     meta = {
         "pool": pool_key,
         "universe_size": len(pairs),
@@ -1224,7 +1249,7 @@ def fetch_us_etf_metrics(
         if tickers
         else [c for c, _ in US_ETF_UNIVERSE]
     )
-    pool_key = "us_custom" if tickers else "us_core36"
+    pool_key = "us_custom" if tickers else f"us_core{len(US_ETF_UNIVERSE)}"
     cpath = _etf_cache_path(pool_key, as_of, ",".join(sorted(universe)))
     if not refresh:
         cached = _load_etf_cache(cpath)
@@ -1236,17 +1261,21 @@ def fetch_us_etf_metrics(
         bench_20d_pct = bench_20d_pct if bench_20d_pct is not None else b20_got
         us_rf_yield_pct = us_rf_yield_pct if us_rf_yield_pct is not None else rf_got
 
-    items: list[EtfMetrics] = []
+    reused_map = {} if refresh else _load_same_day_etf_items("us_", as_of)
+    reused_items = [reused_map[tk] for tk in universe if tk in reused_map]
+    to_fetch = [tk for tk in universe if tk not in reused_map]
+    new_items: list[EtfMetrics] = []
     failed_records: list[dict[str, str]] = []
     with ThreadPoolExecutor(max_workers=4) as ex:
-        futs = {ex.submit(_fetch_one_us_etf, tk, as_of, bench_20d_pct): tk for tk in universe}
+        futs = {ex.submit(_fetch_one_us_etf, tk, as_of, bench_20d_pct): tk for tk in to_fetch}
         for fut in as_completed(futs):
             tk = futs[fut]
             res, err = fut.result()
             if res is not None:
-                items.append(res)
+                new_items.append(res)
             else:
                 failed_records.append({"market": "US_ETF", "ticker": tk, "reason": err or "拉取失败"})
+    items = [*reused_items, *new_items]
 
     meta = {
         "pool": pool_key,
