@@ -37,33 +37,39 @@ _DASHBOARD_CSS = """
   }
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: var(--font-sans); background: var(--bg); color: var(--text); line-height: 1.55; font-size: 14px; }
-.wrap { max-width: 1440px; margin: 0 auto; padding: 1.25rem 1.5rem 3rem; }
-.hero { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.35rem 1.6rem; margin-bottom: 1rem; }
+body { font-family: var(--font-sans); background: var(--bg); color: var(--text); line-height: 1.5; font-size: 13.5px; }
+.wrap { max-width: 100%; margin: 0 auto; padding: 1rem 1.25rem 2.5rem; }
+.hero { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.15rem 1.4rem; margin-bottom: 0.85rem; }
 .hero-top { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.75rem; }
-.hero h1 { font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; }
-.meta { color: var(--muted); font-size: 0.85rem; }
-.caveat { margin-top: 0.8rem; padding: 0.65rem 0.9rem; border-radius: 8px; background: var(--amber-bg); border: 1px solid var(--border); color: var(--text); font-size: 0.84rem; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.75rem; margin: 1rem 0; }
-.kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 1rem; }
-.kpi-label { color: var(--muted); font-size: 0.8rem; }
-.kpi-val { font-size: 1.55rem; font-weight: 800; margin-top: 0.15rem; font-family: var(--font-mono); }
-.kpi-sub { font-size: 0.78rem; color: var(--muted); margin-top: 0.15rem; }
-.toolbar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 1rem; margin-bottom: 0.85rem; }
-.tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; }
-.tab { border: 1px solid var(--border); background: transparent; color: var(--text); padding: 0.42rem 0.85rem; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.85rem; }
+.hero h1 { font-size: 1.4rem; font-weight: 800; letter-spacing: -0.02em; }
+.meta { color: var(--muted); font-size: 0.82rem; }
+.caveat { margin-top: 0.65rem; padding: 0.55rem 0.85rem; border-radius: 8px; background: var(--amber-bg); border: 1px solid var(--border); color: var(--text); font-size: 0.82rem; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.65rem; margin: 0.85rem 0; }
+.kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.95rem; }
+.kpi-label { color: var(--muted); font-size: 0.78rem; }
+.kpi-val { font-size: 1.45rem; font-weight: 800; margin-top: 0.12rem; font-family: var(--font-mono); }
+.kpi-sub { font-size: 0.76rem; color: var(--muted); margin-top: 0.12rem; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 0.65rem 0.9rem; margin-bottom: 0.75rem; }
+.tabs { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.tab { border: 1px solid var(--border); background: transparent; color: var(--text); padding: 0.38rem 0.78rem; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.82rem; }
 .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-.filters { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-left: auto; align-items: center; }
-select, input[type="search"] { padding: 0.38rem 0.65rem; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.84rem; }
+.filters { display: flex; gap: 0.45rem; flex-wrap: wrap; margin-left: auto; align-items: center; }
+select, input[type="search"] { padding: 0.34rem 0.58rem; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.82rem; }
 .table-box { background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-th, td { padding: 0.62rem 0.7rem; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
-th { background: var(--code-bg); color: var(--muted); font-weight: 700; cursor: pointer; user-select: none; position: sticky; top: 0; }
+table { width: 100%; border-collapse: collapse; font-size: 0.82rem; table-layout: auto; }
+th, td { padding: 0.46rem 0.42rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+th { background: var(--code-bg); color: var(--muted); font-weight: 700; cursor: pointer; user-select: none; position: sticky; top: 0; white-space: normal; line-height: 1.25; font-size: 0.77rem; }
 th:hover { color: var(--text); }
 tr.row-main { cursor: pointer; }
 tr.row-main:hover { background: var(--accent-bg); }
-.num { font-family: var(--font-mono); text-align: right; }
-.pill { display: inline-block; padding: 0.14rem 0.48rem; border-radius: 999px; font-size: 0.75rem; font-weight: 700; margin-right: 0.25rem; }
+.num { font-family: var(--font-mono); text-align: right; white-space: nowrap; }
+.col-code { white-space: nowrap; }
+.col-name { min-width: 120px; max-width: 210px; white-space: normal; overflow-wrap: break-word; line-height: 1.3; }
+.col-pill { white-space: nowrap; }
+.col-tags { white-space: normal; min-width: 160px; }
+.tag-wrap { display: flex; flex-wrap: wrap; gap: 0.22rem; align-items: center; }
+.sub-val { font-size: 0.72rem; color: var(--muted); line-height: 1.2; }
+.pill { display: inline-block; padding: 0.1rem 0.42rem; border-radius: 999px; font-size: 0.72rem; font-weight: 700; white-space: nowrap; margin-right: 0.18rem; }
 .pill-green { background: var(--green-bg); color: var(--green); }
 .pill-amber { background: var(--amber-bg); color: var(--amber); }
 .pill-red { background: var(--red-bg); color: var(--red); }
@@ -297,12 +303,12 @@ function renderEtfTab() {
     const pbStr = hasVal(r.pb) ? (hasVal(r.pb_pct) ? `${Number(r.pb).toFixed(2)}x / ${fmt(r.pb_pct, '%', 0)}` : `${Number(r.pb).toFixed(2)}x`) : '—';
     const aumStr = r.aum_b !== null && r.aum_b !== undefined ? `${Number(r.aum_b).toFixed(1)}${r.market === 'US' ? 'B' : '亿'}` : '—';
     const preview = r.passed
-      ? (r.tags || []).slice(0, 3).map(t => `<span class="pill pill-gray">${esc(t)}</span>`).join('')
+      ? `<div class="tag-wrap">${(r.tags || []).slice(0, 4).map(t => `<span class="pill pill-gray" style="margin:0">${esc(t)}</span>`).join('')}</div>`
       : esc((r.reasons || []).slice(0, 2).join('；'));
     out.push(`<tr class="row-main" onclick="toggleRow('${esc(key)}')">
-      <td>${mktPill}${catPill}<b>${esc(r.ticker)}</b></td>
-      <td>${esc(r.name)}<div style="font-size:0.75rem;color:var(--muted)">${esc(r.track_index)}${r.is_t0 ? ' · T+0' : ''}</div></td>
-      <td>${regBadge}</td>
+      <td class="col-code">${mktPill}${catPill}<b>${esc(r.ticker)}</b></td>
+      <td class="col-name">${esc(r.name)}<div class="sub-val">${esc(r.track_index)}${r.is_t0 ? ' · T+0' : ''}</div></td>
+      <td class="col-pill">${regBadge}</td>
       <td class="num">${fmt(r.price, '', r.market === 'US' ? 2 : 3)}</td>
       <td class="num">${aumStr}</td>
       <td class="num">${premStr}</td>
@@ -311,7 +317,7 @@ function renderEtfTab() {
       <td class="num">${fmt(r.erp_pct, '', 1)}</td>
       <td class="num">${fmt(r.div_yield_pct, '%', 2)}</td>
       <td class="num"><b>${r.passed ? fmt(r.priority, '', 1) : '—'}</b></td>
-      <td style="white-space:normal;max-width:260px">${preview}</td>
+      <td class="col-tags">${preview}</td>
     </tr>`);
     if (state.openKey === key) out.push(renderEtfDetail(r));
   }
@@ -341,20 +347,20 @@ function render() {
   for (const r of rows) {
     const key = r.market + ':' + r.ticker;
     const mktBadge = r.market === 'CN' ? '<span class="pill pill-red">A股</span>' : '<span class="pill pill-blue">美股</span>';
-    const tags = (r.attribution_tags || []).slice(0, 3).map(t => `<span class="pill pill-gray">${esc(t)}</span>`).join('');
+    const tags = `<div class="tag-wrap">${(r.attribution_tags || []).slice(0, 4).map(t => `<span class="pill pill-gray" style="margin:0">${esc(t)}</span>`).join('')}</div>`;
     const reasonPreview = (state.tab === 'rejected' || state.tab === 'pending')
       ? esc([...new Set([...r.garp_reasons, ...r.value_reasons])].slice(0, 2).join('；'))
       : tags;
     const prio = state.tab === 'value' ? r.value_priority : (state.tab === 'garp' ? r.garp_priority : r.fundamental_score);
-    const pePair = hasVal(r.pe_fwd) ? `${fmt(r.pe_effective, 'x', 1)} <span style="color:var(--muted);font-size:0.76rem">/ ${fmt(r.pe_fwd, 'x', 1)}</span>` : fmt(r.pe_effective, 'x', 1);
-    const pbOrFfo = hasVal(r.p_ffo) ? `<b>${fmt(r.p_ffo, 'x', 1)}</b><span style="color:var(--muted);font-size:0.72rem"> FFO</span>` : fmt(r.pb, 'x', 2);
-    const cashY = hasVal(r.ffo_yield_pct) ? `${fmt(r.ffo_yield_pct, '%', 1)}<span style="color:var(--muted);font-size:0.72rem"> FFO</span>` : fmt(r.fcf_yield_pct, '%', 1);
+    const pePair = hasVal(r.pe_fwd) ? `<div>${fmt(r.pe_effective, 'x', 1)}</div><div class="sub-val">预 ${fmt(r.pe_fwd, 'x', 1)}</div>` : fmt(r.pe_effective, 'x', 1);
+    const pbOrFfo = hasVal(r.p_ffo) ? `<div><b>${fmt(r.p_ffo, 'x', 1)}</b></div><div class="sub-val">P/FFO</div>` : fmt(r.pb, 'x', 2);
+    const cashY = hasVal(r.ffo_yield_pct) ? `<div>${fmt(r.ffo_yield_pct, '%', 1)}</div><div class="sub-val">FFO</div>` : fmt(r.fcf_yield_pct, '%', 1);
     const tCol = (r.timing_score >= 65) ? 'var(--green)' : ((r.timing_score >= 45) ? 'var(--amber)' : 'var(--muted)');
     html.push(`<tr class="row-main" onclick="toggleRow('${esc(key)}')">
-      <td>${mktBadge}<b>${esc(r.ticker)}</b></td>
-      <td>${esc(r.name)}<div style="font-size:0.75rem;color:var(--muted)">${esc(r.sector)} · ${modelCn(r.valuation_model, r.sector_bucket)}</div></td>
-      <td>${quadPill(r)}</td>
-      <td>${eventPill(r.event_status, r.event_flags)}</td>
+      <td class="col-code">${mktBadge}<b>${esc(r.ticker)}</b></td>
+      <td class="col-name">${esc(r.name)}<div class="sub-val">${esc(r.sector)} · ${modelCn(r.valuation_model, r.sector_bucket)}</div></td>
+      <td class="col-pill">${quadPill(r)}</td>
+      <td class="col-pill">${eventPill(r.event_status, r.event_flags)}</td>
       <td class="num">${fmt(r.price, '', 2)}</td>
       <td class="num">${pePair}</td>
       <td class="num">${pbOrFfo}</td>
@@ -364,7 +370,7 @@ function render() {
       <td class="num">${fmt(r.div_yield_pct, '%', 2)}</td>
       <td class="num"><b>${(state.tab === 'rejected' || state.tab === 'pending') ? '—' : fmt(prio, '', 1)}</b></td>
       <td class="num" style="color:${tCol};font-weight:700">${fmt(r.timing_score, '', 1)}</td>
-      <td style="white-space:normal;max-width:250px">${reasonPreview}</td>
+      <td class="col-tags">${reasonPreview}</td>
     </tr>`);
     if (state.openKey === key) html.push(renderDetail(r));
   }

@@ -42,7 +42,7 @@ _CSS = """
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: var(--font-sans); background: var(--bg); color: var(--text); line-height: 1.55; font-size: 14px; }
-.wrap { max-width: 1360px; margin: 0 auto; padding: 1.25rem 1.5rem 3rem; }
+.wrap { max-width: 100%; margin: 0 auto; padding: 1rem 1.35rem 2.5rem; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.2rem 1.4rem; margin-bottom: 1rem; }
 h1 { font-size: 1.48rem; font-weight: 800; }
 h2 { font-size: 1.06rem; font-weight: 700; margin-bottom: 0.7rem; }
