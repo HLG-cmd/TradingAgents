@@ -740,7 +740,13 @@ BASELINE_K = "not DeepSeekLive"
 #     金融禁 FCF 与展示置空/未分类与不足 3 家不贴行业折价/中美 ETF 排雷漏斗+QDII 高溢价拦截+美股宽基债基REIT+HTML/CSV）；
 #   · `tests/quant/test_screener_engine.py` +4（负权益 D/E 记 0/局部 weights 自动归一与非法校验/
 #     .info 重试与亏损不退 forwardPE/基本面失败入 failed_records 与空池 return_details 返回 dict）。
-BASELINE_PASSED = 2059
+# 2026-12-30（第二十七笔）：2059 → 2074（价值雷达 Pro 升级 + 双市场机构级 PIT 回测引擎，+15 项）：
+#   · `tests/quant/test_value_radar_pro.py` +9（三轨盈利估值 TTM/正常化/NTM预测与盈利断崖防御、银行PB-ROE/
+#     保险偿付赔付/REIT NAREIT FFO 独立估值体系、CN官方公告+US SEC 8-K/RSS 事件红黄牌排雷与否定词护栏、
+#     基本面分与时机分100%物理隔离解耦及 Node.js Mock DOM 验证）；
+#   · `tests/quant/test_radar_backtest.py` +6（严格零未来函数 NOTICE_DATE/filed<=T 守卫、拆股还原未除息 PB/PE、
+#     最大回撤与精确恢复时间、真实漂移换手/成本/期中退市 -30% 残值折损、IS/OOS 锁参拆分与双股本去重抽样）。
+BASELINE_PASSED = 2074
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

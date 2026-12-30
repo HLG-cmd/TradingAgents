@@ -1103,8 +1103,8 @@ class TestValueRadarEtfTrack:
         doc = _good_us_garp(ticker="DOC", sector="Real Estate", industry="REIT", pe_ttm=54.0, pe_norm=54.0, pb_pct_5y=90.9, div_yield_pct=5.8, fcf_yield_pct=10.6, interest_coverage=1.9, share_dilution_3y_pct=8.3)
         maa = _good_us_garp(ticker="MAA", sector="Real Estate", industry="REIT", pe_ttm=44.0, pe_norm=44.0, pb_pct_5y=54.5, div_yield_pct=4.97, fcf_yield_pct=4.89, interest_coverage=3.5, share_dilution_3y_pct=0.4)
         vici = _good_us_garp(ticker="VICI", sector="Real Estate", industry="REIT", pe_ttm=11.3, pe_norm=11.3, pb=0.91, pb_pct_5y=4.5, div_yield_pct=7.64, fcf_yield_pct=9.46, interest_coverage=4.3, share_dilution_3y_pct=3.5)
-        # 4) 美股金融凭 PE<=13 + ROE>=10.5% + 股东总回报(息+回购)>=6.5% 过审
-        us_bank = _good_us_garp(ticker="JPM", sector="Financial Services", industry="Banks", pe_ttm=11.5, pe_norm=11.5, roe_pct=15.0, div_yield_pct=2.2, shareholder_yield_pct=7.8)
+        # 4) 美股金融凭 PE<=13 + PB-ROE合理 + ROE>=10.5% + 股东总回报(息+回购)>=6.5% 过审
+        us_bank = _good_us_garp(ticker="JPM", sector="Financial Services", industry="Banks", pe_ttm=11.5, pe_norm=11.5, pb=1.5, roe_pct=15.0, div_yield_pct=2.2, shareholder_yield_pct=7.8)
         # 5) 轻量快照无 PE 绝不重复输出两条 PE 缺失文案
         no_pe_fast = _good_us_garp(ticker="NOPE", pe_ttm=None, pe_norm=None, deep_audited=False, eq_ok=None)
 
@@ -1303,7 +1303,7 @@ class TestValueRadarEtfTrack:
         sungrow = _good_cn_value(ticker="300274.SZ", name="阳光电源", sector="电力设备", industry="电力设备", pe_ttm=17.0, pe_norm=17.0, pb=2.6, pb_pct_5y=5.0, roic_pct=13.2, roe_pct=17.3, fcf_yield_pct=6.0, ocf_ni_ratio=1.1, rev_cagr3_pct=30.0, ni_cagr3_pct=55.0, rev_yoy_pct=-26.4, ni_yoy_pct=-44.5)
         us_fin_mix = [
             _good_us_garp(ticker="AMP", sector="Financial Services", industry="Asset Management", pe_ttm=10.8, pe_norm=10.8, roe_pct=72.0, div_yield_pct=1.4, shareholder_yield_pct=7.8, f_score=6, f_score_max=9),
-            _good_us_garp(ticker="BAC", sector="Financial Services", industry="Banks - Diversified", pe_ttm=11.0, pe_norm=11.0, roe_pct=11.5, div_yield_pct=2.2, shareholder_yield_pct=7.0, f_score=6, f_score_max=9),
+            _good_us_garp(ticker="BAC", sector="Financial Services", industry="Banks - Diversified", pe_ttm=11.0, pe_norm=11.0, pb=1.2, roe_pct=11.5, div_yield_pct=2.2, shareholder_yield_pct=7.0, f_score=6, f_score_max=9),
             _good_us_garp(ticker="NTRS", sector="Financial Services", industry="Asset Management", pe_ttm=12.28, pe_norm=12.28, pb=2.27, pb_pct_5y=86.4, roe_pct=18.4, div_yield_pct=2.2, shareholder_yield_pct=6.7, f_score=6, f_score_max=9),
         ]
         stz_no_cagr = _good_us_garp(ticker="STZ", pe_ttm=11.7, pe_norm=11.7, pb=2.5, roe_pct=24.0, roe_med_5y_pct=-0.3, roic_pct=10.6, fcf_yield_pct=8.1, fcf_ex_sbc_yield_pct=7.8, div_yield_pct=3.1, shareholder_yield_pct=7.0, rev_cagr3_pct=2.0, ni_cagr3_pct=None, f_score=7, f_score_max=9)

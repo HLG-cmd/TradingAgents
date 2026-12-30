@@ -81,7 +81,7 @@ tr.row-main:hover { background: var(--accent-bg); }
 
 _DASHBOARD_JS = """
 const DATA = __PAYLOAD_JSON__;
-let state = { tab: (DATA.garp.length || DATA.value.length) ? 'garp' : (DATA.etf.length ? 'etf' : 'garp'), market: 'ALL', regime: 'ALL', bucket: 'ALL', audit: 'ALL', etfCat: 'ALL', etfMode: 'PASS', q: '', sortKey: 'priority', sortDir: -1, etfSortKey: 'priority', etfSortDir: -1, openKey: null };
+let state = { tab: (DATA.garp.length || DATA.value.length) ? 'garp' : (DATA.etf.length ? 'etf' : 'garp'), market: 'ALL', regime: 'ALL', bucket: 'ALL', eventF: 'ALL', audit: 'ALL', etfCat: 'ALL', etfMode: 'PASS', q: '', sortKey: 'fundamental_score', sortDir: -1, etfSortKey: 'priority', etfSortDir: -1, openKey: null };
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -96,24 +96,58 @@ function regPill(status) {
   if (status === 'OVERHEAT') return '<span class="pill pill-red">🟠 右侧过热</span>';
   return '<span class="pill pill-amber">🟡 左侧观察</span>';
 }
-function bucketCn(b) { return b === 'core' ? '非周期' : (b === 'financial' ? '金融' : (b === 'reit' ? 'REIT' : '强周期')); }
+function quadPill(r) {
+  const q = r.action_quadrant || '';
+  if (q.startsWith('⭐')) return `<span class="pill pill-green">${esc(q)}</span>`;
+  if (q.startsWith('⏳')) return `<span class="pill pill-red">${esc(q)}</span>`;
+  if (q.startsWith('👀')) return `<span class="pill pill-blue">${esc(q)}</span>`;
+  if (q && q !== '—') return `<span class="pill pill-amber">${esc(q)}</span>`;
+  return regPill(r.regime_status);
+}
+function eventPill(st, flags) {
+  if (st === 'CLEAR') return '<span class="pill pill-green">🛡️ 清白</span>';
+  if (st === 'YELLOW') return `<span class="pill pill-amber">🟡 警示(${(flags||[]).length})</span>`;
+  if (st === 'RED') return `<span class="pill pill-red">🔴 红牌(${(flags||[]).length})</span>`;
+  return '<span class="pill pill-gray">未核</span>';
+}
+function modelCn(m, b) {
+  const mp = {core:'非周期', cyclical:'强周期', bank:'银行', insurance:'保险', fin_other:'多元金融', reit:'REIT'};
+  return mp[m] || (b === 'core' ? '非周期' : (b === 'financial' ? '金融' : (b === 'reit' ? 'REIT' : '强周期')));
+}
 function currentRows() {
   const src = state.tab === 'garp' ? DATA.garp : (state.tab === 'value' ? DATA.value : (state.tab === 'pending' ? DATA.pending : DATA.rejected));
   const q = state.q.trim().toLowerCase();
   const filtered = src.filter(r => {
     if (state.market !== 'ALL' && r.market !== state.market) return false;
-    if (state.regime !== 'ALL' && r.regime_status !== state.regime) return false;
-    if (state.bucket !== 'ALL' && r.sector_bucket !== state.bucket) return false;
+    if (state.regime !== 'ALL') {
+      if (state.regime.startsWith('Q:')) {
+        if ((r.action_quadrant || '') !== state.regime.slice(2)) return false;
+      } else if (r.regime_status !== state.regime) return false;
+    }
+    if (state.bucket !== 'ALL') {
+      const vm = r.valuation_model || r.sector_bucket;
+      if (state.bucket === 'financial') {
+        if (r.sector_bucket !== 'financial') return false;
+      } else if (vm !== state.bucket && r.sector_bucket !== state.bucket) return false;
+    }
+    if (state.eventF !== 'ALL' && (r.event_status || 'UNCHECKED') !== state.eventF) return false;
     if (state.audit === 'DEEP' && !r.deep_audited) return false;
     if (state.audit === 'FAST' && r.deep_audited) return false;
     if (q) {
-      const hay = [r.ticker, r.name, r.sector, r.industry, ...(r.attribution_tags||[]), ...(r.garp_reasons||[]), ...(r.value_reasons||[])].join(' ').toLowerCase();
+      const hay = [r.ticker, r.name, r.sector, r.industry, r.action_quadrant, ...(r.attribution_tags||[]), ...(r.garp_reasons||[]), ...(r.value_reasons||[]), ...(r.event_flags||[])].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
-  const key = state.sortKey === 'priority' ? (state.tab === 'value' ? 'value_priority' : 'garp_priority') : state.sortKey;
-  const valOf = (r, k) => (k === 'cap_return' ? (r.roic_pct ?? r.roe_pct) : r[k]);
+  const key = (state.sortKey === 'priority' || state.sortKey === 'fundamental_score')
+    ? (state.tab === 'value' ? 'value_priority' : (state.tab === 'garp' ? 'garp_priority' : 'fundamental_score'))
+    : state.sortKey;
+  const valOf = (r, k) => {
+    if (k === 'cap_return') return (r.roic_pct ?? r.roe_pct);
+    if (k === 'pb_or_ffo') return (r.p_ffo ?? r.pb);
+    if (k === 'cash_yield') return (r.ffo_yield_pct ?? r.fcf_yield_pct);
+    return r[k];
+  };
   return filtered.sort((a, b) => {
     const va = valOf(a, key), vb = valOf(b, key);
     if (va === null || va === undefined) return 1;
@@ -129,28 +163,49 @@ function renderDetail(r) {
   const failHtml = fails.length ? fails.map(x => `<div>• ${esc(x)}</div>`).join('') : '<div class="pill pill-green">全部排雷关卡通过</div>';
   const warnHtml = r.warnings.length ? r.warnings.map(x => `<div>△ ${esc(x)}</div>`).join('') : '<div style="color:var(--muted)">无软警示</div>';
   const gateHtml = r.regime_vetoes.length ? r.regime_vetoes.map(x => `<div>• ${esc(x)}</div>`).join('') : '<div class="pill pill-green">铁律 62 四项结构门控全部通过</div>';
-  const bankAqHtml = (hasVal(r.npl_ratio_pct) || hasVal(r.provision_coverage_pct) || hasVal(r.capital_adequacy_pct))
-    ? `<div>🏦 银行资产质量：不良率 <b>${fmt(r.npl_ratio_pct, '%', 2)}</b> ｜ 拨备覆盖 <b>${fmt(r.provision_coverage_pct, '%', 1)}</b> ｜ 资本充足率 <b>${fmt(r.capital_adequacy_pct, '%', 2)}</b></div>`
+  const vm = r.valuation_model || r.sector_bucket;
+  const bankAqHtml = (vm === 'bank' || hasVal(r.npl_ratio_pct) || hasVal(r.provision_coverage_pct) || hasVal(r.fair_pb))
+    ? `<div>🏦 银行PB-ROE与资产质量：合理PB <b>${fmt(r.fair_pb, 'x', 2)}</b>（折溢价 <b>${fmt(r.pb_roe_discount_pct, '%', 1)}</b>）｜ 不良率 <b>${fmt(r.npl_ratio_pct, '%', 2)}</b> ｜ 拨备覆盖 <b>${fmt(r.provision_coverage_pct, '%', 1)}</b> ｜ 资本充足 <b>${fmt(r.capital_adequacy_pct, '%', 2)}</b></div>`
     : '';
-  return `<tr class="detail-row"><td colspan="12">
+  const insHtml = (vm === 'insurance')
+    ? `<div>🛡️ 保险专项估值：合理PB <b>${fmt(r.fair_pb, 'x', 2)}</b> ｜ 综合偿付能力 <b>${fmt(r.solvency_ratio_pct, '%', 1)}</b> ｜ 寿险NBV同比 <b>${fmt(r.nbv_yoy_pct, '%', 1)}</b> ｜ 美股赔付率 <b>${fmt(r.ins_loss_ratio_pct, '%', 1)}</b></div>`
+    : '';
+  const reitHtml = (vm === 'reit')
+    ? `<div>🏢 REIT专项估值：NAREIT P/FFO <b>${fmt(r.p_ffo, 'x', 2)}</b> ｜ FFO收益率 <b>${fmt(r.ffo_yield_pct, '%', 2)}</b> ｜ 股息/FFO <b>${fmt(r.div_to_ffo_pct, '%', 1)}</b></div>`
+    : '';
+  const evItems = r.event_flags || [];
+  const evHtml = evItems.length
+    ? evItems.map(x => `<div>• ${esc(x)}</div>`).join('')
+    : (r.event_status === 'CLEAR' ? '<div class="pill pill-green">近90天官方公告 / SEC 8-K / 舆情未命中重大负面事件</div>' : '<div style="color:var(--muted)">未执行事件层核验（非候选或跳过）</div>');
+  const fwdMeta = hasVal(r.pe_fwd)
+    ? `预测NTM <b>${fmt(r.pe_fwd, 'x', 2)}</b>（预期增速 ${fmt(r.fwd_eps_growth_pct, '%', 1)}${hasVal(r.analyst_count) ? ' · ' + r.analyst_count + '家覆盖' : ''}）`
+    : '预测NTM —';
+  const fScore = state.tab === 'value' ? r.value_priority : (state.tab === 'garp' ? r.garp_priority : r.fundamental_score);
+  return `<tr class="detail-row"><td colspan="14">
     <div class="detail-grid">
       <div class="dcard">
-        <h4>📊 估值与质量锚点（数据源：${esc((r.data_sources||[]).join(' + '))}）</h4>
-        <div>市值：<b>${fmt(r.market_cap_b, ' ' + capUnit, 1)}</b> ｜ 行业：${esc(r.sector)} / ${esc(r.industry)}（${bucketCn(r.sector_bucket)}）</div>
-        <div>有效PE：<b>${fmt(r.pe_effective, 'x', 2)}</b>（TTM ${fmt(r.pe_ttm, 'x', 2)} / 正常化或扣非 ${fmt(r.pe_norm, 'x', 2)}，${r.is_sector_peer ? '相对行业' : '相对市场'} ${fmt(r.vs_sector_pe_pct, '%', 1)}）</div>
-        <div>PB：<b>${fmt(r.pb, 'x', 2)}</b>（5Y分位 ${r.pb_pct_5y === null || r.pb_pct_5y === undefined ? '无分位' : fmt(r.pb_pct_5y, '%', 1)}）｜ 毛利率 ${fmt(r.gross_margin_pct, '%', 1)} ｜ 净利率 ${fmt(r.net_margin_pct, '%', 1)} ｜ 负债率 ${fmt(r.debt_assets_pct, '%', 1)}</div>
-        <div>OCF/净利：<b>${fmt(r.ocf_ni_ratio, 'x', 2)}</b> ｜ 归母/扣非：<b>${fmt(r.np_to_cut_ratio, 'x', 2)}</b> ｜ 利息覆盖：<b>${fmt(r.interest_coverage, 'x', 1)}</b> ｜ 距52周高点：${fmt(r.drawdown_52w_pct, '%', 1)}</div>
-        ${bankAqHtml}
-        <div>Piotroski F-Score：<b>${r.f_score !== null && r.f_score !== undefined ? (r.f_score + '/' + (r.f_score_max || 9)) : '—'}</b> ｜ 3Y_FCF正年数：<b>${r.fcf_pos_years_3y !== null && r.fcf_pos_years_3y !== undefined ? (r.fcf_pos_years_3y + '/3') : '—'}</b> ｜ 扣SBC_FCF%：<b>${fmt(r.fcf_ex_sbc_yield_pct, '%', 2)}</b> ｜ 股东总回报：<b>${fmt(r.shareholder_yield_pct, '%', 2)}</b>（3Y股本年变 ${fmt(r.share_dilution_3y_pct, '%', 1)}）</div>
+        <h4>📊 三轨盈利估值与行业模型（${modelCn(vm, r.sector_bucket)} · ${esc((r.data_sources||[]).join(' + '))}）</h4>
+        <div>市值：<b>${fmt(r.market_cap_b, ' ' + capUnit, 1)}</b> ｜ 行业：${esc(r.sector)} / ${esc(r.industry)}</div>
+        <div>三轨PE：有效 <b>${fmt(r.pe_effective, 'x', 2)}</b>（TTM ${fmt(r.pe_ttm, 'x', 2)} ｜ 正常化/扣非 ${fmt(r.pe_norm, 'x', 2)} ｜ ${fwdMeta}；${r.is_sector_peer ? '相对行业' : '相对市场'} ${fmt(r.vs_sector_pe_pct, '%', 1)}）</div>
+        <div>PB：<b>${fmt(r.pb, 'x', 2)}</b>（5Y分位 ${hasVal(r.pb_pct_5y) ? fmt(r.pb_pct_5y, '%', 1) : '无分位'}）｜ 毛利率 ${fmt(r.gross_margin_pct, '%', 1)} ｜ 净利率 ${fmt(r.net_margin_pct, '%', 1)} ｜ 负债率 ${fmt(r.debt_assets_pct, '%', 1)}</div>
+        <div>OCF/净利：<b>${fmt(r.ocf_ni_ratio, 'x', 2)}</b> ｜ 归母/扣非：<b>${fmt(r.np_to_cut_ratio, 'x', 2)}</b> ｜ 利息覆盖：<b>${fmt(r.interest_coverage, 'x', 1)}</b> ｜ 距52周高：${fmt(r.drawdown_52w_pct, '%', 1)}</div>
+        ${bankAqHtml}${insHtml}${reitHtml}
+        <div>F-Score：<b>${hasVal(r.f_score) ? (r.f_score + '/' + (r.f_score_max || 9)) : '—'}</b> ｜ 3Y_FCF正年数：<b>${hasVal(r.fcf_pos_years_3y) ? (r.fcf_pos_years_3y + '/3') : '—'}</b> ｜ 扣SBC_FCF%：<b>${fmt(r.fcf_ex_sbc_yield_pct, '%', 2)}</b> ｜ 股东总回报：<b>${fmt(r.shareholder_yield_pct, '%', 2)}</b>（3Y股本年变 ${fmt(r.share_dilution_3y_pct, '%', 1)}）</div>
         <div style="margin-top:0.25rem;color:var(--muted);font-size:0.8rem">覆盖度：${esc(r.data_coverage || (r.deep_audited ? '已深检' : '仅轻量快照'))}</div>
       </div>
       <div class="dcard">
-        <h4>🛡️ 排雷审计与软警示</h4>
+        <h4>🛡️ 财务排雷审计与软警示</h4>
         ${failHtml}
         <div style="margin-top:0.45rem;border-top:1px dashed var(--border);padding-top:0.4rem;">${warnHtml}</div>
       </div>
       <div class="dcard">
-        <h4>🚦 铁律 62 右侧交易门控</h4>
+        <h4>📰 事件与公告排雷（近90天）</h4>
+        <div style="margin-bottom:0.35rem">${eventPill(r.event_status, evItems)}</div>
+        ${evHtml}
+      </div>
+      <div class="dcard">
+        <h4>🚦 解耦评分与铁律 62 买入时机</h4>
+        <div>基本面分：<b>${fmt(fScore, '', 1)}/100</b> ｜ 时机分：<b>${fmt(r.timing_score, '', 1)}/100</b> ｜ 象限：<b>${esc(r.action_quadrant || '—')}</b></div>
         <div>MA20：${fmt(r.ma20, '', 2)}（偏离 ${fmt(r.vs_ma20_pct, '%', 2)}）｜ RS20D：${fmt(r.rs_20d_pct, '%', 2)} ｜ HV20：${fmt(r.hv20_pct, '%', 1)}</div>
         <div style="margin-top:0.35rem">${gateHtml}</div>
       </div>
@@ -263,12 +318,13 @@ function renderEtfTab() {
   tbody.innerHTML = out.join('');
 }
 
-const STOCK_THEAD = `<th onclick="sortBy('ticker')">代码</th><th onclick="sortBy('name')">名称 / 行业</th><th onclick="sortBy('regime_status')">铁律62状态</th><th class="num" onclick="sortBy('price')">现价</th><th class="num" onclick="sortBy('pe_effective')">有效PE</th><th class="num" onclick="sortBy('pb')">PB</th><th class="num" onclick="sortBy('cap_return')">ROIC/ROE</th><th class="num" onclick="sortBy('rev_cagr3_pct')">3Y营收CAGR</th><th class="num" onclick="sortBy('fcf_yield_pct')">FCF收益率</th><th class="num" onclick="sortBy('div_yield_pct')">股息率</th><th class="num" onclick="sortBy('priority')">研究优先分</th><th>归因标签 / 淘汰主因（点击行展开）</th>`;
+const STOCK_THEAD = `<th onclick="sortBy('ticker')">代码</th><th onclick="sortBy('name')">名称 / 行业模型</th><th onclick="sortBy('action_quadrant')">策略象限 / 形态</th><th onclick="sortBy('event_status')">事件排雷</th><th class="num" onclick="sortBy('price')">现价</th><th class="num" onclick="sortBy('pe_effective')">有效/预测PE</th><th class="num" onclick="sortBy('pb_or_ffo')">PB / P-FFO</th><th class="num" onclick="sortBy('cap_return')">ROIC/ROE</th><th class="num" onclick="sortBy('rev_cagr3_pct')">3Y营收CAGR</th><th class="num" onclick="sortBy('cash_yield')">FCF/FFO%</th><th class="num" onclick="sortBy('div_yield_pct')">股息率</th><th class="num" onclick="sortBy('fundamental_score')">基本面分</th><th class="num" onclick="sortBy('timing_score')">时机分</th><th>归因标签 / 淘汰主因（点击行展开）</th>`;
 
 function render() {
   const isEtf = state.tab === 'etf';
   document.getElementById('f-market').style.display = '';
   document.getElementById('f-bucket').style.display = isEtf ? 'none' : '';
+  document.getElementById('f-event').style.display = isEtf ? 'none' : '';
   document.getElementById('f-audit').style.display = isEtf ? 'none' : '';
   document.getElementById('f-etf-cat').style.display = isEtf ? '' : 'none';
   document.getElementById('f-etf-mode').style.display = isEtf ? '' : 'none';
@@ -278,32 +334,37 @@ function render() {
   const tbody = document.getElementById('tbody');
   document.getElementById('shown-count').textContent = `当前显示 ${rows.length} 只`;
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="12" class="empty">当前过滤条件下无匹配标的</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="14" class="empty">当前过滤条件下无匹配标的</td></tr>';
     return;
   }
   const html = [];
   for (const r of rows) {
     const key = r.market + ':' + r.ticker;
     const mktBadge = r.market === 'CN' ? '<span class="pill pill-red">A股</span>' : '<span class="pill pill-blue">美股</span>';
-    const regBadge = regPill(r.regime_status);
     const tags = (r.attribution_tags || []).slice(0, 3).map(t => `<span class="pill pill-gray">${esc(t)}</span>`).join('');
     const reasonPreview = (state.tab === 'rejected' || state.tab === 'pending')
       ? esc([...new Set([...r.garp_reasons, ...r.value_reasons])].slice(0, 2).join('；'))
       : tags;
-    const prio = state.tab === 'value' ? r.value_priority : r.garp_priority;
+    const prio = state.tab === 'value' ? r.value_priority : (state.tab === 'garp' ? r.garp_priority : r.fundamental_score);
+    const pePair = hasVal(r.pe_fwd) ? `${fmt(r.pe_effective, 'x', 1)} <span style="color:var(--muted);font-size:0.76rem">/ ${fmt(r.pe_fwd, 'x', 1)}</span>` : fmt(r.pe_effective, 'x', 1);
+    const pbOrFfo = hasVal(r.p_ffo) ? `<b>${fmt(r.p_ffo, 'x', 1)}</b><span style="color:var(--muted);font-size:0.72rem"> FFO</span>` : fmt(r.pb, 'x', 2);
+    const cashY = hasVal(r.ffo_yield_pct) ? `${fmt(r.ffo_yield_pct, '%', 1)}<span style="color:var(--muted);font-size:0.72rem"> FFO</span>` : fmt(r.fcf_yield_pct, '%', 1);
+    const tCol = (r.timing_score >= 65) ? 'var(--green)' : ((r.timing_score >= 45) ? 'var(--amber)' : 'var(--muted)');
     html.push(`<tr class="row-main" onclick="toggleRow('${esc(key)}')">
       <td>${mktBadge}<b>${esc(r.ticker)}</b></td>
-      <td>${esc(r.name)}<div style="font-size:0.75rem;color:var(--muted)">${esc(r.sector)} · ${bucketCn(r.sector_bucket)}</div></td>
-      <td>${regBadge}</td>
+      <td>${esc(r.name)}<div style="font-size:0.75rem;color:var(--muted)">${esc(r.sector)} · ${modelCn(r.valuation_model, r.sector_bucket)}</div></td>
+      <td>${quadPill(r)}</td>
+      <td>${eventPill(r.event_status, r.event_flags)}</td>
       <td class="num">${fmt(r.price, '', 2)}</td>
-      <td class="num">${fmt(r.pe_effective, 'x', 1)}</td>
-      <td class="num">${fmt(r.pb, 'x', 2)}</td>
+      <td class="num">${pePair}</td>
+      <td class="num">${pbOrFfo}</td>
       <td class="num">${fmt(r.roic_pct ?? r.roe_pct, '%', 1)}</td>
       <td class="num">${fmt(r.rev_cagr3_pct, '%', 1)}</td>
-      <td class="num">${fmt(r.fcf_yield_pct, '%', 1)}</td>
+      <td class="num">${cashY}</td>
       <td class="num">${fmt(r.div_yield_pct, '%', 2)}</td>
       <td class="num"><b>${(state.tab === 'rejected' || state.tab === 'pending') ? '—' : fmt(prio, '', 1)}</b></td>
-      <td style="white-space:normal;max-width:260px">${reasonPreview}</td>
+      <td class="num" style="color:${tCol};font-weight:700">${fmt(r.timing_score, '', 1)}</td>
+      <td style="white-space:normal;max-width:250px">${reasonPreview}</td>
     </tr>`);
     if (state.openKey === key) html.push(renderDetail(r));
   }
@@ -318,7 +379,7 @@ function setTab(tab) {
 }
 function sortBy(key) {
   if (state.sortKey === key) state.sortDir *= -1;
-  else { state.sortKey = key; state.sortDir = (key === 'pe_effective' || key === 'pb') ? 1 : -1; }
+  else { state.sortKey = key; state.sortDir = (key === 'pe_effective' || key === 'pb_or_ffo' || key === 'pb') ? 1 : -1; }
   render();
 }
 function sortEtfBy(key) {
@@ -330,6 +391,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('f-market').onchange = e => { state.market = e.target.value; render(); };
   document.getElementById('f-regime').onchange = e => { state.regime = e.target.value; render(); };
   document.getElementById('f-bucket').onchange = e => { state.bucket = e.target.value; render(); };
+  document.getElementById('f-event').onchange = e => { state.eventF = e.target.value; render(); };
   document.getElementById('f-audit').onchange = e => { state.audit = e.target.value; render(); };
   document.getElementById('f-etf-cat').onchange = e => { state.etfCat = e.target.value; render(); };
   document.getElementById('f-etf-mode').onchange = e => { state.etfMode = e.target.value; render(); };
@@ -423,8 +485,9 @@ def render_radar_html(output: RadarOutput) -> str:
     </div>
     <div class="filters">
       <select id="f-market"><option value="ALL">全部市场</option><option value="CN">仅 A 股</option><option value="US">仅美股</option></select>
-      <select id="f-regime"><option value="ALL">全部形态</option><option value="ALLOW_BULL">🟢 右侧确认</option><option value="OVERHEAT">🟠 右侧过热</option><option value="WATCH_LEFT">🟡 左侧观察</option></select>
-      <select id="f-bucket"><option value="ALL">全部赛道</option><option value="core">非周期</option><option value="financial">金融</option><option value="cyclical">强周期</option><option value="reit">REIT</option></select>
+      <select id="f-regime"><option value="ALL">全部象限/形态</option><option value="Q:⭐ 优先建仓">⭐ 优先建仓</option><option value="Q:⏳ 优质等回踩">⏳ 优质等回踩</option><option value="Q:👀 优质等右侧">👀 优质等右侧</option><option value="ALLOW_BULL">🟢 右侧确认</option><option value="OVERHEAT">🟠 右侧过热</option><option value="WATCH_LEFT">🟡 左侧观察</option></select>
+      <select id="f-bucket"><option value="ALL">全部行业模型</option><option value="core">非周期</option><option value="bank">银行(PB-ROE)</option><option value="insurance">保险</option><option value="fin_other">多元金融</option><option value="cyclical">强周期</option><option value="reit">REIT(P/FFO)</option></select>
+      <select id="f-event"><option value="ALL">全部事件状态</option><option value="CLEAR">🛡️ 事件清白</option><option value="YELLOW">🟡 事件警示</option><option value="RED">🔴 事件红牌</option></select>
       <select id="f-audit"><option value="ALL">全部覆盖</option><option value="DEEP">仅已深检</option><option value="FAST">仅轻量快照</option></select>
       <select id="f-etf-cat" style="display:none"><option value="ALL">全部ETF分类</option><option value="broad">宽基指数</option><option value="dividend">红利/因子</option><option value="sector">行业主题</option><option value="crossborder">跨境QDII</option><option value="commodity_bond">商品/债券</option><option value="reit">REITs</option></select>
       <select id="f-etf-mode" style="display:none"><option value="PASS">仅看精选通过</option><option value="ALL">全部ETF(含淘汰)</option><option value="REJ">仅看ETF淘汰</option></select>
@@ -436,16 +499,18 @@ def render_radar_html(output: RadarOutput) -> str:
     <table>
       <thead><tr id="thead-row">
         <th onclick="sortBy('ticker')">代码</th>
-        <th onclick="sortBy('name')">名称 / 行业</th>
-        <th onclick="sortBy('regime_status')">铁律62状态</th>
+        <th onclick="sortBy('name')">名称 / 行业模型</th>
+        <th onclick="sortBy('action_quadrant')">策略象限 / 形态</th>
+        <th onclick="sortBy('event_status')">事件排雷</th>
         <th class="num" onclick="sortBy('price')">现价</th>
-        <th class="num" onclick="sortBy('pe_effective')">有效PE</th>
-        <th class="num" onclick="sortBy('pb')">PB</th>
+        <th class="num" onclick="sortBy('pe_effective')">有效/预测PE</th>
+        <th class="num" onclick="sortBy('pb_or_ffo')">PB / P-FFO</th>
         <th class="num" onclick="sortBy('cap_return')">ROIC/ROE</th>
         <th class="num" onclick="sortBy('rev_cagr3_pct')">3Y营收CAGR</th>
-        <th class="num" onclick="sortBy('fcf_yield_pct')">FCF收益率</th>
+        <th class="num" onclick="sortBy('cash_yield')">FCF/FFO%</th>
         <th class="num" onclick="sortBy('div_yield_pct')">股息率</th>
-        <th class="num" onclick="sortBy('priority')">研究优先分</th>
+        <th class="num" onclick="sortBy('fundamental_score')">基本面分</th>
+        <th class="num" onclick="sortBy('timing_score')">时机分</th>
         <th>归因标签 / 淘汰主因（点击行展开）</th>
       </tr></thead>
       <tbody id="tbody"></tbody>
@@ -459,19 +524,25 @@ def render_radar_html(output: RadarOutput) -> str:
 
 
 _CSV_HEADERS = [
-    "市场", "代码", "名称", "行业", "赛道分类", "通过赛道", "铁律62状态",
+    "市场", "代码", "名称", "行业", "赛道分类", "独立估值模型", "通过赛道", "策略象限", "铁律62状态",
+    "事件排雷状态", "事件排雷明细",
     "是否深检", "数据覆盖度",
-    "现价", "市值(亿CNY/十亿USD)", "有效PE", "PE_TTM", "正常化或扣非PE",
-    "相对行业PE%", "PE对比基准", "PB", "5年PB分位%", "ROE%", "ROIC%", "毛利率%", "净利率%",
+    "现价", "市值(亿CNY/十亿USD)", "有效PE", "PE_TTM", "正常化或扣非PE", "预测PE(NTM)", "一致预期EPS增速%", "覆盖机构数",
+    "相对行业PE%", "PE对比基准", "PB", "5年PB分位%", "PB-ROE合理PB", "PB-ROE折溢价%",
+    "ROE%", "ROIC%", "毛利率%", "净利率%",
     "F-Score", "OCF/净利", "FCF收益率%", "扣SBC_FCF收益率%", "3Y_FCF正年数",
     "股息率%", "股息利差pp", "股东总回报%", "3Y股本年变%", "3年营收CAGR%",
-    "3年净利CAGR%", "资产负债率%", "利息覆盖x", "银行不良率%", "银行拨备覆盖%", "银行资本充足率%", "归母/扣非", "距52周高%", "研究优先分",
+    "3年净利CAGR%", "资产负债率%", "利息覆盖x",
+    "银行不良率%", "银行拨备覆盖%", "银行资本充足率%",
+    "险企偿付能力%", "险企NBV同比%", "险企赔付率%",
+    "REIT_P/FFO", "REIT_FFO收益率%", "REIT股息/FFO%",
+    "归母/扣非", "距52周高%", "基本面分", "时机分",
     "归因标签", "软警示", "淘汰原因", "12角色深研命令",
 ]
 
 
 def _row_to_csv(r: EvaluationRow, track_label: str) -> list[object]:
-    prio = max(r.garp_priority, r.value_priority) if (r.garp_passed or r.value_passed) else ""
+    f_score = r.fundamental_score if (r.garp_passed or r.value_passed) else ""
     reasons = (
         ""
         if (r.garp_passed or r.value_passed)
@@ -480,13 +551,19 @@ def _row_to_csv(r: EvaluationRow, track_label: str) -> list[object]:
     f_str = f"{r.f_score}/{r.f_score_max}" if (r.f_score is not None and r.f_score_max) else ""
     pe_bench = "同行业中位数" if r.is_sector_peer else "全市场兜底"
     return [
-        r.market, r.ticker, r.name, r.sector, r.sector_bucket, track_label, r.regime_label,
+        r.market, r.ticker, r.name, r.sector, r.sector_bucket, r.valuation_model, track_label, r.action_quadrant, r.regime_label,
+        r.event_status, "；".join(r.event_flags),
         "是" if r.deep_audited else "否", r.data_coverage,
-        r.price, r.market_cap_b, r.pe_effective, r.pe_ttm, r.pe_norm,
-        r.vs_sector_pe_pct, pe_bench, r.pb, r.pb_pct_5y, r.roe_pct, r.roic_pct, r.gross_margin_pct, r.net_margin_pct,
+        r.price, r.market_cap_b, r.pe_effective, r.pe_ttm, r.pe_norm, r.pe_fwd, r.fwd_eps_growth_pct, r.analyst_count,
+        r.vs_sector_pe_pct, pe_bench, r.pb, r.pb_pct_5y, r.fair_pb, r.pb_roe_discount_pct,
+        r.roe_pct, r.roic_pct, r.gross_margin_pct, r.net_margin_pct,
         f_str, r.ocf_ni_ratio, r.fcf_yield_pct, r.fcf_ex_sbc_yield_pct, r.fcf_pos_years_3y,
         r.div_yield_pct, r.div_spread_pct, r.shareholder_yield_pct, r.share_dilution_3y_pct, r.rev_cagr3_pct,
-        r.ni_cagr3_pct, r.debt_assets_pct, r.interest_coverage, r.npl_ratio_pct, r.provision_coverage_pct, r.capital_adequacy_pct, r.np_to_cut_ratio, r.drawdown_52w_pct, prio,
+        r.ni_cagr3_pct, r.debt_assets_pct, r.interest_coverage,
+        r.npl_ratio_pct, r.provision_coverage_pct, r.capital_adequacy_pct,
+        r.solvency_ratio_pct, r.nbv_yoy_pct, r.ins_loss_ratio_pct,
+        r.p_ffo, r.ffo_yield_pct, r.div_to_ffo_pct,
+        r.np_to_cut_ratio, r.drawdown_52w_pct, f_score, r.timing_score,
         "、".join(r.attribution_tags), "；".join(r.warnings), reasons, r.deep_dive_cmd,
     ]
 

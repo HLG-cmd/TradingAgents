@@ -64,6 +64,17 @@ from quant.value_radar_core import (
     classify_sector_bucket,
     effective_pe,
 )
+from quant.value_radar_models import (
+    INS_MAX_PE_CN,
+    INS_MAX_PE_US,
+    classify_valuation_model,
+)
+from quant.value_radar_pro_enrich import (
+    enrich_cn_consensus_batch,
+    enrich_sector_special_batch,
+    enrich_us_forward_growth,
+    parse_cn_insurer_fields,
+)
 from tradingagents.dataflows.stockstats_utils import load_ohlcv
 from wb_analysis import _clock
 from wb_analysis._fmt import fnum
@@ -78,7 +89,7 @@ from wb_analysis._verify_earnings_quality import analyze_one as verify_us_earnin
 from wb_analysis._westock import WESTOCK, parse_md_table, run_westock
 
 CACHE_DIR = Path(os.path.expanduser("~")) / ".tradingagents" / "cache"
-RADAR_CACHE_SCHEMA = 9
+RADAR_CACHE_SCHEMA = 11
 STMT_QUALITY_VER = 4
 CN_FIN_CACHE_VER = 4
 
@@ -675,6 +686,19 @@ def _fetch_one_us_fast(
     raw_pb = _sfloat(info.get("priceToBook"))
     if fin_fx != 1.0 and raw_pb is not None and raw_pb > 30.0:
         raw_pb = None  # ADR 原股/存托股折算失真（如 TSM 66x / ASML 1190x），留给三表按汇率重算
+    pe_ttm_v = _sfloat(info.get("trailingPE"))
+    pe_fwd_v = _sfloat(info.get("forwardPE"))
+    if pe_fwd_v is not None and not (0.5 <= pe_fwd_v <= 500.0):
+        pe_fwd_v = None
+    fwd_eps = _sfloat(info.get("forwardEps"))
+    trail_eps = _sfloat(info.get("trailingEps"))
+    fwd_g: float | None = None
+    if fwd_eps is not None and trail_eps and trail_eps > 0 and fwd_eps > 0:
+        fwd_g = round(max(-95.0, min(300.0, (fwd_eps / trail_eps - 1.0) * 100.0)), 1)
+    elif pe_ttm_v and pe_ttm_v > 0 and pe_fwd_v and pe_fwd_v > 0:
+        fwd_g = round(max(-95.0, min(300.0, (pe_ttm_v / pe_fwd_v - 1.0) * 100.0)), 1)
+    an_raw = _sfloat(info.get("numberOfAnalystOpinions"))
+    analysts_v = int(an_raw) if (an_raw is not None and an_raw > 0) else None
     return StockMetrics(
         ticker=ticker,
         market="US",
@@ -684,9 +708,11 @@ def _fetch_one_us_fast(
         price=price,
         market_cap=mc,
         daily_turnover=daily_to,
-        pe_ttm=_sfloat(info.get("trailingPE")),
+        pe_ttm=pe_ttm_v,
         pe_norm=None,
-        pe_fwd=_sfloat(info.get("forwardPE")),
+        pe_fwd=pe_fwd_v,
+        fwd_eps_growth_pct=fwd_g,
+        analyst_count=analysts_v,
         pb=raw_pb,
         ps_ttm=_sfloat(info.get("priceToSalesTrailing12Months")),
         roe_pct=round(roe * 100.0, 2) if roe is not None else None,
@@ -820,10 +846,12 @@ def _enrich_one_us_deep(
     return StockMetrics(**data)
 
 
-def _bucket_max_pe(bucket: str, market: str = "CN") -> float | None:
+def _bucket_max_pe(bucket: str, market: str = "CN", vmodel: str = "") -> float | None:
     """各赛道数学无损 PE 上限（`effective_pe = max(pe_ttm, pe_norm) >= pe_ttm`，超上限必落选）。"""
     if bucket == "reit":
         return None
+    if vmodel == "insurance":
+        return INS_MAX_PE_US if market == "US" else INS_MAX_PE_CN
     if bucket == "financial":
         return VALUE_MAX_PE_FIN_US if market == "US" else VALUE_MAX_PE_FIN
     if bucket == "cyclical":
@@ -834,6 +862,7 @@ def _bucket_max_pe(bucket: str, market: str = "CN") -> float | None:
 def _needs_us_deep_audit(m: StockMetrics) -> bool:
     """数学无损初筛：仅跳过必败于 Layer-1 或双轨硬上限的标的，确保零漏选且深检提速。"""
     bucket = classify_sector_bucket(m.sector, m.industry, m.name, m.ticker)
+    vmodel = classify_valuation_model(m.sector, m.industry, m.name, bucket, m.ticker)
     if m.market_cap is not None and m.market_cap < MIN_CAP_US_USD:
         return False
     if m.daily_turnover is not None and m.daily_turnover < MIN_TURNOVER_US_USD:
@@ -842,7 +871,7 @@ def _needs_us_deep_audit(m: StockMetrics) -> bool:
         return False
     if bucket == "reit":
         return (m.div_yield_pct or 0.0) >= REIT_MIN_DIV_PCT
-    max_pe = _bucket_max_pe(bucket, "US")
+    max_pe = _bucket_max_pe(bucket, "US", vmodel)
     pe_eff = effective_pe(m)
     return not (pe_eff is None or pe_eff <= 0 or (max_pe is not None and pe_eff > max_pe))
 
@@ -890,7 +919,15 @@ def fetch_us_metrics(
             if done_n % 100 == 0 or done_n == len(to_fetch):
                 print(f"  [美股快照] {done_n}/{len(to_fetch)} (成功 {len(fast_items)} / 失败 {len(failed_records)})", flush=True)
 
-    to_enrich = [m for m in fast_items if _needs_us_deep_audit(m)]
+    reused_ready: list[StockMetrics] = []
+    reused_upgrade: list[StockMetrics] = []
+    for m in reused_items:
+        if not m.deep_audited and _needs_us_deep_audit(m):
+            reused_upgrade.append(m)
+        else:
+            reused_ready.append(m)
+
+    to_enrich = [m for m in (*fast_items, *reused_upgrade) if _needs_us_deep_audit(m)]
     to_enrich.sort(key=lambda x: (x.pe_ttm or 999.0))
     if not tickers and deep_limit > 0:
         to_enrich = to_enrich[:deep_limit]
@@ -909,8 +946,9 @@ def fetch_us_metrics(
                 if done_d % 50 == 0 or done_d == len(to_enrich):
                     print(f"  [美股深检] {done_d}/{len(to_enrich)}", flush=True)
 
-    new_final = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in fast_items], as_of, refresh=refresh)
-    final_items = [*reused_items, *new_final]
+    new_final = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in (*fast_items, *reused_upgrade)], as_of, refresh=refresh)
+    final_items = enrich_us_forward_growth([*reused_ready, *new_final])
+    final_items = enrich_sector_special_batch(final_items, as_of, refresh=refresh)
     meta = {
         "market": "US",
         "pool": pool if not tickers else "custom",
@@ -1533,7 +1571,8 @@ _EM_MAINFINA_COLS = (
     "SECUCODE,REPORT_DATE,ROEJQ,ROIC,XSMLL,XSJLL,ZCFZL,INTEREST_DEBT_RATIO,BPS,TOTAL_SHARE,"
     "TOTALOPERATEREVE,OPERATE_PROFIT_PK,TAXRATE,PARENTNETPROFIT,KCFJCXSYJLR,TOTALOPERATEREVETZ,"
     "PARENTNETPROFITTZ,NETCASH_OPERATE_PK,FCFF_FORWARD,INTSTCOVRATE,"
-    "TOTAL_ASSETS_PK,TOTAL_EQUITY_PK,LIABILITY,NONPERLOAN,BLDKBBL,NEWCAPITALADER"
+    "TOTAL_ASSETS_PK,TOTAL_EQUITY_PK,LIABILITY,NONPERLOAN,BLDKBBL,NEWCAPITALADER,"
+    "SOLVENCY_AR,NBV_LIFE,NBV_RATE,SURRENDER_RATE_LIFE"
 )
 _EM_CASHFLOW_COLS = "SECUCODE,REPORT_DATE,NETCASH_OPERATE,CONSTRUCT_LONG_ASSET"
 
@@ -1595,6 +1634,26 @@ def _em_nopat_avg_ic_roic(by_d: dict[str, dict[str, Any]], d0: str) -> float | N
     return None
 
 
+def _em_ttm_fcf(
+    by_d: dict[str, dict[str, Any]], d0: str, cf_rows: list[dict[str, Any]] | None, as_of: str
+) -> float | None:
+    """计算东财 TTM 自由现金流（优先 TTM `OCF - CapEx`，缺现金流表时回退 `FCFF_FORWARD`）。"""
+    if cf_rows:
+        cf_d = {
+            str(r.get("REPORT_DATE") or "")[:10]: r
+            for r in cf_rows
+            if len(str(r.get("REPORT_DATE") or "")) >= 10
+            and (not as_of or str(r.get("REPORT_DATE"))[:10] <= as_of)
+        }
+        if cf_d:
+            cd0 = max(cf_d)
+            c_ocf = _em_ttm(cf_d, cd0, "NETCASH_OPERATE")
+            c_capex = _em_ttm(cf_d, cd0, "CONSTRUCT_LONG_ASSET")
+            if c_ocf is not None and c_capex is not None:
+                return c_ocf - c_capex
+    return _em_ttm(by_d, d0, "FCFF_FORWARD")
+
+
 def parse_eastmoney_cn_finance(
     rows: list[dict[str, Any]],
     as_of: str,
@@ -1621,29 +1680,8 @@ def parse_eastmoney_cn_finance(
 
     ocf_ttm = _em_ttm(by_d, d0, "NETCASH_OPERATE_PK")
     ocf_ni = round(ocf_ttm / np_ttm, 2) if (ocf_ttm is not None and np_ttm and np_ttm > 0) else None
-
-    # 自由现金流统一为与美股一致的 TTM (OCF - CapEx)，彻底消除 YTD FCFF 含营运资本剧震误杀
-    fcf_ttm: float | None = None
-    if cf_rows:
-        cf_d = {
-            str(r.get("REPORT_DATE") or "")[:10]: r
-            for r in cf_rows
-            if len(str(r.get("REPORT_DATE") or "")) >= 10
-            and (not as_of or str(r.get("REPORT_DATE"))[:10] <= as_of)
-        }
-        if cf_d:
-            cd0 = max(cf_d)
-            c_ocf = _em_ttm(cf_d, cd0, "NETCASH_OPERATE")
-            c_capex = _em_ttm(cf_d, cd0, "CONSTRUCT_LONG_ASSET")
-            if c_ocf is not None and c_capex is not None:
-                fcf_ttm = c_ocf - c_capex
-    if fcf_ttm is None:
-        fcf_ttm = _em_ttm(by_d, d0, "FCFF_FORWARD")
-
-    # ROIC 用真实流量/期初期末平均资本计算，杜绝直接对百分数比率加减滚动导致的失真
-    roic_ttm = _em_nopat_avg_ic_roic(by_d, d0)
-    if roic_ttm is None:
-        roic_ttm = _annualize_ytd(_sfloat(r0.get("ROIC")), d0)
+    fcf_ttm = _em_ttm_fcf(by_d, d0, cf_rows, as_of)
+    roic_ttm = _em_nopat_avg_ic_roic(by_d, d0) or _annualize_ytd(_sfloat(r0.get("ROIC")), d0)
 
     def _parent_eq(rec: dict[str, Any]) -> float | None:
         bps, sh = _sfloat(rec.get("BPS")), _sfloat(rec.get("TOTAL_SHARE"))
@@ -1688,6 +1726,7 @@ def parse_eastmoney_cn_finance(
     npl_v = _sfloat(r0.get("NONPERLOAN"))
     prov_v = _sfloat(r0.get("BLDKBBL"))
     car_v = _sfloat(r0.get("NEWCAPITALADER"))
+    ins_ext = parse_cn_insurer_fields(rows, as_of)
     return {
         "ver": CN_FIN_CACHE_VER,
         "src": "eastmoney",
@@ -1712,6 +1751,8 @@ def parse_eastmoney_cn_finance(
         "npl_ratio_pct": round(npl_v, 2) if (npl_v is not None and npl_v > 0) else None,
         "provision_coverage_pct": round(prov_v, 1) if (prov_v is not None and prov_v > 0) else None,
         "capital_adequacy_pct": round(car_v, 2) if (car_v is not None and car_v > 0) else None,
+        "solvency_ratio_pct": ins_ext.get("solvency_ratio_pct"),
+        "nbv_yoy_pct": ins_ext.get("nbv_yoy_pct"),
         "bps_hist": bps_hist,
     }
 
@@ -2382,6 +2423,8 @@ def _apply_cn_fin_record(
         "npl_ratio_pct": rec.get("npl_ratio_pct"),
         "provision_coverage_pct": rec.get("provision_coverage_pct"),
         "capital_adequacy_pct": rec.get("capital_adequacy_pct"),
+        "solvency_ratio_pct": rec.get("solvency_ratio_pct"),
+        "nbv_yoy_pct": rec.get("nbv_yoy_pct"),
         "closes": closes,
         "deep_audited": True,
         "data_sources": tuple(sources),
@@ -2462,9 +2505,10 @@ def _needs_cn_deep_audit(m: StockMetrics) -> bool:
     if m.pb is not None and m.pb <= 0:
         return False
     bucket = classify_sector_bucket(m.sector, m.industry, m.name, m.ticker)
+    vmodel = classify_valuation_model(m.sector, m.industry, m.name, bucket, m.ticker)
     if bucket == "reit":
         return (m.div_yield_pct or 0.0) >= REIT_MIN_DIV_PCT
-    max_pe = _bucket_max_pe(bucket)
+    max_pe = _bucket_max_pe(bucket, "CN", vmodel)
     pe_eff = effective_pe(m)
     if pe_eff is None or pe_eff <= 0 or (max_pe is not None and pe_eff > max_pe):
         return False
@@ -2728,7 +2772,18 @@ def fetch_cn_metrics(
             _build_cn_fast_metric(disp, q, prof_map.get(wc, {}), bench_20d, pb_pct_map.get(wc), ht_map.get(disp), as_of=as_of)
         )
 
-    to_enrich = list(fast_items) if tickers else _select_cn_deep_subset(fast_items, deep_limit)
+    pair_wc_map = dict(pairs)
+    reused_ready: list[StockMetrics] = []
+    reused_upgrade: list[StockMetrics] = []
+    for m in reused_items:
+        if not m.deep_audited and _needs_cn_deep_audit(m) and m.ticker in pair_wc_map:
+            reused_upgrade.append(m)
+            disp_to_wc[m.ticker] = pair_wc_map[m.ticker]
+        else:
+            reused_ready.append(m)
+
+    candidates_for_deep = [*fast_items, *reused_upgrade]
+    to_enrich = list(candidates_for_deep) if tickers else _select_cn_deep_subset(candidates_for_deep, deep_limit)
     print(f"  [A股深检] 增量快照 {len(fast_items)}/{len(fetch_pairs)}，无损初筛待深检 {len(to_enrich)} 只...", flush=True)
     enriched: dict[str, StockMetrics] = {}
     yf_fb_cnt = 0
@@ -2736,8 +2791,9 @@ def fetch_cn_metrics(
         enriched, deep_fails, yf_fb_cnt = _fetch_cn_deep_stage(to_enrich, disp_to_wc, as_of, refresh=refresh)
         failed_records.extend(deep_fails)
 
-    new_final = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in fast_items], as_of, refresh=refresh)
-    final_items = [*reused_items, *new_final]
+    new_final = _enrich_statement_quality_batch([enriched.get(m.ticker, m) for m in candidates_for_deep], as_of, refresh=refresh)
+    final_items = enrich_cn_consensus_batch([*reused_ready, *new_final], as_of, refresh=refresh)
+    final_items = enrich_sector_special_batch(final_items, as_of, refresh=refresh)
     meta = {
         "market": "CN",
         "pool": pool if not tickers else "custom",

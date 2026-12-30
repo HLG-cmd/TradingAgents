@@ -44,6 +44,7 @@ from quant.value_radar_etf import (  # noqa: E402
     fetch_us_etf_metrics,
     run_etf_funnel,
 )
+from quant.value_radar_events import EventAudit, fetch_events_for_candidates  # noqa: E402
 from quant.value_radar_html import export_radar_csvs, render_radar_html  # noqa: E402
 from wb_analysis import _clock  # noqa: E402
 
@@ -67,6 +68,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--deep-limit", type=int, default=0,
                     help="单市场深度财务核验配额（默认 0=全量不截断；正数则按配额截断）")
     ap.add_argument("--no-hithink", action="store_true", help="跳过同花顺批量估值/净值交叉核验")
+    ap.add_argument("--no-events", action="store_true", help="跳过候选近90天公告/SEC 8-K/新闻事件排雷层")
     ap.add_argument("--refresh", action="store_true", help="忽略当日缓存强制重拉")
     ap.add_argument("--out-dir", default=str(ROOT / "reports" / "_datasets"),
                     help="看板与 CSV 输出目录（默认 reports/_datasets）")
@@ -99,18 +101,19 @@ def _print_track(title: str, rows: list[EvaluationRow], *, is_value: bool = Fals
     if not rows:
         print("  （本轮无标的通过全部硬排雷关卡）")
         return
-    hdr = f"{'市场':<4}{'代码':<11}{'名称':<12}{'状态':<10}{'现价':>8}{'有效PE':>8}{'PB':>6}{'ROIC/E':>7}{'3Y增速':>7}{'FCF%':>6}{'股息%':>6}  标签"
+    hdr = f"{'市场':<4}{'代码':<11}{'名称':<11}{'象限':<10}{'事件':<6}{'有效/预测PE':>12}{'PB/FFO':>7}{'基本面':>6}{'时机分':>6}{'股息%':>6}  标签"
     print(hdr)
-    print("-" * 92)
-    for r in rows[:20]:
-        st = "🟢右侧" if r.regime_status == "ALLOW_BULL" else ("🟠过热" if r.regime_status == "OVERHEAT" else "🟡观察")
-        cap_ret = r.roic_pct if r.roic_pct is not None else r.roe_pct
+    print("-" * 100)
+    for r in rows[:25]:
+        ev_s = "🛡️清" if r.event_status == "CLEAR" else ("🟡警" if r.event_status == "YELLOW" else ("🔴雷" if r.event_status == "RED" else "—"))
         def _f(v, nd=1):
             return f"{v:.{nd}f}" if v is not None else "—"
+        pe_pair = f"{_f(r.pe_effective, 1)}/{_f(r.pe_fwd, 1)}"
+        pb_or_ffo = f"F{_f(r.p_ffo, 1)}" if r.p_ffo is not None else _f(r.pb, 2)
+        f_sc = r.value_priority if is_value else r.garp_priority
         print(
-            f"{r.market:<4}{r.ticker:<11}{r.name[:10]:<12}{st:<8}"
-            f"{_f(r.price, 2):>8}{_f(r.pe_effective, 1):>8}{_f(r.pb, 2):>6}"
-            f"{_f(cap_ret, 1):>7}{_f(r.rev_cagr3_pct, 1):>7}{_f(r.fcf_yield_pct, 1):>6}"
+            f"{r.market:<4}{r.ticker:<11}{r.name[:9]:<11}{r.action_quadrant:<9}{ev_s:<5}"
+            f"{pe_pair:>12}{pb_or_ffo:>7}{f_sc:>6.1f}{r.timing_score:>6.1f}"
             f"{_f(r.div_yield_pct, 2):>6}  {'/'.join(r.attribution_tags[:3])}"
         )
 
@@ -289,6 +292,33 @@ def run_cli(argv: list[str] | None = None) -> int:
         universe_size=universe_total,
         failed_records=failed_records,
     )
+    if args.asset in ("all", "stocks") and not args.no_events and items:
+        overflow_fin = [
+            r for r in output.rejected_rows
+            if any("同金融板块已满额" in x for x in r.value_reasons)
+        ]
+        ev_targets = [
+            (r.market, r.ticker)
+            for r in (*output.garp_rows, *output.value_rows, *overflow_fin)
+        ]
+        events_map: dict[tuple[str, str], EventAudit] = fetch_events_for_candidates(
+            ev_targets, as_of, refresh=args.refresh
+        )
+        if events_map:
+            n_red = sum(1 for v in events_map.values() if v.status == "RED")
+            n_yel = sum(1 for v in events_map.values() if v.status == "YELLOW")
+            notes.append(f"事件排雷: 核验{len(events_map)}只（🔴红牌{n_red}/🟡警示{n_yel}）")
+            output = run_radar_funnel(
+                items,
+                as_of=as_of,
+                cn_rf_yield_pct=cn_rf,
+                us_rf_yield_pct=us_rf,
+                bench_20d=bench_20d,
+                notes=notes,
+                universe_size=universe_total,
+                failed_records=failed_records,
+                events_map=events_map,
+            )
     output.etf_rows = etf_passed
     output.etf_rejected_rows = etf_rejected
 

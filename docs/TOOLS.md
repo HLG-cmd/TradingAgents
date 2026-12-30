@@ -1,6 +1,6 @@
 # 工具索引（自动生成，勿手改）
 
-- 生成时间：2026-12-26 11:46
+- 生成时间：2026-12-30 08:04
 - 覆盖目录：`quant/` · `wb_analysis/` · `scripts/`
 - **每个 `.py` 头部必须声明 `# lifecycle: reusable | maintenance | oneoff`**；
   新增探针用 `scripts/_tidy_scripts.py --new <名字> --serves <标的> <日期>` 生成。
@@ -21,6 +21,9 @@
 | `quant/factor_backtest.py` | 因子有效性回测（时点严格 / point-in-time） | ./.venv/Scripts/python.exe quant/factor_backtest.py |
 | `quant/fundamental_backtest.py` | 四因子时点回测 —— 用 SEC EDGAR 重建历史基本面，验证那 80% 的权重。 | ./.venv/Scripts/python.exe quant/fundamental_backtest.py |
 | `quant/price_history.py` | 长周期价格历史（10~20 年）—— 解开长周期回测的硬瓶颈。 | ./.venv/Scripts/python.exe quant/price_history.py |
+| `quant/radar_backtest.py` | 双市场价值雷达机构级 Point-in-Time (PIT) 历史回测引擎（CN 沪深300+暴雷池 ｜ US 标普+暴雷池）。 | ./.venv/Scripts/python.exe quant/radar_backtest.py --market both |
+| `quant/radar_backtest_html.py` | 机构级双市场 PIT 回测报告：零外部依赖单页交互 HTML + UTF-8-SIG CSV 导出器。 | from quant.radar_backtest_html import render_backtest_html, export_backtest_csvs   （库；由 quant/radar_backtest.py 调用） |
+| `quant/radar_backtest_metrics.py` | 机构级双市场回测统计与每日净值模拟引擎（纯函数，零网络 IO）。 | from quant.radar_backtest_metrics import simulate_portfolio, summarize_backtest, compute_is_oos_split   （库；由 quant/radar_backtest.py 调用） |
 | `quant/screener_engine.py` | 多因子量化选股雷达引擎 (Multi-Factor GARP Screener Engine) | ./.venv/Scripts/python.exe quant/screener_engine.py |
 | `quant/smart_screener.py` | Smart Screener v2.0（Legacy）—— 多因子 GARP 初筛 + 上游 TradingAgentsGraph 付费 | ./.venv/Scripts/python.exe quant/smart_screener.py |
 | `quant/stats_utils.py` | 量化因子回测统计函数的**唯一定义源**（IC / ICIR / t-stat / 胜率 / 五分位收益差）。 | from quant.stats_utils import spearman, summarize, quintile_spread   （库；被回测脚本 import，不单独运行） |
@@ -29,7 +32,10 @@
 | `quant/value_radar_core.py` | 双市场·双轨「优质被低估」四层排雷核心引擎（纯函数，零网络 IO）。 | from quant.value_radar_core import StockMetrics, run_radar_funnel   （库；由 quant/value_radar.py 调用） |
 | `quant/value_radar_data.py` | 双引擎选股数据适配器（美股 yfinance+EDGAR+收益质量 ｜ A股 westock+同花顺）。 | from quant.value_radar_data import fetch_us_metrics, fetch_cn_metrics   （库；由 quant/value_radar.py 调用） |
 | `quant/value_radar_etf.py` | A 股与跨境 ETF 排雷与估值雷达（核心纯函数 + westock/同花顺双源适配器）。 | from quant.value_radar_etf import fetch_cn_etf_metrics, run_etf_funnel   （库；由 quant/value_radar.py 调用） |
+| `quant/value_radar_events.py` | 双市场新闻与官方公告事件排雷层（CN 东财公告 ｜ US SEC 8-K + Yahoo RSS）。 | from quant.value_radar_events import EventAudit, fetch_events_for_candidates   （库；由 quant/value_radar.py 调用） |
 | `quant/value_radar_html.py` | 双市场·双轨「优质被低估」选股看板：自包含单页交互 HTML + UTF-8-SIG CSV 导出器。 | from quant.value_radar_html import render_radar_html, export_radar_csvs   （库；由 quant/value_radar.py 调用） |
+| `quant/value_radar_models.py` | 价值雷达独立行业估值模型与基本面/时机解耦引擎（纯函数，零网络 IO）。 | from quant.value_radar_models import classify_valuation_model, compute_timing_score, evaluate_bank_model, evaluate_insurance_model, evaluate_reit_model   （库；由 quant/value_radar_core.py 调用） |
+| `quant/value_radar_pro_enrich.py` | 价值雷达 Pro 专项数据增强（CN 一致预期 NTM PE ｜ REIT NAREIT FFO ｜ 中美保险偿付/赔付率）。 | from quant.value_radar_pro_enrich import enrich_cn_consensus_batch, enrich_us_forward_growth, enrich_sector_special_batch   （库；由 quant/value_radar_data.py 调用） |
 | `quant/wb_deep_dive.py` | 零成本深度投研流水线 —— 一站式自动化入口。 | ./.venv/Scripts/python.exe quant/wb_deep_dive.py |
 | `scripts/_settlement.py` | 历史决策回溯结算工具（吸收上游 TauricResearch v0.6.0 settlement 思想） | ./.venv/Scripts/python.exe scripts/_settlement.py |
 | `scripts/_verify_pack_tree.py` | 验证「交付树」与「审计包 _source.zip」**逐项内容一致**（通用版）。 | 任意标的 / 任意轮次 |
