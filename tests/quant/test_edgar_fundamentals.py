@@ -423,3 +423,19 @@ def test_revenue_tag_implausible_flag_when_no_compatible_tag_exists():
     })
     out = ed.get_point_in_time("BANK2", "2026-06-30", facts)
     assert out["revenue_tag_implausible"] is True
+
+
+@pytest.mark.unit
+def test_series_excludes_def14a_and_8k_thousand_scale_contamination():
+    """回归护栏：DEF 14A 高管薪酬表常漏填千美元/百万美元缩放且申报晚于 10-K，必须严格屏蔽。"""
+    facts = _facts(us_gaap={
+        "NetIncomeLoss": {"units": {"USD": [
+            {"start": "2024-01-01", "end": "2024-12-31", "val": 216_170_000.0, "filed": "2025-02-20", "form": "10-K"},
+            {"start": "2024-01-01", "end": "2024-12-31", "val": 216_170.0, "filed": "2025-04-15", "form": "DEF 14A"},
+            {"start": "2024-01-01", "end": "2024-12-31", "val": 216.17, "filed": "2025-04-20", "form": "8-K"},
+        ]}},
+        "StockholdersEquity": _tag([(None, "2024-12-31", 600_000_000.0, "2025-02-20")]),
+    })
+    out = ed.get_point_in_time("LOPE", "2026-06-30", facts)
+    assert out["net_income"] == pytest.approx(216_170_000.0)
+    assert out["roe"] == pytest.approx(216_170_000.0 / 600_000_000.0, abs=1e-4)

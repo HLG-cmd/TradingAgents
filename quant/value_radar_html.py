@@ -116,6 +116,12 @@ function eventPill(st, flags) {
   if (st === 'RED') return `<span class="pill pill-red">🔴 红牌(${(flags||[]).length})</span>`;
   return '<span class="pill pill-gray">未核</span>';
 }
+function eventMeta(r) {
+  const srcs = (r.event_sources || []).join(' + ');
+  const cnt = r.event_checked_count || 0;
+  if (!srcs) return '';
+  return `<span style="margin-left:0.4rem;color:var(--muted);font-size:0.78rem">核验源: ${esc(srcs)}（${cnt}条）</span>`;
+}
 function modelCn(m, b) {
   const mp = {core:'非周期', cyclical:'强周期', bank:'银行', insurance:'保险', fin_other:'多元金融', reit:'REIT'};
   return mp[m] || (b === 'core' ? '非周期' : (b === 'financial' ? '金融' : (b === 'reit' ? 'REIT' : '强周期')));
@@ -206,7 +212,7 @@ function renderDetail(r) {
       </div>
       <div class="dcard">
         <h4>📰 事件与公告排雷（近90天）</h4>
-        <div style="margin-bottom:0.35rem">${eventPill(r.event_status, evItems)}</div>
+        <div style="margin-bottom:0.35rem">${eventPill(r.event_status, evItems)}${eventMeta(r)}</div>
         ${evHtml}
       </div>
       <div class="dcard">
@@ -272,7 +278,7 @@ function renderEtfTab() {
   const q = state.q.trim().toLowerCase();
   const rows = src.filter(r => {
     if (state.market !== 'ALL' && (r.market || 'CN') !== state.market) return false;
-    if (state.regime !== 'ALL' && r.regime_status !== state.regime) return false;
+    if (state.regime !== 'ALL' && !state.regime.startsWith('Q:') && r.regime_status !== state.regime) return false;
     if (state.etfCat !== 'ALL' && r.category !== state.etfCat) return false;
     if (q) {
       const hay = [r.market, r.ticker, r.name, r.track_index, r.category_label, ...(r.tags||[]), ...(r.reasons||[])].join(' ').toLowerCase();
@@ -380,6 +386,11 @@ function render() {
 function toggleRow(key) { state.openKey = (state.openKey === key ? null : key); render(); }
 function setTab(tab) {
   state.tab = tab; state.openKey = null;
+  if (tab === 'etf' && state.regime.startsWith('Q:')) {
+    state.regime = 'ALL';
+    const sel = document.getElementById('f-regime');
+    if (sel) sel.value = 'ALL';
+  }
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   render();
 }
@@ -491,7 +502,7 @@ def render_radar_html(output: RadarOutput) -> str:
     </div>
     <div class="filters">
       <select id="f-market"><option value="ALL">全部市场</option><option value="CN">仅 A 股</option><option value="US">仅美股</option></select>
-      <select id="f-regime"><option value="ALL">全部象限/形态</option><option value="Q:⭐ 优先建仓">⭐ 优先建仓</option><option value="Q:⏳ 优质等回踩">⏳ 优质等回踩</option><option value="Q:👀 优质等右侧">👀 优质等右侧</option><option value="ALLOW_BULL">🟢 右侧确认</option><option value="OVERHEAT">🟠 右侧过热</option><option value="WATCH_LEFT">🟡 左侧观察</option></select>
+      <select id="f-regime"><option value="ALL">全部象限/形态</option><option value="Q:⭐ 优先建仓">⭐ 优先建仓</option><option value="Q:🟡 右侧警示复核">🟡 右侧警示复核</option><option value="Q:⏳ 优质等回踩">⏳ 优质等回踩</option><option value="Q:👀 优质等右侧">👀 优质等右侧</option><option value="ALLOW_BULL">🟢 右侧确认</option><option value="OVERHEAT">🟠 右侧过热</option><option value="WATCH_LEFT">🟡 左侧观察</option></select>
       <select id="f-bucket"><option value="ALL">全部行业模型</option><option value="core">非周期</option><option value="bank">银行(PB-ROE)</option><option value="insurance">保险</option><option value="fin_other">多元金融</option><option value="cyclical">强周期</option><option value="reit">REIT(P/FFO)</option></select>
       <select id="f-event"><option value="ALL">全部事件状态</option><option value="CLEAR">🛡️ 事件清白</option><option value="YELLOW">🟡 事件警示</option><option value="RED">🔴 事件红牌</option></select>
       <select id="f-audit"><option value="ALL">全部覆盖</option><option value="DEEP">仅已深检</option><option value="FAST">仅轻量快照</option></select>
@@ -531,7 +542,7 @@ def render_radar_html(output: RadarOutput) -> str:
 
 _CSV_HEADERS = [
     "市场", "代码", "名称", "行业", "赛道分类", "独立估值模型", "通过赛道", "策略象限", "铁律62状态",
-    "事件排雷状态", "事件排雷明细",
+    "事件排雷状态", "事件核验来源", "事件排雷明细",
     "是否深检", "数据覆盖度",
     "现价", "市值(亿CNY/十亿USD)", "有效PE", "PE_TTM", "正常化或扣非PE", "预测PE(NTM)", "一致预期EPS增速%", "覆盖机构数",
     "相对行业PE%", "PE对比基准", "PB", "5年PB分位%", "PB-ROE合理PB", "PB-ROE折溢价%",
@@ -556,9 +567,11 @@ def _row_to_csv(r: EvaluationRow, track_label: str) -> list[object]:
     )
     f_str = f"{r.f_score}/{r.f_score_max}" if (r.f_score is not None and r.f_score_max) else ""
     pe_bench = "同行业中位数" if r.is_sector_peer else "全市场兜底"
+    ev_cn = {"CLEAR": "清白", "YELLOW": "警示", "RED": "红牌", "UNCHECKED": "未核"}.get(r.event_status, r.event_status)
+    ev_src = f"{'+'.join(r.event_sources)}({r.event_checked_count}条)" if r.event_sources else ""
     return [
         r.market, r.ticker, r.name, r.sector, r.sector_bucket, r.valuation_model, track_label, r.action_quadrant, r.regime_label,
-        r.event_status, "；".join(r.event_flags),
+        ev_cn, ev_src, "；".join(r.event_flags),
         "是" if r.deep_audited else "否", r.data_coverage,
         r.price, r.market_cap_b, r.pe_effective, r.pe_ttm, r.pe_norm, r.pe_fwd, r.fwd_eps_growth_pct, r.analyst_count,
         r.vs_sector_pe_pct, pe_bench, r.pb, r.pb_pct_5y, r.fair_pb, r.pb_roe_discount_pct,

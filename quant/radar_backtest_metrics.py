@@ -3,14 +3,14 @@
 # usage: from quant.radar_backtest_metrics import simulate_portfolio, summarize_backtest, compute_is_oos_split   （库；由 quant/radar_backtest.py 调用）
 """机构级双市场回测统计与每日净值模拟引擎（纯函数，零网络 IO）。
 
-严格实现 7 项机构回测标准：
-1. 逐日盯市净值（含费前 Gross 与扣费 Net 双曲线）；
-2. 分自然年收益表（策略费前/费后、基准收益、年化超额 Alpha、年度最大回撤、平均持股数）；
-3. 相对沪深 300 / 标普 500 的超额收益（CAGR Alpha、IR、Sharpe、Sortino、Calmar）；
-4. 最大回撤与精确恢复时间（峰值日、谷底日、创新高恢复日、交易日/自然日恢复天数或「未恢复」）；
-5. 调仓期胜率、超额胜率、个股持仓胜率、盈亏比（均盈/均亏）、年化单边换手率与真实交易成本拖累；
-6. 退市/价格中断强制残值折损（默认 `-30%` 惩罚，绝不静默丢弃持仓）；
-7. 样本内（IS）vs 样本外（OOS）锁参拆分与自动过拟合衰减告警（OOS 衰减 >40% 亮红灯）。
+严格实现 7 项机构回测标准（含零未来函数成交与真实选股超额拆解）：
+1. 逐日盯市净值（费前 Gross / 费后 Net，默认 T+1 收盘成交杜绝同收盘信号同收盘成交）；
+2. 分自然年收益表（含残年标注、基准、净超额 Alpha、年度 MDD、均持股）；
+3. 相对全收益指数与样本池等权基准的真实超额 Alpha、IR、Sharpe、目标下行偏差 Sortino、Calmar；
+4. 最大回撤与精确恢复时间（峰值日、谷底日、创新高恢复日、交易日/自然日恢复天数）；
+5. 调仓期胜率、超额胜率、个股持仓胜率、盈亏比、含现金腿单边换手率与真实交易成本拖累；
+6. 严格因果退市/长期停牌残值折损（仅凭截至当日的价格缺失窗口判定，绝不偷看回测终点）+ 陈旧价拒买门控；
+7. 样本内（IS）vs 样本外（OOS）锁参拆分（锚定跨年首日前收盘，零首日收益丢失）与实事求是的红/黄/绿三色结论。
 """
 from __future__ import annotations
 
@@ -85,8 +85,12 @@ def _annualized_return_pct(s: pd.Series) -> float:
 
 
 def _risk_ratios(
-    net_eq: pd.Series, bench_eq: pd.Series, rf_annual_pct: float = 2.0
+    net_eq: pd.Series,
+    bench_eq: pd.Series,
+    rf_annual_pct: float = 2.0,
+    trading_days_per_year: float = 252.0,
 ) -> dict[str, float]:
+    """计算年化波动、Sharpe、目标下行偏差 Sortino 与信息比率 IR（按市场实际年交易日年化）。"""
     n_ret = net_eq.pct_change().dropna()
     b_ret = bench_eq.reindex(net_eq.index).ffill().pct_change().dropna()
     common = n_ret.index.intersection(b_ret.index)
@@ -94,16 +98,18 @@ def _risk_ratios(
         return {"sharpe": 0.0, "sortino": 0.0, "info_ratio": 0.0, "vol_pct": 0.0}
     nr = n_ret.loc[common]
     br = b_ret.loc[common]
-    rf_d = (rf_annual_pct / 100.0) / 252.0
+    ann = float(trading_days_per_year)
+    rf_d = (rf_annual_pct / 100.0) / ann
     ex = nr - rf_d
-    vol = float(nr.std(ddof=1)) * math.sqrt(252.0)
-    sharpe = (float(ex.mean()) * 252.0 / vol) if vol > 1e-9 else 0.0
-    down = ex[ex < 0]
-    d_vol = float(down.std(ddof=1)) * math.sqrt(252.0) if len(down) >= 5 else vol
-    sortino = (float(ex.mean()) * 252.0 / d_vol) if d_vol > 1e-9 else 0.0
+    vol = float(nr.std(ddof=1)) * math.sqrt(ann)
+    sharpe = (float(ex.mean()) * ann / vol) if vol > 1e-9 else 0.0
+    # 标准目标下行偏差（Target Downside Deviation）：全样本 sqrt(mean(min(ex, 0)^2)) * sqrt(ann)
+    down_sq = np.minimum(ex.to_numpy(dtype=float), 0.0) ** 2
+    d_vol = math.sqrt(float(np.mean(down_sq))) * math.sqrt(ann)
+    sortino = (float(ex.mean()) * ann / d_vol) if d_vol > 1e-9 else 0.0
     active = nr - br
-    te = float(active.std(ddof=1)) * math.sqrt(252.0)
-    ir = (float(active.mean()) * 252.0 / te) if te > 1e-9 else 0.0
+    te = float(active.std(ddof=1)) * math.sqrt(ann)
+    ir = (float(active.mean()) * ann / te) if te > 1e-9 else 0.0
     return {
         "sharpe": round(sharpe, 2),
         "sortino": round(sortino, 2),
@@ -118,7 +124,7 @@ def compute_calendar_year_table(
     bench_eq: pd.Series,
     period_records: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """逐自然年拆解收益、基准、净超额 Alpha、年度最大回撤与平均持股数（纯函数）。"""
+    """逐自然年拆解收益、基准、净超额 Alpha、年度最大回撤、残年标记与平均持股数（纯函数）。"""
     if net_eq.empty:
         return []
     b_aligned = bench_eq.reindex(net_eq.index).ffill()
@@ -131,7 +137,6 @@ def compute_calendar_year_table(
         sub_b = b_aligned.loc[mask]
         if len(sub_n) < 5:
             continue
-        # 以年初前最后一个交易日收盘作年度起点，保证年度收益连乘等于总收益
         prev_idx = net_eq.index[net_eq.index < sub_n.index[0]]
         g0 = float(gross_eq.loc[prev_idx[-1]]) if len(prev_idx) else float(sub_g.iloc[0])
         n0 = float(net_eq.loc[prev_idx[-1]]) if len(prev_idx) else float(sub_n.iloc[0])
@@ -142,8 +147,14 @@ def compute_calendar_year_table(
         yr_mdd = compute_mdd_and_recovery(sub_n)["max_drawdown_pct"]
         yr_periods = [p for p in period_records if str(p.get("start_date", ""))[:4] == str(yr)]
         avg_h = round(sum(p["n_holdings"] for p in yr_periods) / len(yr_periods), 1) if yr_periods else 0.0
+        first_d = pd.Timestamp(sub_n.index[0])
+        last_d = pd.Timestamp(sub_n.index[-1])
+        is_partial = (not len(prev_idx) and (first_d.month > 1 or first_d.day > 10)) or (len(sub_n) < 200)
         rows.append({
             "year": yr,
+            "is_partial_year": is_partial,
+            "start_date": first_d.strftime("%Y-%m-%d"),
+            "end_date": last_d.strftime("%Y-%m-%d"),
             "gross_ret_pct": round(g_ret, 2),
             "net_ret_pct": round(n_ret, 2),
             "bench_ret_pct": round(b_ret, 2),
@@ -162,6 +173,7 @@ def summarize_backtest(
     trade_returns: list[float],
     *,
     rf_annual_pct: float = 2.0,
+    trading_days_per_year: float = 252.0,
 ) -> dict[str, Any]:
     """汇总全部机构级绩效指标（收益/Alpha/回撤恢复/胜率/盈亏比/换手率/成本拖累）。"""
     if len(net_eq) < 2:
@@ -175,7 +187,9 @@ def summarize_backtest(
     cagr_b = _annualized_return_pct(b_al)
     mdd_n = compute_mdd_and_recovery(net_eq)
     mdd_b = compute_mdd_and_recovery(b_al)
-    ratios = _risk_ratios(net_eq, b_al, rf_annual_pct=rf_annual_pct)
+    ratios = _risk_ratios(
+        net_eq, b_al, rf_annual_pct=rf_annual_pct, trading_days_per_year=trading_days_per_year
+    )
     calmar = round(cagr_n / abs(mdd_n["max_drawdown_pct"]), 2) if mdd_n["max_drawdown_pct"] < -0.1 else 0.0
 
     days = max((pd.Timestamp(net_eq.index[-1]) - pd.Timestamp(net_eq.index[0])).days, 1)
@@ -226,6 +240,17 @@ def summarize_backtest(
     }
 
 
+def _anchor_oos_series(s: pd.Series, sp: pd.Timestamp) -> pd.Series:
+    """锚定 OOS 起点到 `sp` 前最后一个交易日收盘（与年度表同口径，杜绝丢失跨年首交易日收益）。"""
+    post = s[s.index >= sp]
+    if post.empty:
+        return post
+    prev = s[s.index < sp]
+    if prev.empty:
+        return post
+    return pd.concat([prev.iloc[[-1]], post])
+
+
 def compute_is_oos_split(
     gross_eq: pd.Series,
     net_eq: pd.Series,
@@ -235,38 +260,67 @@ def compute_is_oos_split(
     *,
     split_date: str = "2023-01-01",
     rf_annual_pct: float = 2.0,
+    trading_days_per_year: float = 252.0,
 ) -> dict[str, Any]:
-    """样本内（IS < split_date）vs 样本外（OOS >= split_date）锁参检验与过拟合衰减告警。"""
+    """样本内（IS < split_date）vs 样本外（OOS >= split_date）锁参检验与实事求是的红/黄/绿三色结论。"""
     sp = pd.Timestamp(split_date)
     g_is, n_is = gross_eq[gross_eq.index < sp], net_eq[net_eq.index < sp]
-    g_oos, n_oos = gross_eq[gross_eq.index >= sp], net_eq[net_eq.index >= sp]
-    p_is = [p for p in period_records if pd.Timestamp(p["start_date"]) < sp]
-    p_oos = [p for p in period_records if pd.Timestamp(p["start_date"]) >= sp]
-    t_is = [t["ret_pct"] for t in trade_records if pd.Timestamp(t["start_date"]) < sp]
-    t_oos = [t["ret_pct"] for t in trade_records if pd.Timestamp(t["start_date"]) >= sp]
+    g_oos, n_oos = _anchor_oos_series(gross_eq, sp), _anchor_oos_series(net_eq, sp)
+    p_is = [p for p in period_records if pd.Timestamp(p["end_date"]) < sp]
+    p_oos = [p for p in period_records if pd.Timestamp(p["end_date"]) >= sp]
+    t_is = [t["ret_pct"] for t in trade_records if pd.Timestamp(t["end_date"]) < sp]
+    t_oos = [t["ret_pct"] for t in trade_records if pd.Timestamp(t["end_date"]) >= sp]
 
-    is_sum = summarize_backtest(g_is, n_is, bench_eq, p_is, t_is, rf_annual_pct=rf_annual_pct)
-    oos_sum = summarize_backtest(g_oos, n_oos, bench_eq, p_oos, t_oos, rf_annual_pct=rf_annual_pct)
+    is_sum = summarize_backtest(
+        g_is, n_is, bench_eq, p_is, t_is,
+        rf_annual_pct=rf_annual_pct, trading_days_per_year=trading_days_per_year,
+    )
+    oos_sum = summarize_backtest(
+        g_oos, n_oos, bench_eq, p_oos, t_oos,
+        rf_annual_pct=rf_annual_pct, trading_days_per_year=trading_days_per_year,
+    )
+    full_mdd = compute_mdd_and_recovery(net_eq)["max_drawdown_pct"]
+    full_bmdd = compute_mdd_and_recovery(bench_eq.reindex(net_eq.index).ffill())["max_drawdown_pct"]
 
     is_sh, oos_sh = is_sum.get("sharpe", 0.0), oos_sum.get("sharpe", 0.0)
     is_al, oos_al = is_sum.get("annual_alpha_pct", 0.0), oos_sum.get("annual_alpha_pct", 0.0)
     sh_ret = round(oos_sh / is_sh, 2) if is_sh > 0.1 else None
     overfit = False
-    note = "样本外表现稳健（锁参未见显著衰减）"
+    verdict_level = "green"
+    note = "样本外表现稳健（锁参未见显著衰减，且样本外维持正超额）"
+
     if is_sh > 0.2 and oos_sh < is_sh * 0.60:
         overfit = True
+        verdict_level = "red"
         note = f"样本外夏普衰减超 40%（IS {is_sh:.2f} → OOS {oos_sh:.2f}），存在过拟合或风格切换风险"
     elif is_al > 1.0 and oos_al < 0.0:
         overfit = True
+        verdict_level = "red"
         note = f"样本外年化超额转负（IS {is_al:+.2f}% → OOS {oos_al:+.2f}%），须警惕风格周期失效"
     elif oos_al < 0.0 and is_al <= 0.0:
-        note = f"样本内外均未稳定跑赢基准（IS {is_al:+.2f}% / OOS {oos_al:+.2f}%），策略核心价值在回撤控制与排雷"
+        if full_mdd > full_bmdd + 3.0:
+            verdict_level = "amber"
+            note = (
+                f"样本内外均未跑赢基准（IS {is_al:+.2f}% / OOS {oos_al:+.2f}%），"
+                f"但全样本最大回撤优于基准 {full_mdd - full_bmdd:+.1f}pp，仅体现回撤防御"
+            )
+        else:
+            overfit = True
+            verdict_level = "red"
+            note = (
+                f"样本内外均跑输基准且回撤未见优势（IS Alpha {is_al:+.2f}% / OOS Alpha {oos_al:+.2f}%，"
+                f"全样本 MDD {full_mdd:.1f}% vs 基准 {full_bmdd:.1f}%），该市场需警惕策略失效"
+            )
+    elif oos_al <= 0.0:
+        verdict_level = "amber"
+        note = f"样本外超额偏弱（IS {is_al:+.2f}% / OOS {oos_al:+.2f}%），建议结合样本池等权超额审慎评估"
     return {
         "split_date": split_date,
         "in_sample": is_sum,
         "out_of_sample": oos_sum,
         "oos_sharpe_retention": sh_ret,
         "overfit_warning": overfit,
+        "verdict_level": verdict_level,
         "overfit_note": note,
     }
 
@@ -287,9 +341,8 @@ def _compute_drifted_weights(
 
 
 def _step_holding_period(
-    t0: pd.Timestamp,
+    t_exec: pd.Timestamp,
     sub_days: pd.Index,
-    final_end: pd.Timestamp,
     target_w: dict[str, float],
     target_cash: float,
     p0_map: dict[str, float],
@@ -302,30 +355,38 @@ def _step_holding_period(
     daily_n: dict[pd.Timestamp, float],
     delist_events: list[dict[str, Any]],
 ) -> dict[str, float]:
-    """逐日盯市一个调仓持有期，检测期中退市并施以保守残值折损（纯函数）。"""
+    """逐日盯市一个调仓持有期；严格因果检测连续 >=15 个交易日无报价（停牌/退市），绝不偷看回测终点。"""
     period_mults: dict[str, float] = {}
     valid_chosen = list(target_w)
-    last_price_date = {
-        tk: adj_prices[tk].dropna().index[-1]
-        for tk in valid_chosen
-        if not adj_prices[tk].dropna().empty
-    }
-    tk_series = {tk: adj_prices[tk].reindex(sub_days).ffill() for tk in valid_chosen}
+    raw_sub = {tk: adj_prices[tk].reindex(sub_days) for tk in valid_chosen}
+    ff_sub = {tk: raw_sub[tk].ffill() for tk in valid_chosen}
+    nan_streak = dict.fromkeys(valid_chosen, 0)
+    last_seen = dict.fromkeys(valid_chosen, t_exec)
     delisted_in_p: set[str] = set()
 
     for step_i, day in enumerate(sub_days[1:], start=1):
         eq_val = 0.0
         for tk, w in target_w.items():
-            px = float(tk_series[tk].loc[day]) if pd.notna(tk_series[tk].loc[day]) else p0_map[tk]
+            raw_v = raw_sub[tk].loc[day]
+            if pd.notna(raw_v) and float(raw_v) > 0:
+                nan_streak[tk] = 0
+                last_seen[tk] = pd.Timestamp(day)
+                px = float(raw_v)
+            else:
+                nan_streak[tk] += 1
+                ff_v = ff_sub[tk].loc[day]
+                px = float(ff_v) if pd.notna(ff_v) else p0_map[tk]
             mult = px / p0_map[tk]
-            lp = last_price_date.get(tk)
-            if lp is not None and day > lp and (final_end - lp).days > 20:
+            # 严格因果：截至当日连续 >=15 个交易日缺失报价（或超 25 自然日无成交），施加退市/长期停牌残值折损
+            if tk in delisted_in_p or (
+                nan_streak[tk] >= 15 and (pd.Timestamp(day) - last_seen[tk]).days >= 20
+            ):
                 mult *= (1.0 - delist_haircut_pct / 100.0)
                 if tk not in delisted_in_p:
                     delisted_in_p.add(tk)
                     delist_events.append({
-                        "ticker": tk, "period": t0.strftime("%Y-%m-%d"),
-                        "last_trade": lp.strftime("%Y-%m-%d"), "haircut_pct": delist_haircut_pct,
+                        "ticker": tk, "period": t_exec.strftime("%Y-%m-%d"),
+                        "last_trade": last_seen[tk].strftime("%Y-%m-%d"), "haircut_pct": delist_haircut_pct,
                     })
             eq_val += w * mult
             if step_i == len(sub_days) - 1:
@@ -338,30 +399,47 @@ def _step_holding_period(
 
 
 def _align_rebalance_days(
-    rebalance_dates: list[pd.Timestamp], all_days: pd.Index
-) -> list[pd.Timestamp]:
-    valid: list[pd.Timestamp] = []
+    rebalance_dates: list[pd.Timestamp],
+    all_days: pd.Index,
+    exec_delay_days: int = 1,
+) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """将理论调仓日映射为 `(信号日 t_sig, 成交日 t_exec)` 对（默认 `exec_delay_days=1` 即 T+1 收盘成交）。"""
+    valid: list[tuple[pd.Timestamp, pd.Timestamp]] = []
+    delay = max(0, int(exec_delay_days))
     for rd in sorted(rebalance_dates):
-        pos = all_days.searchsorted(rd)
-        if pos < len(all_days):
-            td = pd.Timestamp(all_days[pos])
-            if not valid or td > valid[-1]:
-                valid.append(td)
+        pos = int(all_days.searchsorted(rd))
+        exec_pos = pos + delay
+        if exec_pos < len(all_days):
+            t_sig = pd.Timestamp(all_days[pos])
+            t_exec = pd.Timestamp(all_days[exec_pos])
+            if not valid or t_exec > valid[-1][1]:
+                valid.append((t_sig, t_exec))
     return valid
 
 
 def _resolve_target_weights(
-    chosen: list[str], adj_prices: pd.DataFrame, t0: pd.Timestamp, min_slots: int
+    chosen: list[str],
+    adj_prices: pd.DataFrame,
+    t_exec: pd.Timestamp,
+    min_slots: int,
+    max_stale_days: int = 10,
 ) -> tuple[list[str], dict[str, float], dict[str, float], float]:
+    """按成交日解析目标权重，拒绝买入价格陈旧超过 `max_stale_days` 自然日的停牌/已退市标的。"""
     valid_chosen: list[str] = []
     p0_map: dict[str, float] = {}
     for tk in chosen:
         if tk not in adj_prices.columns:
             continue
-        s_tk = adj_prices[tk].loc[:t0].dropna()
-        if not s_tk.empty and float(s_tk.iloc[-1]) > 0:
+        s_tk = adj_prices[tk].loc[:t_exec].dropna()
+        if s_tk.empty:
+            continue
+        last_dt = pd.Timestamp(s_tk.index[-1])
+        if (t_exec - last_dt).days > max_stale_days:
+            continue  # 停牌或已退市陈旧价，严禁按历史旧价假成交
+        px = float(s_tk.iloc[-1])
+        if px > 0:
             valid_chosen.append(tk)
-            p0_map[tk] = float(s_tk.iloc[-1])
+            p0_map[tk] = px
     denom = max(min_slots, len(valid_chosen))
     target_w = dict.fromkeys(valid_chosen, 1.0 / denom) if valid_chosen else {}
     target_cash = max(0.0, 1.0 - sum(target_w.values()))
@@ -380,19 +458,22 @@ def simulate_portfolio(
     delist_haircut_pct: float = 30.0,
     cash_annual_yield_pct: float = 0.0,
     rf_annual_pct: float = 2.0,
+    trading_days_per_year: float = 252.0,
+    exec_delay_days: int = 1,
     split_date: str = "2023-01-01",
 ) -> dict[str, Any]:
-    """纯函数：逐日盯市多期组合回测（支持费前/费后双曲线、真实漂移换手、退市残值折损、IS/OOS 拆分）。"""
+    """纯函数：逐日盯市多期组合回测（支持 T+1 成交、费前/费后双曲线、含现金腿真实换手、因果退市折损与 IS/OOS 拆分）。"""
     b_clean = bench_prices.dropna().sort_index()
     if b_clean.empty or len(rebalance_dates) < 2:
         return {"error": "价格序列或调仓日不足"}
     all_days = b_clean.index
-    valid_rebs = _align_rebalance_days(rebalance_dates, all_days)
-    if len(valid_rebs) < 2:
+    valid_pairs = _align_rebalance_days(rebalance_dates, all_days, exec_delay_days=exec_delay_days)
+    if len(valid_pairs) < 2:
         return {"error": "有效交易调仓日不足"}
 
-    daily_g: dict[pd.Timestamp, float] = {valid_rebs[0]: 1.0}
-    daily_n: dict[pd.Timestamp, float] = {valid_rebs[0]: 1.0}
+    first_exec = valid_pairs[0][1]
+    daily_g: dict[pd.Timestamp, float] = {first_exec: 1.0}
+    daily_n: dict[pd.Timestamp, float] = {first_exec: 1.0}
     nav_g, nav_n, prev_cash = 1.0, 1.0, 1.0
     prev_w: dict[str, float] = {}
     period_records: list[dict[str, Any]] = []
@@ -400,30 +481,31 @@ def simulate_portfolio(
     delist_events: list[dict[str, Any]] = []
 
     cost_rate = cost_bps_one_way / 10000.0
-    daily_cash_r = (cash_annual_yield_pct / 100.0) / 252.0
+    daily_cash_r = (cash_annual_yield_pct / 100.0) / float(trading_days_per_year)
     final_end = pd.Timestamp(all_days[-1])
-    bounds = [*valid_rebs, final_end]
+    exec_bounds = [p[1] for p in valid_pairs] + [final_end]
 
-    for idx in range(len(valid_rebs)):
-        t0, t1 = bounds[idx], bounds[idx + 1]
-        if t1 <= t0:
+    for idx, (t_sig, t_exec) in enumerate(valid_pairs):
+        t1 = exec_bounds[idx + 1]
+        if t1 <= t_exec:
             continue
-        sub_days = all_days[(all_days >= t0) & (all_days <= t1)]
+        sub_days = all_days[(all_days >= t_exec) & (all_days <= t1)]
         if len(sub_days) < 2:
             continue
 
         valid_chosen, p0_map, target_w, target_cash = _resolve_target_weights(
-            select_fn(t0)[:max_holdings], adj_prices, t0, min_slots
+            select_fn(t_sig)[:max_holdings], adj_prices, t_exec, min_slots
         )
         traded_notional = sum(abs(target_w.get(tk, 0.0) - prev_w.get(tk, 0.0)) for tk in (set(prev_w) | set(target_w)))
-        one_way_turn = traded_notional / 2.0
+        # 含现金腿单边换手：100% 股票→100% 现金计为 100% 单边换手（而非 50%），佣金仍仅按股票成交额计提
+        one_way_turn = (traded_notional + abs(target_cash - prev_cash)) / 2.0
         cost_drag = traded_notional * cost_rate
         prev_nav_n = nav_n
         start_g, start_n = nav_g, prev_nav_n * (1.0 - cost_drag)
-        b0, b1 = float(b_clean.loc[t0]), float(b_clean.loc[sub_days[-1]])
+        b0, b1 = float(b_clean.loc[t_exec]), float(b_clean.loc[sub_days[-1]])
 
         period_mults = _step_holding_period(
-            t0, sub_days, final_end, target_w, target_cash, p0_map, adj_prices,
+            t_exec, sub_days, target_w, target_cash, p0_map, adj_prices,
             start_g, start_n, daily_cash_r, delist_haircut_pct, daily_g, daily_n, delist_events,
         )
         nav_g, nav_n = daily_g[sub_days[-1]], daily_n[sub_days[-1]]
@@ -431,11 +513,12 @@ def simulate_portfolio(
             target_w, target_cash, period_mults, (1.0 + daily_cash_r) ** (len(sub_days) - 1)
         )
         end_s = sub_days[-1].strftime("%Y-%m-%d")
-        t0_s = t0.strftime("%Y-%m-%d")
+        t_exec_s = t_exec.strftime("%Y-%m-%d")
         for tk, mult in period_mults.items():
-            trade_records.append({"start_date": t0_s, "end_date": end_s, "ticker": tk, "ret_pct": round((mult - 1.0) * 100.0, 2)})
+            trade_records.append({"start_date": t_exec_s, "end_date": end_s, "ticker": tk, "ret_pct": round((mult - 1.0) * 100.0, 2)})
         period_records.append({
-            "start_date": t0_s, "end_date": end_s, "n_holdings": len(valid_chosen),
+            "signal_date": t_sig.strftime("%Y-%m-%d"),
+            "start_date": t_exec_s, "end_date": end_s, "n_holdings": len(valid_chosen),
             "tickers": valid_chosen, "cash_weight_pct": round(target_cash * 100.0, 1),
             "turnover_one_way": round(one_way_turn, 4), "cost_drag_pct": round(cost_drag * 100.0, 3),
             "gross_ret_pct": round((nav_g / start_g - 1.0) * 100.0, 2),
@@ -448,8 +531,15 @@ def simulate_portfolio(
     b_norm = b_sub / float(b_sub.iloc[0])
     return {
         "gross_equity": g_ser, "net_equity": n_ser, "bench_equity": b_norm,
-        "summary": summarize_backtest(g_ser, n_ser, b_norm, period_records, [t["ret_pct"] for t in trade_records], rf_annual_pct=rf_annual_pct),
+        "summary": summarize_backtest(
+            g_ser, n_ser, b_norm, period_records, [t["ret_pct"] for t in trade_records],
+            rf_annual_pct=rf_annual_pct, trading_days_per_year=trading_days_per_year,
+        ),
         "annual": compute_calendar_year_table(g_ser, n_ser, b_norm, period_records),
-        "is_oos": compute_is_oos_split(g_ser, n_ser, b_norm, period_records, trade_records, split_date=split_date, rf_annual_pct=rf_annual_pct),
+        "is_oos": compute_is_oos_split(
+            g_ser, n_ser, b_norm, period_records, trade_records,
+            split_date=split_date, rf_annual_pct=rf_annual_pct,
+            trading_days_per_year=trading_days_per_year,
+        ),
         "periods": period_records, "trades": trade_records, "delist_events": delist_events,
     }

@@ -121,8 +121,9 @@ class TestIndependentSectorModels:
         rej = {r.ticker: "；".join(r.value_reasons) for r in out.rejected_rows}
         assert "600036.SS" in val
         b = val["600036.SS"]
-        assert b.valuation_model == "bank" and b.fair_pb is not None and b.pb_roe_discount_pct is not None and b.pb_roe_discount_pct < -40.0
-        assert any("PB-ROE折价" in t for t in b.attribution_tags)
+        assert b.valuation_model == "bank" and b.fair_pb is not None and 1.1 <= b.fair_pb <= 1.8
+        assert b.pb_roe_discount_pct is not None and -40.0 <= b.pb_roe_discount_pct <= -15.0
+        assert any("理论PB折价" in t for t in b.attribution_tags)
         assert "OVERBK" not in val and "银行PB高于PB-ROE合理值" in rej["OVERBK"]
 
     def test_insurance_model_solvency_loss_ratio_and_zero_bank_npl_confusion(self):
@@ -296,5 +297,48 @@ class TestEventRedFlagLayerAndDecoupledScoring:
                 "setTab('value'); toggleRow('CN:600036.SS'); setTab('rejected'); setTab('pending'); setTab('etf');"
                 "if(!els['tbody'].innerHTML) throw new Error('empty tbody');"
             )
-            res = subprocess.run(["node", "-e", harness], text=True, capture_output=True)
+            res = subprocess.run(["node"], input=harness, text=True, encoding="utf-8", capture_output=True)
             assert res.returncode == 0, res.stderr
+
+    def test_pro_audit_regressions_nonbank_life_ins_yellow_quad_nbix_neu_adr_and_rounding(self, tmp_path):
+        """审计全量回归：非银行金融不误归银行、缺失分析师数降级警示、寿险/财险分轨、YELLOW禁标优先建仓、GARP微跌不归零、ADR跨币种/ADS折算、舍入零矛盾。"""
+        from quant import value_radar_data as vdata
+
+        # 1) 「非银行金融」归 fin_other 且行业名归一化为「非银金融」，不再被 "银行" 子串误归 bank
+        assert vmod.classify_valuation_model("非银行金融", "证券", "华安证券", "financial", "600909.SS") == "fin_other"
+        assert vmod.classify_valuation_model("非银行金融", "多元金融", "江苏金租", "financial", "600901.SS") == "fin_other"
+        assert vmod.classify_valuation_model("银行", "股份制银行", "平安银行", "financial", "000001.SZ") == "bank"
+        assert vmod.normalize_cn_sector_name("非银行金融") == "非银金融"
+
+        # 2) 前瞻断崖缺失机构覆盖数（如 NEU）降级软警示而非硬拦
+        neu = _base_us(ticker="NEU", pe_ttm=14.1, pe_norm=14.1, pe_fwd=26.9, analyst_count=None)
+        # 3) GARP 单季净利微跌(-3.9%，如 NBIX) 不发 PEG合理，但按65折保留成长分（不再归零掉到29分）
+        nbix = _base_us(ticker="NBIX", pe_ttm=22.0, pe_norm=22.0, pe_fwd=14.0, rev_cagr3_pct=24.3, ni_cagr3_pct=30.0, ni_yoy_pct=-3.9, fcf_yield_pct=6.0, fcf_ex_sbc_yield_pct=6.0)
+        # 4) 寿险 PRI 不因 27% 赔付率吃满 20 分，与财险 HIG 区分建模
+        pri = _base_us(ticker="PRI", name="Primerica, Inc.", sector="Financial Services", industry="Insurance - Life", pe_ttm=11.0, pe_norm=11.0, pe_fwd=10.5, pb=2.2, roe_pct=22.0, roe_med_5y_pct=18.0, div_yield_pct=2.0, shareholder_yield_pct=8.0, ins_loss_ratio_pct=27.1)
+        # 5) REIT 股息 5.058% vs rf 5.060%（保留2位均为 5.06%）不得出现「5.06%低于5.06%」自相矛盾，且缺 5Y PB 必发警示
+        maa = _base_us(ticker="MAA", sector="Real Estate", industry="REIT - Residential", pe_ttm=26.0, pe_norm=26.0, pe_fwd=None, pb=2.1, pb_pct_5y=None, div_yield_pct=5.058, fcf_yield_pct=6.5, interest_coverage=4.0, share_dilution_3y_pct=0.5, p_ffo=14.0, ffo_yield_pct=7.14, div_to_ffo_pct=70.8)
+        # 6) YELLOW 事件严禁输出「⭐ 优先建仓」，且 CSV 中文化状态并带来源与条数
+        ev_map = {
+            ("US", "NBIX"): vev.EventAudit(status="YELLOW", yellow_flags=("[2026-12-29] 高管异动: 测试",), checked_sources=("sec_8k", "yahoo_rss"), checked_count=7),
+        }
+        out = core.run_radar_funnel([neu, nbix, pri, maa], as_of="2026-12-30", us_rf_yield_pct=5.06, events_map=ev_map)
+        garp = {r.ticker: r for r in out.garp_rows}
+        val = {r.ticker: r for r in out.value_rows}
+        assert "NEU" in garp and any("降级软警示" in w for w in garp["NEU"].warnings)
+        assert "NBIX" in garp and "PEG合理" not in garp["NBIX"].attribution_tags and garp["NBIX"].fundamental_score >= 45.0
+        assert garp["NBIX"].action_quadrant == "🟡 右侧警示复核" and garp["NBIX"].event_checked_count == 7
+        assert "PRI" in val and any("寿险" in t for t in val["PRI"].attribution_tags)
+        assert "MAA" in val and not any("5.06%)低于10Y无风险利率(5.06%)" in w for w in val["MAA"].warnings)
+        assert any("缺5Y_PB分位" in w for w in val["MAA"].warnings)
+
+        csvs = vhtml.export_radar_csvs(out, tmp_path, "pro_reg")
+        txt = csvs["candidates_csv"].read_text(encoding="utf-8-sig")
+        assert "事件核验来源" in txt and "警示" in txt and "sec_8k+yahoo_rss(7条)" in txt
+
+        # 7) ADR PB(含 HSBC 1:5 ADS 即使 fin_fx=1.0) 与静态行业兜底表
+        hsbc = _base_us(ticker="HSBC", pb=6.18, market_cap=180e9, fin_to_usd_fx=1.0)
+        fixed_hsbc = vdata._apply_statement_quality(hsbc, {"latest_equity_raw": 185e9})
+        assert fixed_hsbc.pb == pytest.approx(0.97, abs=0.05)
+        assert vdata._US_ADR_SECTOR_FALLBACK["HSBC"][0] == "Financial Services"
+        assert vdata._US_ADR_SECTOR_FALLBACK["TCOM"][0] == "Consumer Cyclical"

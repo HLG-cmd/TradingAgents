@@ -358,12 +358,18 @@ def _events_cache_path(as_of: str) -> Path:
 def _prune_old_event_caches(keep_name: str) -> None:
     if not CACHE_DIR.is_dir():
         return
-    for f in CACHE_DIR.glob("radar_events_*.json"):
-        if f.name != keep_name:
-            try:
+    import time
+    cutoff = time.time() - 7 * 86400
+    removed = 0
+    for f in sorted(CACHE_DIR.glob("radar_events_*.json")):
+        if f.name == keep_name or removed >= 15:
+            continue
+        try:
+            if f.stat().st_mtime < cutoff:
                 f.unlink()
-            except OSError as exc:
-                log_gap("value_radar_events.prune", exc)
+                removed += 1
+        except OSError as exc:
+            log_gap("value_radar_events.prune", exc)
 
 
 def fetch_events_for_candidates(

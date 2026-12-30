@@ -68,6 +68,7 @@ from quant.value_radar_models import (
     INS_MAX_PE_CN,
     INS_MAX_PE_US,
     classify_valuation_model,
+    normalize_cn_sector_name,
 )
 from quant.value_radar_pro_enrich import (
     enrich_cn_consensus_batch,
@@ -89,9 +90,9 @@ from wb_analysis._verify_earnings_quality import analyze_one as verify_us_earnin
 from wb_analysis._westock import WESTOCK, parse_md_table, run_westock
 
 CACHE_DIR = Path(os.path.expanduser("~")) / ".tradingagents" / "cache"
-RADAR_CACHE_SCHEMA = 11
+RADAR_CACHE_SCHEMA = 12
 STMT_QUALITY_VER = 4
-CN_FIN_CACHE_VER = 4
+CN_FIN_CACHE_VER = 5
 
 # 标普指数外的主流美股上市全球龙头、中概 ADR 与高流动性成长代表（补齐 TSM/ASML/NVO/BABA/PDD 等盲区）
 US_GLOBAL_ADR_EXTRAS: tuple[str, ...] = (
@@ -102,6 +103,37 @@ US_GLOBAL_ADR_EXTRAS: tuple[str, ...] = (
     "ARM", "MRVL", "TEAM", "ZS", "NET", "SNOW", "DDOG", "MDB",
     "SPOT", "SOFI", "HOOD", "TOST", "DUOL", "ONON", "VRT", "TRI",
 )
+_US_ADR_SET = frozenset(US_GLOBAL_ADR_EXTRAS)
+# 全球 ADR / 标普外核心美股静态行业兜底表（防 yfinance 限流缺 sector 时将 HSBC/TCOM 错分入 core）
+_US_ADR_SECTOR_FALLBACK: dict[str, tuple[str, str]] = {
+    "TSM": ("Technology", "Semiconductors"), "ASML": ("Technology", "Semiconductor Equipment & Materials"),
+    "NVO": ("Healthcare", "Drug Manufacturers - General"), "SAP": ("Technology", "Software - Application"),
+    "SONY": ("Technology", "Consumer Electronics"), "TM": ("Consumer Cyclical", "Auto Manufacturers"),
+    "SHOP": ("Technology", "Software - Application"), "MELI": ("Consumer Cyclical", "Internet Retail"),
+    "SE": ("Consumer Cyclical", "Internet Retail"), "NU": ("Financial Services", "Banks - Regional"),
+    "PDD": ("Consumer Cyclical", "Internet Retail"), "BABA": ("Consumer Cyclical", "Internet Retail"),
+    "JD": ("Consumer Cyclical", "Internet Retail"), "BIDU": ("Communication Services", "Internet Content & Information"),
+    "NTES": ("Communication Services", "Electronic Gaming & Multimedia"), "TCOM": ("Consumer Cyclical", "Travel Services"),
+    "BEKE": ("Real Estate", "Real Estate Services"),
+    "BHP": ("Basic Materials", "Other Industrial Metals & Mining"), "RIO": ("Basic Materials", "Other Industrial Metals & Mining"),
+    "VALE": ("Basic Materials", "Other Industrial Metals & Mining"),
+    "UL": ("Consumer Defensive", "Household & Personal Products"), "DEO": ("Consumer Defensive", "Beverages - Wineries & Distilleries"),
+    "SNY": ("Healthcare", "Drug Manufacturers - General"), "AZN": ("Healthcare", "Drug Manufacturers - General"),
+    "GSK": ("Healthcare", "Drug Manufacturers - General"), "NVS": ("Healthcare", "Drug Manufacturers - General"),
+    "SHEL": ("Energy", "Oil & Gas Integrated"), "TTE": ("Energy", "Oil & Gas Integrated"),
+    "BP": ("Energy", "Oil & Gas Integrated"),
+    "HSBC": ("Financial Services", "Banks - Diversified"), "RY": ("Financial Services", "Banks - Diversified"),
+    "TD": ("Financial Services", "Banks - Diversified"), "BN": ("Financial Services", "Asset Management"),
+    "ARM": ("Technology", "Semiconductors"), "MRVL": ("Technology", "Semiconductors"),
+    "TEAM": ("Technology", "Software - Application"), "ZS": ("Technology", "Software - Infrastructure"),
+    "NET": ("Technology", "Software - Infrastructure"), "SNOW": ("Technology", "Software - Application"),
+    "DDOG": ("Technology", "Software - Application"), "MDB": ("Technology", "Software - Infrastructure"),
+    "SPOT": ("Communication Services", "Internet Content & Information"),
+    "SOFI": ("Financial Services", "Credit Services"), "HOOD": ("Financial Services", "Capital Markets"),
+    "TOST": ("Technology", "Software - Infrastructure"), "DUOL": ("Technology", "Software - Application"),
+    "ONON": ("Consumer Cyclical", "Footwear & Accessories"), "VRT": ("Industrials", "Electrical Equipment & Parts"),
+    "TRI": ("Industrials", "Specialty Business Services"),
+}
 
 # Wikipedia GICS 大类名 → yfinance 标准大类名归一化，避免 compute_sector_medians 把同一行业劈成两半
 _GICS_TO_YF_SECTOR: dict[str, str] = {
@@ -169,8 +201,8 @@ def _purge_stale_caches(keep: Path) -> int:
         return 0
     prefix = "_".join(parts[:4]) + "_"
     removed = 0
-    for f in keep.parent.glob(f"{prefix}*.json"):
-        if f.name == keep.name:
+    for f in sorted(keep.parent.glob(f"{prefix}*.json")):
+        if f.name == keep.name or removed >= 15:
             continue
         try:
             f.unlink()
@@ -205,18 +237,15 @@ def _load_cached_with_schema(
 
 
 def _load_same_day_ticker_items(market: str, as_of: str) -> dict[str, StockMetrics]:
-    """跨池复用当日已核验单票缓存（如从 sp500 扩至 sp900_plus 时零重拉已完成的 498 只标普 500）。"""
+    """跨池复用当日已核验单票缓存（仅限当前 schema 版本，防止旧口径脏缓存跨池污染）。"""
     out: dict[str, StockMetrics] = {}
     prefix = f"value_radar_{market.lower()}_"
     for p in CACHE_DIR.glob(f"{prefix}*_{as_of}_*.json"):
-        res = _load_cached_with_schema(p, {RADAR_CACHE_SCHEMA, RADAR_CACHE_SCHEMA - 1})
+        res = _load_cached_with_schema(p, {RADAR_CACHE_SCHEMA})
         if res is None:
             continue
-        items, meta, sch = res
+        items, meta, _sch = res
         if int(meta.get("failed_count") or 0) > 0:
-            continue
-        # A 股若读旧版 schema 8，仅在确认已含银行不良率（即 v4 东财产出）时复用
-        if market.upper() == "CN" and sch < RADAR_CACHE_SCHEMA and not any(x.npl_ratio_pct is not None for x in items):
             continue
         for m in items:
             out.setdefault(m.ticker, m)
@@ -682,7 +711,7 @@ def _fetch_one_us_fast(
     eg = _sfloat(info.get("earningsGrowth"))
     payout = _sfloat(info.get("payoutRatio"))
 
-    gics_sec, gics_ind = (gics_map or {}).get(ticker, ("", ""))
+    gics_sec, gics_ind = (gics_map or {}).get(ticker, _US_ADR_SECTOR_FALLBACK.get(ticker, ("", "")))
     raw_pb = _sfloat(info.get("priceToBook"))
     if fin_fx != 1.0 and raw_pb is not None and raw_pb > 30.0:
         raw_pb = None  # ADR 原股/存托股折算失真（如 TSM 66x / ASML 1190x），留给三表按汇率重算
@@ -690,13 +719,26 @@ def _fetch_one_us_fast(
     pe_fwd_v = _sfloat(info.get("forwardPE"))
     if pe_fwd_v is not None and not (0.5 <= pe_fwd_v <= 500.0):
         pe_fwd_v = None
+    # ADR 跨币种 pe_fwd 错配护栏（防 Yahoo 用 USD 股价 ÷ CNY/JPY 预测 EPS 产出 0.9x~1.5x 脏值）
+    if pe_fwd_v is not None and pe_ttm_v and pe_ttm_v > 0:
+        fx_mismatch = (
+            fin_fx < 0.5
+            and (pe_fwd_v < 3.0 or abs(pe_fwd_v / (pe_ttm_v * fin_fx) - 1.0) <= 0.45)
+        )
+        extreme_drop = (pe_fwd_v / pe_ttm_v < 0.25 and pe_fwd_v < 3.5)
+        if fx_mismatch or extreme_drop:
+            pe_fwd_v = None
     fwd_eps = _sfloat(info.get("forwardEps"))
     trail_eps = _sfloat(info.get("trailingEps"))
     fwd_g: float | None = None
-    if fwd_eps is not None and trail_eps and trail_eps > 0 and fwd_eps > 0:
-        fwd_g = round(max(-95.0, min(300.0, (fwd_eps / trail_eps - 1.0) * 100.0)), 1)
-    elif pe_ttm_v and pe_ttm_v > 0 and pe_fwd_v and pe_fwd_v > 0:
-        fwd_g = round(max(-95.0, min(300.0, (pe_ttm_v / pe_fwd_v - 1.0) * 100.0)), 1)
+    if pe_fwd_v is not None:
+        if fwd_eps is not None and trail_eps and trail_eps > 0 and fwd_eps > 0:
+            # 确认 forwardEps 与 price/pe_fwd 处于同一币种量级（防 CNY EPS vs USD price 虚高 +159%）
+            eps_fx_ok = (price is None or price <= 0) or (0.5 <= (price / fwd_eps) / pe_fwd_v <= 2.0)
+            if eps_fx_ok:
+                fwd_g = round(max(-95.0, min(300.0, (fwd_eps / trail_eps - 1.0) * 100.0)), 1)
+        if fwd_g is None and pe_ttm_v and pe_ttm_v > 0:
+            fwd_g = round(max(-95.0, min(300.0, (pe_ttm_v / pe_fwd_v - 1.0) * 100.0)), 1)
     an_raw = _sfloat(info.get("numberOfAnalystOpinions"))
     analysts_v = int(an_raw) if (an_raw is not None and an_raw > 0) else None
     return StockMetrics(
@@ -756,8 +798,8 @@ def _enrich_one_us_deep(
         eq_ok = bool(eq.get("ok"))
         eq_reasons = tuple(eq.get("reasons") or ())
         eq_warns = tuple(eq.get("warns") or ())
-        # 同口径换算正常化 PE：eq['pe_norm'] 是 FY 市值/年报净利，直接混入 TTM 会把成长股抬高一年增速；
-        # 改用无量纲税率畸变倍率 (pe_norm / pe_rep) 乘以实时 pe_ttm，仅真实税率偏离才修正！
+        fx = m.fin_to_usd_fx if m.fin_to_usd_fx > 0 else 1.0
+        # 同口径换算正常化 PE：优先用无量纲税率倍率与无量纲非经常项占比，彻底免疫 ADR 跨币种失真（如 PDD 1.31x / NTES 1.84x）
         p_norm_cands: list[float] = []
         pe_rep_fy = _sfloat(eq.get("pe_rep"))
         pe_norm_fy = _sfloat(eq.get("pe_norm"))
@@ -768,24 +810,25 @@ def _enrich_one_us_deep(
         gain_src = str(eq.get("gain_src") or "")
         pe_ex_g = _sfloat(eq.get("pe_ex_gain"))
         g_share = _sfloat(eq.get("gain_ni_share"))
-        if gain_src.startswith("TTM") and pe_ex_g and 1.0 <= pe_ex_g <= 1000.0:
-            p_norm_cands.append(pe_ex_g)
-        elif m.pe_ttm and m.pe_ttm > 0 and g_share and 0.05 <= g_share < 0.90:
+        if m.pe_ttm and m.pe_ttm > 0 and g_share is not None and 0.05 <= g_share < 0.90:
             p_norm_cands.append(m.pe_ttm / (1.0 - g_share))
+        elif gain_src.startswith("TTM") and pe_ex_g and pe_ex_g > 0:
+            pe_ex_g_usd = pe_ex_g / fx
+            if 1.0 <= pe_ex_g_usd <= 1000.0:
+                p_norm_cands.append(pe_ex_g_usd)
         p_norm_valid = [v for v in p_norm_cands if 1.0 <= v <= 1000.0]
         if p_norm_valid:
             pe_norm = round(max(p_norm_valid), 2)
         if isinstance(eq.get("sbc_oi"), (int, float)):
             sbc_oi = round(float(eq["sbc_oi"]) * 100.0, 1)
         if isinstance(eq.get("mc_fcf_sbc"), (int, float)):
-            mc_fcf_sbc = round(float(eq["mc_fcf_sbc"]), 1)
+            mc_fcf_sbc = round(float(eq["mc_fcf_sbc"]) / fx, 1)
         mc_ref = _sfloat(eq.get("mc")) or m.market_cap
         eq_fcf = _sfloat(eq.get("fcf"))
         eq_sbc = _sfloat(eq.get("sbc"))
         eq_ocf = _sfloat(eq.get("ocf"))
         eq_ni = _sfloat(eq.get("ni"))
         if eq_fcf is not None and mc_ref and mc_ref > 0:
-            fx = m.fin_to_usd_fx if m.fin_to_usd_fx > 0 else 1.0
             fcf_yield = round((eq_fcf * fx / mc_ref) * 100.0, 2)
             if eq_sbc is not None and eq_sbc > 0:
                 fcf_ex_sbc_y = round(((eq_fcf - eq_sbc) * fx / mc_ref) * 100.0, 2)
@@ -1313,10 +1356,11 @@ def _fetch_one_em_profile(wcode: str) -> dict[str, str] | None:
         if not parts:
             return None
         sector = parts[1] if (parts[0] == "金融" and len(parts) >= 2) else parts[0]
+        sector = normalize_cn_sector_name(sector)
         return {
             "name": str(r.get("SECURITY_NAME_ABBR") or "").strip(),
             "sector": sector,
-            "industry": parts[-1],
+            "industry": normalize_cn_sector_name(parts[-1]),
         }
     except (OSError, ValueError, TypeError) as exc:
         log_gap(f"value_radar.em_profile.{wcode}", exc)
@@ -1335,7 +1379,15 @@ def _batch_westock_profiles(pairs: list[tuple[str, str]]) -> dict[str, dict[str,
         except (OSError, ValueError, TypeError) as exc:
             log_gap("value_radar.cn_profiles_load", exc)
 
-    out: dict[str, dict[str, str]] = {wc: cached[wc] for _, wc in pairs if wc in cached}
+    out: dict[str, dict[str, str]] = {}
+    for _, wc in pairs:
+        if wc in cached:
+            rec_c = dict(cached[wc])
+            if rec_c.get("sector"):
+                rec_c["sector"] = normalize_cn_sector_name(rec_c["sector"])
+            if rec_c.get("industry"):
+                rec_c["industry"] = normalize_cn_sector_name(rec_c["industry"])
+            out[wc] = rec_c
     to_fetch = [wc for _, wc in pairs if wc not in out]
     updated = False
 
@@ -1370,8 +1422,8 @@ def _batch_westock_profiles(pairs: list[tuple[str, str]]) -> dict[str, dict[str,
                         rec = dict(zip(h, r))
                         slim = {
                             "name": rec.get("name", ""),
-                            "sector": rec.get("sector", ""),
-                            "industry": rec.get("industry", ""),
+                            "sector": normalize_cn_sector_name(rec.get("sector", "")),
+                            "industry": normalize_cn_sector_name(rec.get("industry", "")),
                         }
                         out[wc] = slim
                         cached[wc] = slim
@@ -1723,9 +1775,19 @@ def parse_eastmoney_cn_finance(
     de_pct = round(liab / eq_tot * 100.0, 2) if (liab is not None and eq_tot and eq_tot > 0) else None
     ic_v = _sfloat(r0.get("INTSTCOVRATE"))
     int_debt = _sfloat(r0.get("INTEREST_DEBT_RATIO"))
-    npl_v = _sfloat(r0.get("NONPERLOAN"))
-    prov_v = _sfloat(r0.get("BLDKBBL"))
-    car_v = _sfloat(r0.get("NEWCAPITALADER"))
+    # 银行资产质量字段：部分城商行(如江苏/长沙/常熟银行)三季报缺 NEWCAPITALADER，但半年报有披露，回溯近 2 期取最新有效值
+    recent_dates = sorted(by_d, reverse=True)[:2]
+
+    def _recent_pos(col: str) -> float | None:
+        for dk in recent_dates:
+            v = _sfloat(by_d[dk].get(col))
+            if v is not None and v > 0:
+                return v
+        return None
+
+    npl_v = _recent_pos("NONPERLOAN")
+    prov_v = _recent_pos("BLDKBBL")
+    car_v = _recent_pos("NEWCAPITALADER")
     ins_ext = parse_cn_insurer_fields(rows, as_of)
     return {
         "ver": CN_FIN_CACHE_VER,
@@ -2272,10 +2334,18 @@ def _apply_statement_quality(m: StockMetrics, q: dict[str, Any] | None) -> Stock
         bb_y = max(-15.0, min(20.0, float(q["net_buyback_raw"]) * fx / mc * 100.0))
         sh_yield = round((m.div_yield_pct or 0.0) + bb_y, 2)
     pb_val = m.pb
-    if m.market == "US" and fx != 1.0 and pb_val is None and q.get("latest_equity_raw") and mc and mc > 0:
+    if m.market == "US" and q.get("latest_equity_raw") and mc and mc > 0:
         eq_usd = float(q["latest_equity_raw"]) * fx
         if eq_usd > 0:
-            pb_val = round(mc / eq_usd, 2)
+            stmt_pb = round(mc / eq_usd, 2)
+            # ADR（含 fin_fx==1.0 的多股合一存托股如 HSBC 1:5、或 CNY/JPY 财报如 NTES/TM）一律用总市值/净资产(USD)纠偏失真 PB
+            adr_or_fx = fx != 1.0 or (m.ticker in _US_ADR_SET)
+            ratio_bad = (
+                pb_val is not None and pb_val > 0 and stmt_pb > 0
+                and not (0.45 <= pb_val / stmt_pb <= 2.2)
+            )
+            if (adr_or_fx and 0.05 <= stmt_pb <= 150.0) or (pb_val is None and 0.05 <= stmt_pb <= 150.0) or (adr_or_fx and ratio_bad):
+                pb_val = stmt_pb
     sources = list(m.data_sources)
     if "yf_stmt" not in sources and any(q.get(k) is not None for k in ("f_score", "fcf_pos_years_3y", "interest_coverage")):
         sources.append("yf_stmt")

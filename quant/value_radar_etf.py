@@ -283,6 +283,8 @@ def _evaluate_equity_etf(
         and m.pb is not None and 0 < m.pb <= 1.00
         and div is not None and div >= 3.5
     )
+    if pe is not None and pe > 38.0 and (erp is None or erp < 1.5):
+        fails.append(f"A股ETF绝对估值偏高(PE={pe:.1f}x>38x且股债性价比低)")
     if pe_pct is not None and pb_pct is not None and pe_pct >= OVERHEAT_PE_PCT and pb_pct >= OVERHEAT_PB_PCT:
         if abs_deep_val:
             warns.append(
@@ -320,11 +322,11 @@ def _evaluate_equity_etf(
         anchors += 1
         tags.append("实质折价筹码")
     if regime_status == BULL_GATE_ALLOW and low_pct:
-        anchors += 1
+        # 右侧启动仅作标签与排序加分，严禁把同一个 low_pct 重复计成第 2 个独立锚（防高PE软件/科技ETF蒙混过关）
         tags.append("右侧低估启动")
 
     if anchors < 2:
-        fails.append(f"ETF独立配置锚点不足({anchors}<2，低分位与回调合并计1锚)")
+        fails.append(f"ETF独立配置锚点不足({anchors}<2，低分位/回调/右侧启动不重复计锚)")
 
     if m.max_dd_3y_pct is not None and m.max_dd_3y_pct <= -40.0:
         warns.append(f"历史3年回撤较深({m.max_dd_3y_pct:.1f}%)")
@@ -382,26 +384,31 @@ def _evaluate_us_equity_etf(
     anchors = 0
     low_pe = pe is not None and pe <= 19.0
     pos_erp = erp is not None and erp >= 0.8
+    has_val_anchor = low_pe or pos_erp
     if low_pe:
         tags.append("低PE估值")
     if pos_erp:
         tags.append("股债正溢价")
-    if low_pe or pos_erp:
+    if has_val_anchor:
         anchors += 1  # 低PE与正ERP同源，合并计 1 个估值锚
-    if div is not None and div >= 2.5:
+    has_div_anchor = div is not None and div >= 2.5
+    if has_div_anchor:
         anchors += 1
         tags.append("高股息防御")
     if m.drawdown_52w_pct is not None and m.drawdown_52w_pct <= -10.0:
         anchors += 1
         tags.append("回调低吸窗口")
-    if prem is not None and prem <= -1.00:
+    # 防止 Yahoo 滞后 NAV 假折价(-1.1%)叠加回调让高估值 ETF (如 SMH PE=29x) 绕过估值门：无任何基本面估值/股息锚时折价不计独立锚
+    if prem is not None and prem <= -1.00 and (has_val_anchor or has_div_anchor):
         anchors += 1
         tags.append("实质折价筹码")
+    elif prem is not None and prem <= -1.00:
+        tags.append("折价(缺估值锚不计入)")
     if regime_status == BULL_GATE_ALLOW and pos_erp and m.total_fee_pct is not None and m.total_fee_pct <= 0.15:
-        anchors += 1
+        # 仅作标签与排序加分，不再与 pos_erp 重复计锚
         tags.append("右侧低估启动")
     if anchors < 2:
-        fails.append(f"美股ETF独立配置锚点不足({anchors}<2，低PE与ERP合并计1锚，低费率与微幅折价不计独立锚)")
+        fails.append(f"美股ETF独立配置锚点不足({anchors}<2，低PE与ERP合并计1锚，低费率/右侧不重复计锚)")
     elif m.total_fee_pct is not None and m.total_fee_pct <= 0.15:
         tags.append("低费核心")
     if m.max_dd_3y_pct is not None and m.max_dd_3y_pct <= -35.0:
@@ -597,7 +604,8 @@ def _etf_dedup_group(r: EtfEvaluationRow) -> str | None:
         return None
     if r.category == "reit":
         return f"US:reit:{idx}" if idx and idx != "—" else None
-    if tk in ("GLD", "IAU", "GLDM") or "gold" in nm:
+    # 仅实物黄金商品 ETF 归入 US:gold，严禁把黄金矿业股票 ETF (GDX/GDXJ) 与 GLD 合并去重
+    if r.category == "commodity_bond" and (tk in ("GLD", "IAU", "GLDM", "SGOL", "BAR") or ("gold" in nm and "miner" not in nm)):
         return "US:gold"
     if tk in ("TLT", "VGLT", "SPTL"):
         return "US:treasury_long"

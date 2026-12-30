@@ -200,9 +200,12 @@ def enrich_cn_consensus_batch(
         for sc in need_sc:
             raw_cache.setdefault(sc, {})
         try:
-            for old in CACHE_DIR.glob("cn_consensus_*.json"):
-                if old.name != cpath.name:
+            cutoff = time.time() - 7 * 86400
+            removed = 0
+            for old in sorted(CACHE_DIR.glob("cn_consensus_*.json")):
+                if old.name != cpath.name and removed < 15 and old.stat().st_mtime < cutoff:
                     old.unlink(missing_ok=True)
+                    removed += 1
             _atomic_write_json(cpath, {"ver": CN_CONSENSUS_VER, "as_of": as_of, "rows": raw_cache})
         except OSError as exc:
             log_gap("value_radar_pro.cn_consensus_save", exc)

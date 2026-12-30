@@ -21,29 +21,39 @@ class TestPitZeroLookAheadAndValuationMath:
             {
                 "REPORT_DATE": "2023-12-31 00:00:00", "NOTICE_DATE": "2024-03-16 00:00:00",
                 "BPS": 44.94, "EPSJB": 10.06, "ROEJQ": 22.0, "XSJLL": 11.0, "ZCFZL": 60.0,
-                "TOTALOPERATEREVE": 400e9, "PARENTNETPROFIT": 44e9, "KCFJCXSYJLR": 40e9, "NETCASH_OPERATE_PK": 90e9,
+                "TOTALOPERATEREVE": 400e9, "PARENTNETPROFIT": 44e9, "KCFJCXSYJLR": 40e9, "NETCASH_OPERATE_PK": 90e9, "TOTAL_EQUITY_PK": 220e9,
             },
             {
                 "REPORT_DATE": "2022-12-31 00:00:00", "NOTICE_DATE": "2023-03-10 00:00:00",
                 "BPS": 67.34, "EPSJB": 7.18, "ROEJQ": 24.7, "XSJLL": 10.5, "ZCFZL": 62.0,
-                "TOTALOPERATEREVE": 328e9, "PARENTNETPROFIT": 30.7e9, "KCFJCXSYJLR": 28.2e9, "NETCASH_OPERATE_PK": 61e9,
+                "TOTALOPERATEREVE": 328e9, "PARENTNETPROFIT": 30.7e9, "KCFJCXSYJLR": 28.2e9, "NETCASH_OPERATE_PK": 61e9, "TOTAL_EQUITY_PK": 176.9e9,
             },
             {
                 "REPORT_DATE": "2021-12-31 00:00:00", "NOTICE_DATE": "2022-04-22 00:00:00",
                 "BPS": 36.26, "EPSJB": 3.82, "ROEJQ": 21.0, "XSJLL": 12.0, "ZCFZL": 60.0,
-                "TOTALOPERATEREVE": 130e9, "PARENTNETPROFIT": 15.9e9, "KCFJCXSYJLR": 13.4e9, "NETCASH_OPERATE_PK": 42e9,
+                "TOTALOPERATEREVE": 130e9, "PARENTNETPROFIT": 15.9e9, "KCFJCXSYJLR": 13.4e9, "NETCASH_OPERATE_PK": 42e9, "TOTAL_EQUITY_PK": 92.6e9,
             },
         ]
         # 在 2023-02-01（2022 年报尚未披露！NOTICE_DATE=2023-03-10）只能看到 2021 年报，绝不能泄漏 2022 年报！
         snap_before = rb.cn_pit_snapshot(rows, "2023-02-01", close_split_adj=218.57, fut_split=1.8, pb_hist=[])
         assert snap_before is not None and snap_before["report_date"] == "2021-12-31"
-        # 在 2023-05-01（2022 年报已于 03-10 披露，但 2023 年报未披露）：必须读到 2022 年报，且 PB = 218.57*1.8 / 67.34 ≈ 5.84x
+        # 在 2023-03-15（2022 年报已披露）：PB = 218.57*1.8 / 67.34 ≈ 5.84x，PE = PB / (NI_TTM/EndEquity) ≈ 33.66x（100% 拆股无关）
         snap_after = rb.cn_pit_snapshot(rows, "2023-03-15", close_split_adj=218.57, fut_split=1.8, pb_hist=[4.0, 4.5, 5.0, 5.5, 6.0, 6.5])
         assert snap_after is not None and snap_after["report_date"] == "2022-12-31"
         assert snap_after["pb_pit"] == pytest.approx(5.84, abs=0.05)
-        assert snap_after["pe_pit"] == pytest.approx(30.44, abs=0.5)
+        assert snap_after["pe_pit"] == pytest.approx(33.66, abs=0.4)
         assert snap_after["np_to_cut_ratio"] == pytest.approx(1.09, abs=0.02)
         assert snap_after["pb_pct_5y"] == pytest.approx(66.7, abs=1.0)
+
+        # 验证 5 月 Q1 调仓用 4 季滚动 TTM ROE，绝不出现白酒 Q1×4=80% 扭曲
+        q1_rows = [
+            {"REPORT_DATE": "2024-03-31", "NOTICE_DATE": "2024-04-28", "BPS": 20.0, "ROEJQ": 20.0, "PARENTNETPROFIT": 6e9, "KCFJCXSYJLR": 6e9, "TOTAL_EQUITY_PK": 30e9},
+            {"REPORT_DATE": "2023-12-31", "NOTICE_DATE": "2024-04-20", "BPS": 18.0, "ROEJQ": 34.0, "PARENTNETPROFIT": 10e9, "KCFJCXSYJLR": 10e9, "TOTAL_EQUITY_PK": 28e9},
+            {"REPORT_DATE": "2023-03-31", "NOTICE_DATE": "2023-04-28", "BPS": 17.0, "ROEJQ": 19.0, "PARENTNETPROFIT": 5e9, "KCFJCXSYJLR": 5e9, "TOTAL_EQUITY_PK": 26e9},
+        ]
+        # NI_TTM = 6 + 10 - 5 = 11B; avg_eq = (30+26)/2 = 28B -> ROE_TTM = 39.29% (绝非 Q1×4 = 80%)
+        snap_q1 = rb.cn_pit_snapshot(q1_rows, "2024-05-02", close_split_adj=100.0, fut_split=1.0, pb_hist=[])
+        assert snap_q1 is not None and 35.0 <= snap_q1["roe_pct"] <= 42.0
 
     def test_us_pit_snapshot_blocks_future_filed_and_stale_shares(self):
         facts = {
@@ -70,18 +80,30 @@ class TestPitZeroLookAheadAndValuationMath:
                         {"end": "2022-12-31", "filed": "2023-02-15", "val": 110e9},
                     ]}},
                     "CommonStockSharesOutstanding": {"units": {"shares": [
-                        {"end": "2021-12-31", "filed": "2022-02-15", "val": 1e9},
-                        {"end": "2022-12-31", "filed": "2023-02-15", "val": 1e9},
+                        {"end": "2021-12-31", "filed": "2022-02-15", "form": "10-K", "val": 1e9},
+                        {"end": "2022-12-31", "filed": "2023-02-15", "form": "10-K", "val": 1e9},
+                    ]}},
+                    "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": [
+                        {"start": "2022-01-01", "end": "2022-12-31", "filed": "2023-02-15", "form": "10-K", "val": 30e9},
+                    ]}},
+                    "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": [
+                        {"start": "2022-01-01", "end": "2022-12-31", "filed": "2023-02-15", "form": "10-K", "val": 5e9},
                     ]}},
                 }
             }
         }
-        # 2023-02-01 早于 2022 10-K 申报日 2023-02-15，绝不能看到 2022 净利 25B，只能按 2021 20B 算 PE=15x
-        s_pre = rb.us_pit_snapshot("TEST", facts, "2023-02-01", close_split_adj=300.0, fut_split=1.0, pb_hist=[])
-        assert s_pre is not None and s_pre["report_date"] == "2021-12-31" and s_pre["pe_pit"] == pytest.approx(15.0, abs=0.1)
-        # 2023-03-01 已申报，PE = 300B / 25B = 12.0x
+        # 2023-02-15 当日盘后申报也不得提前看到（严格 filed < as_of）
+        s_same = rb.us_pit_snapshot("TEST", facts, "2023-02-15", close_split_adj=300.0, fut_split=1.0, pb_hist=[])
+        assert s_same is not None and s_same["report_date"] == "2021-12-31" and s_same["pe_pit"] == pytest.approx(15.0, abs=0.1)
+        # 2023-03-01 已申报，PE = 300B / 25B = 12.0x，且同步算出 OCF/NI=1.20x、FCF收益率=8.33%
         s_post = rb.us_pit_snapshot("TEST", facts, "2023-03-01", close_split_adj=300.0, fut_split=1.0, pb_hist=[])
         assert s_post is not None and s_post["report_date"] == "2022-12-31" and s_post["pe_pit"] == pytest.approx(12.0, abs=0.1)
+        assert s_post["ocf_ni_ratio"] == pytest.approx(1.2, abs=0.02) and s_post["fcf_yield_pct"] == pytest.approx(8.33, abs=0.05)
+
+        # 拆股锚定 shares_end：若 2023-03-01 当日 2:1 拆股但最新股本是 2022-12-31（拆前），必须乘 2 得 PE=24.0x
+        splits = pd.Series([2.0], index=pd.to_datetime(["2023-03-01"]))
+        s_mkc = rb.us_pit_snapshot("MKC", facts, "2023-03-01", close_split_adj=300.0, fut_split=1.0, pb_hist=[], splits_series=splits)
+        assert s_mkc is not None and s_mkc["pe_pit"] == pytest.approx(24.0, abs=0.1)
 
 
 @pytest.mark.unit
@@ -195,13 +217,34 @@ class TestBacktestMetricsSimulationAndHtml:
             "A_MID": ("Technology", "Hardware"),
             "B_MID": ("Technology", "Hardware"),
         }
-        for tk in fake_gics:
-            (tmp_path / f"facts_{tk}_2026Q4.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(rb, "EDGAR_CACHE_DIR", tmp_path)
+        (tmp_path / "sp500_gics.json").write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(rb, "CACHE_DIR", tmp_path)
+        monkeypatch.setattr(rb, "get_latest_sp500", lambda: list(fake_gics))
         monkeypatch.setattr(rb, "_load_sp500_gics_map", lambda: fake_gics)
         picked, _, _ = rb._resolve_us_bt_universe(limit=4, include_stress=False)
         assert "GOOG" not in picked and "FOX" not in picked
-        # SP_500_CORE 龙头 MSFT/NVDA/AAPL 必须优先入选，不被字母顺序 A_MID/B_MID 挤出
+        # SP_500_CORE 龙头 MSFT/NVDA/AAPL 必须优先入选，且不依赖本地 EDGAR 缓存
         assert {"AAPL", "MSFT", "NVDA"} & set(picked)
+
+    def test_metrics_sortino_cash_turnover_oos_anchor_and_honest_red_verdict(self):
+        """审计回归：目标下行偏差 Sortino、含现金腿换手 100%、OOS 跨年首日锚定、跑输且深回撤标 red 绝不挂绿框。"""
+        days = pd.date_range("2022-01-03", "2023-12-29", freq="B")
+        # 策略一路走弱(-30%)，基准上涨(+20%) -> 必须 verdict_level == "red"（绝不是误导绿框）
+        strat_a = pd.Series([100.0 * (0.9992 ** i) for i in range(len(days))], index=days)
+        bench = pd.Series([100.0 * (1.0004 ** i) for i in range(len(days))], index=days)
+        adj_df = pd.DataFrame({"A": strat_a})
+        rebs = [pd.Timestamp("2022-03-01"), pd.Timestamp("2022-09-01"), pd.Timestamp("2023-03-01"), pd.Timestamp("2023-09-01")]
+        # 第1期满仓 A，第2期清仓转 100% 现金（验证单边换手=100%而非50%），第3期重新满仓 A
+        res = rbm.simulate_portfolio(
+            rebs, lambda t0: [] if (t0.year == 2022 and t0.month == 9) else ["A"],
+            adj_df, bench, min_slots=1, cost_bps_one_way=10.0, split_date="2023-01-01",
+        )
+        assert res["periods"][1]["turnover_one_way"] == pytest.approx(1.0, abs=0.01)
+        assert res["is_oos"]["verdict_level"] == "red"
+        # OOS 起点必须锚定到 2022-12-30（不丢 2023 首个交易日收益）
+        assert res["is_oos"]["out_of_sample"]["start_date"] == "2022-12-30"
+        # 水下回撤分桶下采样必须保留精确最小回撤
+        _, dd_ys = rb_html._downsample_series(res["net_equity"].index, res["net_equity"], step=10, is_dd=True)
+        assert min(dd_ys) == pytest.approx(res["summary"]["mdd"]["max_drawdown_pct"], abs=0.05)
 
 

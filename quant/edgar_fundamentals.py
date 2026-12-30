@@ -152,6 +152,12 @@ def prune_cache(verbose: bool = True) -> int:
 DUR_QUARTER = (80, 100)
 DUR_ANNUAL = (340, 400)
 
+# 仅接受正式财报表单，排除 DEF 14A 代理申报表（高管薪酬表常漏填单位缩放千倍/百万倍覆盖 10-K 净利）与 8-K/S-1 等非财报表单
+_ALLOWED_FINANCIAL_FORMS = frozenset({
+    "10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A",
+})
+SLIM_SCHEMA_VER = 2
+
 # ── XBRL 概念回退链（顺序 = 优先级；实际选择还会按「覆盖最新」重排）──────
 CONCEPT_CHAINS: dict[str, list[str]] = {
     "revenue": [
@@ -168,6 +174,22 @@ CONCEPT_CHAINS: dict[str, list[str]] = {
         "NetIncomeLossAvailableToCommonStockholdersBasic",
         "IncomeLossFromContinuingOperations",
     ],
+    "operating_income": [
+        "OperatingIncomeLoss",
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+    ],
+    "ocf": [
+        "NetCashProvidedByUsedInOperatingActivities",
+        "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+    ],
+    "capex": [
+        "PaymentsToAcquirePropertyPlantAndEquipment",
+        "PaymentsToAcquireProductiveAssets",
+    ],
+    "dividends": [
+        "PaymentsOfDividendsCommonStock",
+        "PaymentsOfDividends",
+    ],
     # 存量（时点）科目
     "equity": [
         "StockholdersEquity",
@@ -181,8 +203,11 @@ CONCEPT_CHAINS: dict[str, list[str]] = {
         "CommonStockSharesOutstanding",             # us-gaap
         "WeightedAverageNumberOfDilutedSharesOutstanding",
     ],
+    "diluted_shares": [
+        "WeightedAverageNumberOfDilutedSharesOutstanding",
+    ],
 }
-FLOW_CONCEPTS = {"revenue", "net_income"}          # 需时长过滤
+FLOW_CONCEPTS = {"revenue", "net_income", "operating_income", "ocf", "capex", "dividends"}
 INSTANT_CONCEPTS = {"equity", "assets", "liabilities", "shares"}
 
 # ── 缓存瘦身 ─────────────────────────────────────────────────────────────
@@ -298,28 +323,32 @@ def cik_for(ticker: str, cik_map: dict[str, str] | None = None) -> str | None:
 
 # ── companyfacts ─────────────────────────────────────────────────────────
 
-def fetch_facts(ticker: str, force: bool = False) -> dict:
+def fetch_facts(ticker: str, force: bool = False, *, require_cashflow: bool = False) -> dict:
     """拉取并缓存某公司的 XBRL 事实（**已瘦身**，约 260 KB）。
 
     缓存策略：
     - 按**季度**命名（不按天 —— 按天会让磁盘按 342 MB/天 增长）
     - 落盘前先 ``slim_facts()`` 裁剪（15.6x 压缩，全量 22 MB）
+    - `require_cashflow=True` 时若本地旧版瘦身缓存缺现金流 tag（`slim_ver < 2`），自动刷新一次。
     """
     tk = ticker.strip().upper().replace(".", "-")
     p = _facts_cache_path(tk)
     if not force and p.exists():
         try:
             cached = json.loads(p.read_text(encoding="utf-8"))
+            ver_ok = (not require_cashflow) or int(cached.get("slim_ver") or 1) >= SLIM_SCHEMA_VER
             # 兼容未经瘦身的旧缓存（无 "slim" 标记则就地瘦身重写）
-            if cached.get("slim"):
+            if cached.get("slim") and ver_ok:
                 return cached
-            slim = slim_facts(cached)
-            slim["slim"] = True
-            try:
-                _atomic_write_json(p, slim)
-            except OSError:
-                pass
-            return slim
+            if not cached.get("slim"):
+                slim = slim_facts(cached)
+                slim["slim"] = True
+                slim["slim_ver"] = SLIM_SCHEMA_VER
+                try:
+                    _atomic_write_json(p, slim)
+                except OSError:
+                    pass
+                return slim
         except (OSError, json.JSONDecodeError):
             pass
     cik = cik_for(tk)
@@ -328,6 +357,7 @@ def fetch_facts(ticker: str, force: bool = False) -> dict:
     raw = _get(FACTS_URL.format(cik=cik)).json()
     data = slim_facts(raw)
     data["slim"] = True
+    data["slim_ver"] = SLIM_SCHEMA_VER
     try:
         _atomic_write_json(p, data)
     except OSError:
@@ -366,6 +396,9 @@ def _series(facts: dict, tag: str, unit: str) -> list[dict]:
     for r in rows:
         if not r.get("filed") or not r.get("end") or r.get("val") is None:
             continue
+        form_s = str(r.get("form") or "").strip().upper()
+        if form_s and form_s not in _ALLOWED_FINANCIAL_FORMS:
+            continue  # 严格屏蔽 DEF 14A / DEFR14A / 8-K 等非财报表单（防高管薪酬表千倍/百万倍单位污染）
         start, end = r.get("start"), r["end"]
         dur = None
         if start:
@@ -374,7 +407,7 @@ def _series(facts: dict, tag: str, unit: str) -> list[dict]:
             except ValueError:
                 dur = None
         out.append({"filed": r["filed"], "start": start, "end": end,
-                    "val": r["val"], "form": r.get("form", ""),
+                    "val": r["val"], "form": form_s,
                     "fy": r.get("fy"), "fp": r.get("fp"), "dur": dur})
     return out
 

@@ -746,7 +746,9 @@ BASELINE_K = "not DeepSeekLive"
 #     基本面分与时机分100%物理隔离解耦及 Node.js Mock DOM 验证）；
 #   · `tests/quant/test_radar_backtest.py` +6（严格零未来函数 NOTICE_DATE/filed<=T 守卫、拆股还原未除息 PB/PE、
 #     最大回撤与精确恢复时间、真实漂移换手/成本/期中退市 -30% 残值折损、IS/OOS 锁参拆分与双股本去重抽样）。
-BASELINE_PASSED = 2074
+# ★ 2026-12-31 调：2074 → 2078。依据＝实测「2078 passed」。
+#   · 新增 4 项 Pro/EDGAR/ETF/PIT 审计回归测试（DEF 14A 屏蔽、非银行金融归一化、寿险/财险分轨、YELLOW 禁标优先建仓、GDX/100x PE/SMH、Sortino/换手/OOS/红框）。
+BASELINE_PASSED = 2078
 # ★ 2026-11-12 调（第二笔）：1404 → 1411。依据＝实测「1411 passed」。
 #   增量 7 项：`tests/test_extended_hours_gap.py`（6 项，之前该检测器**零覆盖**）
 #   + `test_session_calendar.py::test_no_typeerror_shim`（1 项，防兼容壳复活）。

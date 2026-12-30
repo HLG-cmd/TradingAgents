@@ -705,6 +705,7 @@ class TestValueRadarHtmlCsvAndCli:
             vr, "fetch_us_etf_metrics",
             lambda **k: ([_good_us_etf()], {"pool": "us_core36", "universe_size": 1, "scanned": 1, "failed_count": 0, "failed_records": []}),
         )
+        monkeypatch.setattr(vr, "fetch_events_for_candidates", lambda cands, as_of, **k: {})
         rc = vr.run_cli(["--market", "both", "--date", "2026-12-26", "--out-dir", str(tmp_path)])
         assert rc == 0
         assert (tmp_path / "value_radar_both_2026-12-26.html").is_file()
@@ -727,7 +728,7 @@ def _good_cn_etf(**overrides) -> vetf.EtfMetrics:
         "premium_ws_pct": -0.22,
         "premium_ht_pct": -0.28,
         "total_fee_pct": 0.25,
-        "pe_ttm": 17.2,
+        "pe_ttm": 14.0,
         "pe_pct": 5.0,
         "pb": 2.1,
         "pb_pct": 4.2,
@@ -1284,10 +1285,10 @@ class TestValueRadarEtfTrack:
 
         # 5) ETF：KWEB 股息残值拦截、0.0% 分位保留、跨境 QDII 用离岸美债利率、创业板指与创业板50不互杀、HTML 带 CST 时区
         assert vetf._us_etf_div_pct({"yield": 0.0948, "dividendYield": 9.48, "trailingAnnualDividendYield": 0.0}) == 0.0
-        e_youse = _good_cn_etf(ticker="512400.SS", name="有色ETF", pe_ttm=10.45, pe_pct=0.0, pb=1.5, pb_pct=20.0)
+        e_youse = _good_cn_etf(ticker="512400.SS", name="有色ETF", category="sector", pe_ttm=10.45, pe_pct=0.0, pb=1.5, pb_pct=20.0)
         e_hsi = _good_cn_etf(ticker="159920.SZ", name="恒生ETF", category="crossborder", pe_ttm=10.12, pe_pct=55.0, pb=1.1, pb_pct=55.0, div_yield_pct=3.64, drawdown_52w_pct=-5.0)
-        e_cyb1 = _good_cn_etf(ticker="159915.SZ", name="创业板ETF", track_index="创业板指", pe_ttm=25.0, pe_pct=15.0)
-        e_cyb2 = _good_cn_etf(ticker="159949.SZ", name="创业板50ETF", track_index="创业板50", pe_ttm=24.0, pe_pct=14.0)
+        e_cyb1 = _good_cn_etf(ticker="159915.SZ", name="创业板ETF", category="broad", track_index="创业板指", pe_ttm=14.5, pe_pct=15.0)
+        e_cyb2 = _good_cn_etf(ticker="159949.SZ", name="创业板50ETF", category="broad", track_index="创业板50", pe_ttm=14.2, pe_pct=14.0)
         eres = vetf.run_etf_funnel([e_youse, e_hsi, e_cyb1, e_cyb2], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.03)
         ep = {r.ticker: r for r in eres.passed_rows}
         assert "512400.SS" in ep and ep["512400.SS"].pe_pct == 0.0
@@ -1333,6 +1334,19 @@ class TestValueRadarEtfTrack:
         e_vt = _good_us_etf(ticker="VT", name="Vanguard Total World", category="broad", pe_ttm=14.9, div_yield_pct=1.6, drawdown_52w_pct=-2.0, premium_ws_pct=-0.11, total_fee_pct=0.06)
         eres2 = vetf.run_etf_funnel([e_hk_div, e_kc50, e_vti, e_vtv, e_vt], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.04)
         ep2 = {r.ticker for r in eres2.passed_rows}
-        assert "159545.SZ" in ep2 and "VT" in ep2 and "VTV" not in ep2 and "588000.SS" not in ep2 and "VTI" not in ep2
+        assert "159545.SZ" in ep2 and "VT" not in ep2 and "VTV" not in ep2 and "588000.SS" not in ep2 and "VTI" not in ep2
         assert "CST" in vhtml.render_radar_html(out)
         assert vdata._use_live_cn_quote("2020-01-02") is False
+
+    def test_etf_audit_gdx_100x_pe_and_smh_guards(self):
+        """审计回归：GDX 矿业股 ETF 不被 GLD 实物黄金去重误杀、100x PE 软件 ETF 拦截、高估值 SMH 缺估值锚不靠滞后折价混入。"""
+        e_soft100 = _good_cn_etf(ticker="515230.SS", name="软件ETF", category="sector", track_index="中证全指软件", pe_ttm=98.9, pe_pct=28.0, pb=5.2, pb_pct=30.0, div_yield_pct=0.7)
+        e_gld = _good_us_etf(ticker="GLD", name="SPDR Gold Shares", category="commodity_bond", pe_ttm=None, div_yield_pct=None, drawdown_52w_pct=-10.0)
+        e_gdx = _good_us_etf(ticker="GDX", name="VanEck Gold Miners ETF", category="sector", pe_ttm=11.8, div_yield_pct=1.2, drawdown_52w_pct=-12.0)
+        e_smh = _good_us_etf(ticker="SMH", name="VanEck Semiconductor ETF", category="sector", pe_ttm=29.1, div_yield_pct=0.5, drawdown_52w_pct=-14.0, premium_ws_pct=-1.10)
+        eres = vetf.run_etf_funnel([e_soft100, e_gld, e_gdx, e_smh], cn_rf_yield_pct=1.54, us_rf_yield_pct=5.03)
+        ep = {r.ticker: r for r in eres.passed_rows}
+        er_rej = {r.ticker: "；".join(r.reasons) for r in eres.rejected_rows}
+        assert "515230.SS" not in ep and "绝对估值偏高" in er_rej["515230.SS"]
+        assert "GLD" in ep and "GDX" in ep
+        assert "SMH" not in ep
